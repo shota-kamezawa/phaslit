@@ -1,0 +1,32 @@
+// swift-tools-version: 6.0
+
+import PackageDescription
+
+let package = Package(
+    name: "Phaslit",
+    platforms: [
+        .macOS("14.2")
+    ],
+    products: [
+        .executable(name: "PhaslitApp", targets: ["PhaslitApp"]),
+        .library(name: "PhaslitAudio", targets: ["PhaslitAudio"]),
+        .library(name: "PhaslitDSP", targets: ["PhaslitDSP"]),
+    ],
+    targets: [
+        .target(
+            name: "PhaslitDSP"
+        ),
+        .target(
+            name: "PhaslitAudio",
+            dependencies: ["PhaslitDSP"]
+        ),
+        .executableTarget(
+            name: "PhaslitApp",
+            dependencies: ["PhaslitAudio", "PhaslitDSP"]
+        ),
+        .testTarget(
+            name: "PhaslitDSPTests",
+            dependencies: ["PhaslitDSP"]
+        ),
+    ]
+)

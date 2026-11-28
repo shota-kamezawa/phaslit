@@ -1,0 +1,21 @@
+pre-commit:
+  parallel: true
+  commands:
+    gitleaks:
+      run: mise x -- gitleaks git --pre-commit --staged --redact --verbose
+    jactionlint:
+      glob: ".github/**"
+      run: mise x -- jactionlint
+    swift-format:
+      glob: "*.swift"
+      run: swift format lint --strict {staged_files}
+    unit-test:
+      glob: "*.swift"
+      run: swift test
+
+pre-push:
+  commands:
+    build:
+      run: swift build
+    bundle-smoke:
+      run: ./scripts/build-app.sh debug
