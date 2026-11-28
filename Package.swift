@@ -14,7 +14,11 @@ let package = Package(
     ],
     targets: [
         .target(
-            name: "PhaslitDSP"
+            name: "CPhaslitAtomics"
+        ),
+        .target(
+            name: "PhaslitDSP",
+            dependencies: ["CPhaslitAtomics"]
         ),
         .target(
             name: "PhaslitAudio",

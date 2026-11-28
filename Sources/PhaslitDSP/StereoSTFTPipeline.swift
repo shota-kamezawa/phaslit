@@ -159,6 +159,7 @@ public final class StereoSTFTPipeline: @unchecked Sendable {
     public func reset() {
         inputRing.reset()
         outputRing.reset()
+        spectralProcessor?.reset()
 
         let byteCount = fftSize * MemoryLayout<Float>.size
         memset(olaLeft, 0, byteCount)
