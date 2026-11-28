@@ -49,6 +49,13 @@ public struct StereoSpectrumBuffers {
 public protocol StereoSpectralProcessor: AnyObject, Sendable {
     /// Modifies one stereo STFT frame's complex spectrum in place.
     func processSpectrum(_ spectrum: StereoSpectrumBuffers)
+
+    /// Resets any internal smoothing or temporal state between playback sessions.
+    func reset()
+}
+
+extension StereoSpectralProcessor {
+    public func reset() {}
 }
 
 /// No-op spectral processor that passes the complex spectrum through unmodified.
