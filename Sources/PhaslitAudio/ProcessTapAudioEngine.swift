@@ -1,5 +1,6 @@
 import CoreAudio
 import Foundation
+import PhaslitDSP
 
 /// Active passthrough session handle owned by `ProcessTapAudioEngine`.
 public protocol AudioPassthroughSession: AnyObject, Sendable {
@@ -27,6 +28,18 @@ public final class ProcessTapAudioEngine: @unchecked Sendable {
 
     public init(backend: any AudioPassthroughBackend = CoreAudioPassthroughBackend()) {
         self.backend = backend
+    }
+
+    public convenience init(
+        dspConfiguration: DSPConfiguration,
+        spectralProcessor: (any StereoSpectralProcessor)? = nil
+    ) {
+        self.init(
+            backend: CoreAudioPassthroughBackend(
+                dspConfiguration: dspConfiguration,
+                spectralProcessor: spectralProcessor
+            )
+        )
     }
 
     deinit {
@@ -76,9 +89,13 @@ public final class ProcessTapAudioEngine: @unchecked Sendable {
 
 /// Real-time render context passed as `inClientData` to the Core Audio IOProc.
 ///
-/// Strictly POD and immutable during IO execution so the IO callback performs no locks or allocations.
+/// Holds pre-allocated, unmanaged references so the IO callback performs zero heap allocations,
+/// zero locks, and zero Swift ARC traffic. Ownership is released strictly after `AudioDeviceStop`
+/// completes in `CoreAudioPassthroughSession.teardown()` or setup rollback.
 private struct PassthroughRenderContext {
     let layout: PassthroughLayout
+    let pipeline: Unmanaged<StereoSTFTPipeline>
+    let scratch: Unmanaged<StereoRenderScratch>
 }
 
 /// C-compatible Core Audio IOProc callback executing on the real-time audio thread.
@@ -88,17 +105,28 @@ private let passthroughIOProc: AudioDeviceIOProc = {
         return noErr
     }
     let context = inClientData.assumingMemoryBound(to: PassthroughRenderContext.self)
-    AudioBufferRouter.routePassthrough(
+    AudioBufferRouter.routeWithPipeline(
         input: inInputData,
         output: outOutputData,
-        layout: context.pointee.layout
+        layout: context.pointee.layout,
+        pipeline: context.pointee.pipeline.takeUnretainedValue(),
+        scratch: context.pointee.scratch.takeUnretainedValue()
     )
     return noErr
 }
 
 /// Live Core Audio Process Tap + Aggregate Device backend.
 public final class CoreAudioPassthroughBackend: AudioPassthroughBackend {
-    public init() {}
+    public let dspConfiguration: DSPConfiguration
+    private let spectralProcessor: (any StereoSpectralProcessor)?
+
+    public init(
+        dspConfiguration: DSPConfiguration = DSPConfiguration(),
+        spectralProcessor: (any StereoSpectralProcessor)? = nil
+    ) {
+        self.dspConfiguration = dspConfiguration
+        self.spectralProcessor = spectralProcessor
+    }
 
     public func startSession(for source: AudioCaptureSource) throws -> any AudioPassthroughSession {
         // Query default output device first (also ensures a HAL client connection exists for self-PID lookup).
@@ -136,6 +164,8 @@ public final class CoreAudioPassthroughBackend: AudioPassthroughBackend {
                 AudioHardwareDestroyProcessTap(tapID)
             }
             if let context = renderContext {
+                context.pointee.pipeline.release()
+                context.pointee.scratch.release()
                 context.deinitialize(count: 1)
                 context.deallocate()
             }
@@ -176,8 +206,20 @@ public final class CoreAudioPassthroughBackend: AudioPassthroughBackend {
                 aggregateInputBufferChannelCounts: aggregateInputChannels
             )
 
+            let pipeline = try StereoSTFTPipeline(
+                configuration: dspConfiguration,
+                spectralProcessor: spectralProcessor
+            )
+            let scratch = StereoRenderScratch(capacity: max(4096, dspConfiguration.fftSize * 2))
+
             let allocatedContext = UnsafeMutablePointer<PassthroughRenderContext>.allocate(capacity: 1)
-            allocatedContext.initialize(to: PassthroughRenderContext(layout: layout))
+            allocatedContext.initialize(
+                to: PassthroughRenderContext(
+                    layout: layout,
+                    pipeline: Unmanaged.passRetained(pipeline),
+                    scratch: Unmanaged.passRetained(scratch)
+                )
+            )
             renderContext = allocatedContext
 
             var createdIOProcID: AudioDeviceIOProcID?
@@ -346,6 +388,8 @@ private final class CoreAudioPassthroughSession: AudioPassthroughSession, @unche
         }
 
         if let context = renderContext {
+            context.pointee.pipeline.release()
+            context.pointee.scratch.release()
             context.deinitialize(count: 1)
             context.deallocate()
             renderContext = nil

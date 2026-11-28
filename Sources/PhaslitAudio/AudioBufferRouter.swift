@@ -1,5 +1,6 @@
 import CoreAudio
 import Foundation
+import PhaslitDSP
 
 /// Pre-computed, POD buffer layout used by the real-time audio IO callback.
 ///
@@ -97,10 +98,115 @@ public struct PassthroughLayout: Equatable, Sendable {
     }
 }
 
-/// Real-time safe stereo passthrough router operating directly on Core Audio `AudioBufferList`s.
+/// Pre-allocated planar stereo scratch buffers used by `AudioBufferRouter` to bridge
+/// Core Audio `AudioBufferList`s with `StereoSTFTPipeline` without real-time allocations.
+public final class StereoRenderScratch: @unchecked Sendable {
+    public let capacity: Int
+    public let inputLeft: UnsafeMutablePointer<Float>
+    public let inputRight: UnsafeMutablePointer<Float>
+    public let outputLeft: UnsafeMutablePointer<Float>
+    public let outputRight: UnsafeMutablePointer<Float>
+
+    public init(capacity: Int = 4096) {
+        let clamped = max(1, capacity)
+        self.capacity = clamped
+        self.inputLeft = UnsafeMutablePointer<Float>.allocate(capacity: clamped)
+        self.inputRight = UnsafeMutablePointer<Float>.allocate(capacity: clamped)
+        self.outputLeft = UnsafeMutablePointer<Float>.allocate(capacity: clamped)
+        self.outputRight = UnsafeMutablePointer<Float>.allocate(capacity: clamped)
+        self.inputLeft.initialize(repeating: 0, count: clamped)
+        self.inputRight.initialize(repeating: 0, count: clamped)
+        self.outputLeft.initialize(repeating: 0, count: clamped)
+        self.outputRight.initialize(repeating: 0, count: clamped)
+    }
+
+    deinit {
+        inputLeft.deallocate()
+        inputRight.deallocate()
+        outputLeft.deallocate()
+        outputRight.deallocate()
+    }
+}
+
+/// Real-time safe stereo passthrough and DSP router operating directly on Core Audio `AudioBufferList`s.
 ///
 /// All methods are allocation-free, lock-free, and safe to call from a Core Audio IOProc thread.
 public enum AudioBufferRouter {
+    /// Routes audio samples from the Process Tap portion of `input` through `pipeline` into the
+    /// first stereo pair (or mono channel) of `output`, zero-filling unused channels and trailing frames.
+    public static func routeWithPipeline(
+        input: UnsafePointer<AudioBufferList>?,
+        output: UnsafeMutablePointer<AudioBufferList>?,
+        layout: PassthroughLayout,
+        pipeline: StereoSTFTPipeline,
+        scratch: StereoRenderScratch
+    ) {
+        guard let output else {
+            return
+        }
+
+        let outputBuffers = UnsafeMutableAudioBufferListPointer(output)
+        zeroOutputBuffers(outputBuffers)
+
+        guard let input, outputBuffers.count > 0 else {
+            return
+        }
+
+        let inputBuffers = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
+        guard layout.inputBufferOffset >= 0,
+            layout.inputBufferOffset + layout.inputBufferCount <= inputBuffers.count
+        else {
+            return
+        }
+
+        let floatSize = MemoryLayout<Float>.size
+        let inFrames = availableInputFrames(
+            in: inputBuffers,
+            layout: layout,
+            floatSize: floatSize
+        )
+        let outFrames = availableOutputFrames(
+            in: outputBuffers,
+            layout: layout,
+            floatSize: floatSize
+        )
+        let totalFrames = min(inFrames, outFrames)
+        guard totalFrames > 0 else {
+            return
+        }
+
+        var frameOffset = 0
+        while frameOffset < totalFrames {
+            let chunk = min(totalFrames - frameOffset, scratch.capacity)
+            extractStereo(
+                from: inputBuffers,
+                layout: layout,
+                frameOffset: frameOffset,
+                frameCount: chunk,
+                floatSize: floatSize,
+                left: scratch.inputLeft,
+                right: scratch.inputRight
+            )
+            pipeline.process(
+                inputLeft: scratch.inputLeft,
+                inputRight: scratch.inputRight,
+                outputLeft: scratch.outputLeft,
+                outputRight: scratch.outputRight,
+                frameCount: chunk
+            )
+            writeStereo(
+                left: scratch.outputLeft,
+                right: scratch.outputRight,
+                to: outputBuffers,
+                layout: layout,
+                frameOffset: frameOffset,
+                frameCount: chunk,
+                floatSize: floatSize
+            )
+            frameOffset += chunk
+        }
+    }
+
     /// Copies audio samples from the Process Tap portion of `input` into the first stereo pair
     /// (or mono channel) of `output`, zero-filling all unused output channels and trailing frames.
     public static func routePassthrough(
@@ -146,6 +252,154 @@ public enum AudioBufferRouter {
     }
 
     // MARK: - Private Real-Time Helpers
+
+    private static func availableInputFrames(
+        in inputBuffers: UnsafeMutableAudioBufferListPointer,
+        layout: PassthroughLayout,
+        floatSize: Int
+    ) -> Int {
+        if layout.inputIsNonInterleaved {
+            let leftBuffer = inputBuffers[layout.inputBufferOffset]
+            guard leftBuffer.mData != nil else {
+                return 0
+            }
+            let leftFrames = Int(leftBuffer.mDataByteSize) / floatSize
+            if layout.inputBufferCount >= 2 {
+                let rightBuffer = inputBuffers[layout.inputBufferOffset + 1]
+                if rightBuffer.mData != nil {
+                    let rightFrames = Int(rightBuffer.mDataByteSize) / floatSize
+                    return min(leftFrames, rightFrames)
+                }
+            }
+            return leftFrames
+        }
+
+        let inBuffer = inputBuffers[layout.inputBufferOffset]
+        guard inBuffer.mData != nil else {
+            return 0
+        }
+        let inChannels = max(1, Int(inBuffer.mNumberChannels))
+        return Int(inBuffer.mDataByteSize) / (floatSize * inChannels)
+    }
+
+    private static func availableOutputFrames(
+        in outputBuffers: UnsafeMutableAudioBufferListPointer,
+        layout: PassthroughLayout,
+        floatSize: Int
+    ) -> Int {
+        if layout.outputIsNonInterleaved {
+            guard outputBuffers[0].mData != nil else {
+                return 0
+            }
+            let leftFrames = Int(outputBuffers[0].mDataByteSize) / floatSize
+            if outputBuffers.count >= 2, outputBuffers[1].mData != nil {
+                let rightFrames = Int(outputBuffers[1].mDataByteSize) / floatSize
+                return min(leftFrames, rightFrames)
+            }
+            return leftFrames
+        }
+
+        let outBuffer = outputBuffers[0]
+        guard outBuffer.mData != nil else {
+            return 0
+        }
+        let outChannels = max(1, Int(outBuffer.mNumberChannels))
+        return Int(outBuffer.mDataByteSize) / (floatSize * outChannels)
+    }
+
+    private static func extractStereo(
+        from inputBuffers: UnsafeMutableAudioBufferListPointer,
+        layout: PassthroughLayout,
+        frameOffset: Int,
+        frameCount: Int,
+        floatSize: Int,
+        left: UnsafeMutablePointer<Float>,
+        right: UnsafeMutablePointer<Float>
+    ) {
+        if layout.inputIsNonInterleaved {
+            guard let inLeftRaw = inputBuffers[layout.inputBufferOffset].mData else {
+                return
+            }
+            let inLeft = inLeftRaw.assumingMemoryBound(to: Float.self).advanced(by: frameOffset)
+            memcpy(left, inLeft, frameCount * floatSize)
+
+            if layout.inputBufferCount >= 2,
+                let inRightRaw = inputBuffers[layout.inputBufferOffset + 1].mData
+            {
+                let inRight = inRightRaw.assumingMemoryBound(to: Float.self).advanced(by: frameOffset)
+                memcpy(right, inRight, frameCount * floatSize)
+            } else {
+                memcpy(right, inLeft, frameCount * floatSize)
+            }
+            return
+        }
+
+        let inBuffer = inputBuffers[layout.inputBufferOffset]
+        guard let inRawData = inBuffer.mData else {
+            return
+        }
+        let inChannels = max(1, Int(inBuffer.mNumberChannels))
+        let inSamples = inRawData.assumingMemoryBound(to: Float.self)
+
+        if inChannels >= 2 {
+            for frame in 0..<frameCount {
+                let base = (frameOffset + frame) * inChannels
+                left[frame] = inSamples[base]
+                right[frame] = inSamples[base + 1]
+            }
+        } else {
+            let source = inSamples.advanced(by: frameOffset)
+            memcpy(left, source, frameCount * floatSize)
+            memcpy(right, source, frameCount * floatSize)
+        }
+    }
+
+    private static func writeStereo(
+        left: UnsafePointer<Float>,
+        right: UnsafePointer<Float>,
+        to outputBuffers: UnsafeMutableAudioBufferListPointer,
+        layout: PassthroughLayout,
+        frameOffset: Int,
+        frameCount: Int,
+        floatSize: Int
+    ) {
+        if layout.outputIsNonInterleaved {
+            guard let outLeftRaw = outputBuffers[0].mData else {
+                return
+            }
+            let outLeft = outLeftRaw.assumingMemoryBound(to: Float.self).advanced(by: frameOffset)
+
+            if outputBuffers.count >= 2, let outRightRaw = outputBuffers[1].mData {
+                let outRight = outRightRaw.assumingMemoryBound(to: Float.self).advanced(by: frameOffset)
+                memcpy(outLeft, left, frameCount * floatSize)
+                memcpy(outRight, right, frameCount * floatSize)
+            } else {
+                for frame in 0..<frameCount {
+                    outLeft[frame] = (left[frame] + right[frame]) * 0.5
+                }
+            }
+            return
+        }
+
+        let outBuffer = outputBuffers[0]
+        guard let outRawData = outBuffer.mData else {
+            return
+        }
+        let outChannels = max(1, Int(outBuffer.mNumberChannels))
+        let outSamples = outRawData.assumingMemoryBound(to: Float.self)
+
+        if outChannels >= 2 {
+            for frame in 0..<frameCount {
+                let outBase = (frameOffset + frame) * outChannels
+                outSamples[outBase] = left[frame]
+                outSamples[outBase + 1] = right[frame]
+            }
+        } else {
+            for frame in 0..<frameCount {
+                outSamples[frameOffset + frame] = (left[frame] + right[frame]) * 0.5
+            }
+        }
+    }
 
     private static func zeroOutputBuffers(_ outputBuffers: UnsafeMutableAudioBufferListPointer) {
         for index in 0..<outputBuffers.count {
