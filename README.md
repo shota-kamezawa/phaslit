@@ -62,4 +62,5 @@ open build/Phaslit.app
 - `PhaslitApp`: SwiftUI エントリポイント・UI
 - `PhaslitAudio`: Core Audio Process Tap による音声キャプチャ・出力制御
 - `PhaslitDSP`: リアルタイム DSP（STFT / ISTFT・定位ベース抽出／除去）
+- `PhaslitAudioTests`: `PhaslitAudio` の単体テスト
 - `PhaslitDSPTests`: `PhaslitDSP` の単体テスト
