@@ -7,8 +7,20 @@ Phaslit は、macOS で再生中のステレオ音声から特定の定位（パ
 
 - macOS 14.2 以降（Apple Silicon / Intel）
 - Swift 6.0 以降（Xcode 本体不要、Command Line Tools でビルド可能）
+- [mise](https://mise.jdx.dev/) 2026.11.0 以降（開発ツール管理）
 
-## ビルド・テスト
+## 開発環境セットアップ
+
+```bash
+# mise でロック済みツール（lefthook / jactionlint / gitleaks）をインストール
+mise trust
+mise install
+
+# Git フック（pre-commit / pre-push）を登録
+mise x -- lefthook install
+```
+
+## ビルド・テスト・フォーマット
 
 ```bash
 # ビルド
@@ -16,6 +28,12 @@ swift build
 
 # 単体テスト
 swift test
+
+# フォーマット & リント検査（Apple 公式 swift format）
+swift format lint --strict -r Sources Tests Package.swift
+
+# 自動フォーマット
+swift format format --in-place -r Sources Tests Package.swift
 ```
 
 ## `.app` バンドルの生成と起動
@@ -30,6 +48,14 @@ swift test
 # アプリ起動
 open build/Phaslit.app
 ```
+
+## セキュリティ・ワークフロー検証
+
+- **ツールバージョン固定**: `mise.toml`（`minimum_release_age = "3d"`）+ `mise.lock`
+- **GitHub Actions 依存固定**: `.github/workflows/actions.lock`（ワークフロー変更後は `gh actions-lock` を実行）
+- **Git フック（`lefthook.yml`）**:
+  - `pre-commit`: `gitleaks` / `jactionlint` / `swift format lint` / `swift test`
+  - `pre-push`: `swift build` / `./scripts/build-app.sh debug`
 
 ## モジュール構成
 
