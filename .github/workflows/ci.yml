@@ -75,7 +75,7 @@ jobs:
         run: swift build
 
       - name: Run tests
-        run: swift test
+        run: ./scripts/run-tests.sh
 
       - name: Verify .app bundle build
         run: ./scripts/build-app.sh debug

@@ -26,8 +26,8 @@ mise x -- lefthook install
 # ビルド
 swift build
 
-# 単体テスト
-swift test
+# 単体テスト（macOS Command Line Tools + Swift 6.4 系での TestingMacros 解決回避込み）
+./scripts/run-tests.sh
 
 # フォーマット & リント検査（Apple 公式 swift format）
 swift format lint --strict -r Sources Tests Package.swift
@@ -35,6 +35,9 @@ swift format lint --strict -r Sources Tests Package.swift
 # 自動フォーマット
 swift format format --in-place -r Sources Tests Package.swift
 ```
+
+> [!NOTE]
+> Xcode 未インストール（Command Line Tools のみ）＋ Swift 6.4 系環境では、Swift Build のツールチェーン選択が非決定的に揺れることにより、素の `swift test` が `plugin for module 'TestingMacros' not found` で断続的に失敗することがあります。単体テストの実行には `./scripts/run-tests.sh` を使用してください。
 
 ## `.app` バンドルの生成と起動
 
@@ -54,7 +57,7 @@ open build/Phaslit.app
 - **ツールバージョン固定**: `mise.toml`（`minimum_release_age = "3d"`）+ `mise.lock`
 - **GitHub Actions 依存固定**: `.github/workflows/actions.lock`（ワークフロー変更後は `gh actions-lock` を実行）
 - **Git フック（`lefthook.yml`）**:
-  - `pre-commit`: `gitleaks` / `jactionlint` / `swift format lint` / `swift test`
+  - `pre-commit`: `gitleaks` / `jactionlint` / `swift format lint` / `./scripts/run-tests.sh`
   - `pre-push`: `swift build` / `./scripts/build-app.sh debug`
 
 ## モジュール構成

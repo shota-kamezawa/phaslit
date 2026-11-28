@@ -11,7 +11,7 @@ pre-commit:
       run: swift format lint --strict {staged_files}
     unit-test:
       glob: "*.swift"
-      run: swift test
+      run: ./scripts/run-tests.sh
 
 pre-push:
   commands:
