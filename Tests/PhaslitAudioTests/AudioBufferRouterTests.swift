@@ -1,5 +1,6 @@
 import CoreAudio
 import Foundation
+import PhaslitDSP
 import Testing
 @testable import PhaslitAudio
 
@@ -285,6 +286,124 @@ struct AudioBufferRouterTests {
                 aggregateInputBufferChannelCounts: [2]
             )
         }
+    }
+
+    @Test("routeWithPipeline reconstructs interleaved stereo audio with exact STFT latency across chunks")
+    func routeWithPipelineInterleavedStereo() throws {
+        let pipeline = try StereoSTFTPipeline()
+        // Intentionally use a small scratch capacity (192) to exercise multi-chunk bridging per callback.
+        let scratch = StereoRenderScratch(capacity: 192)
+        let latency = pipeline.latencySamples
+        let totalFrames = 6144
+        let blockSize = 512
+
+        let layout = PassthroughLayout(
+            inputBufferOffset: 0,
+            inputBufferCount: 1,
+            inputIsNonInterleaved: false,
+            inputChannelsPerFrame: 2,
+            outputIsNonInterleaved: false,
+            outputChannelsPerFrame: 2
+        )
+
+        var inputInterleaved = [Float](repeating: 0, count: totalFrames * 2)
+        for frame in 0..<totalFrames {
+            let phase = Double(frame) / 48_000.0
+            inputInterleaved[frame * 2] = Float(sin(2.0 * Double.pi * 440.0 * phase))
+            inputInterleaved[frame * 2 + 1] = Float(cos(2.0 * Double.pi * 880.0 * phase))
+        }
+
+        var outputInterleaved: [Float] = []
+        outputInterleaved.reserveCapacity(totalFrames * 2)
+
+        for startFrame in stride(from: 0, to: totalFrames, by: blockSize) {
+            let frameCount = min(blockSize, totalFrames - startFrame)
+            let inChunk = Array(inputInterleaved[(startFrame * 2)..<((startFrame + frameCount) * 2)])
+            let outInit = [Float](repeating: 99.0, count: frameCount * 2)
+
+            withAudioBufferList(buffers: [(channels: 2, samples: inChunk)]) { inputList in
+                withMutableAudioBufferList(buffers: [(channels: 2, samples: outInit)]) { outputList, extract in
+                    AudioBufferRouter.routeWithPipeline(
+                        input: inputList,
+                        output: outputList,
+                        layout: layout,
+                        pipeline: pipeline,
+                        scratch: scratch
+                    )
+                    outputInterleaved.append(contentsOf: extract()[0])
+                }
+            }
+        }
+
+        var maxErr: Float = 0
+        for frame in 0..<(totalFrames - latency) {
+            let leftErr = abs(inputInterleaved[frame * 2] - outputInterleaved[(frame + latency) * 2])
+            let rightErr = abs(inputInterleaved[frame * 2 + 1] - outputInterleaved[(frame + latency) * 2 + 1])
+            maxErr = max(maxErr, max(leftErr, rightErr))
+        }
+        #expect(maxErr < 1e-5)
+    }
+
+    @Test("routeWithPipeline handles non-interleaved input with offset, multi-channel output, and nil input")
+    func routeWithPipelinePlanarOffsetAndMultiChannel() throws {
+        let pipeline = try StereoSTFTPipeline(configuration: DSPConfiguration(fftSize: 256, hopSize: 64))
+        let scratch = StereoRenderScratch(capacity: 512)
+        let latency = pipeline.latencySamples
+        let totalFrames = 1024
+
+        let layout = PassthroughLayout(
+            inputBufferOffset: 1,
+            inputBufferCount: 2,
+            inputIsNonInterleaved: true,
+            inputChannelsPerFrame: 2,
+            outputIsNonInterleaved: false,
+            outputChannelsPerFrame: 4
+        )
+
+        let micNoise = [Float](repeating: 5.0, count: totalFrames)
+        let inLeft = (0..<totalFrames).map { Float(sin(Double($0) * 0.1)) }
+        let inRight = (0..<totalFrames).map { Float(cos(Double($0) * 0.2)) }
+        var outMulti = [Float](repeating: 1.0, count: totalFrames * 4)
+
+        withAudioBufferList(
+            buffers: [
+                (channels: 1, samples: micNoise),
+                (channels: 1, samples: inLeft),
+                (channels: 1, samples: inRight),
+            ]
+        ) { inputList in
+            withMutableAudioBufferList(buffers: [(channels: 4, samples: outMulti)]) { outputList, extract in
+                AudioBufferRouter.routeWithPipeline(
+                    input: inputList,
+                    output: outputList,
+                    layout: layout,
+                    pipeline: pipeline,
+                    scratch: scratch
+                )
+                outMulti = extract()[0]
+            }
+        }
+
+        for frame in 0..<(totalFrames - latency) {
+            let outBase = (frame + latency) * 4
+            #expect(abs(inLeft[frame] - outMulti[outBase]) < 1e-5)
+            #expect(abs(inRight[frame] - outMulti[outBase + 1]) < 1e-5)
+            #expect(outMulti[outBase + 2] == 0.0)
+            #expect(outMulti[outBase + 3] == 0.0)
+        }
+
+        var silenceOut = [Float](repeating: 1.0, count: 16)
+        withMutableAudioBufferList(buffers: [(channels: 4, samples: silenceOut)]) { outputList, extract in
+            AudioBufferRouter.routeWithPipeline(
+                input: nil,
+                output: outputList,
+                layout: layout,
+                pipeline: pipeline,
+                scratch: scratch
+            )
+            silenceOut = extract()[0]
+        }
+        #expect(silenceOut == [Float](repeating: 0.0, count: 16))
     }
 }
 
