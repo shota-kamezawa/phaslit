@@ -36,5 +36,9 @@ let package = Package(
             name: "PhaslitAudioTests",
             dependencies: ["PhaslitAudio", "PhaslitDSP"]
         ),
+        .testTarget(
+            name: "PhaslitAppTests",
+            dependencies: ["PhaslitApp", "PhaslitAudio", "PhaslitDSP"]
+        ),
     ]
 )

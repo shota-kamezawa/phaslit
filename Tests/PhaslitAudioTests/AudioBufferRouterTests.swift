@@ -2,6 +2,7 @@ import CoreAudio
 import Foundation
 import PhaslitDSP
 import Testing
+
 @testable import PhaslitAudio
 
 @Suite("AudioBufferRouter Tests")
@@ -405,6 +406,138 @@ struct AudioBufferRouterTests {
         }
         #expect(silenceOut == [Float](repeating: 0.0, count: 16))
     }
+
+    @Test("routeWithPipeline tracks live SpatialParameterStore updates across isolate, bypass, cut, and mono monitor")
+    func routeWithPipelineLiveSpatialParameterUpdates() throws {
+        let store = SpatialParameterStore(
+            initial: SpatialParameters(
+                pan: 0.0, width: 0.3, mode: .isolate, depth: 1.0, monoMonitor: false, bypass: false)
+        )
+        let processor = SpatialIsolationProcessor(parameterStore: store, smoothingFactor: 0.5)
+        let pipeline = try StereoSTFTPipeline(
+            configuration: DSPConfiguration(fftSize: 2048, hopSize: 512),
+            spectralProcessor: processor
+        )
+        let scratch = StereoRenderScratch(capacity: 4096)
+        let layout = PassthroughLayout(
+            inputBufferOffset: 0,
+            inputBufferCount: 1,
+            inputIsNonInterleaved: false,
+            inputChannelsPerFrame: 2,
+            outputIsNonInterleaved: false,
+            outputChannelsPerFrame: 2
+        )
+
+        let sampleRate = 48_000.0
+        let leftFreq = 468.75  // Bin 20 at 48 kHz / 2048
+        let centerFreq = 1_125.0  // Bin 48 at 48 kHz / 2048
+        let blockFrames = 512
+        let blocksPerPhase = 24
+        var sampleCursor = 0
+
+        func runPhase(blocks: Int) -> (left: [Float], right: [Float]) {
+            var outLeft: [Float] = []
+            var outRight: [Float] = []
+            outLeft.reserveCapacity(blocks * blockFrames)
+            outRight.reserveCapacity(blocks * blockFrames)
+
+            for _ in 0..<blocks {
+                var interleavedIn = [Float](repeating: 0, count: blockFrames * 2)
+                for frame in 0..<blockFrames {
+                    let t = Double(sampleCursor + frame) / sampleRate
+                    let hardLeftTone = Float(0.4 * sin(2.0 * Double.pi * leftFreq * t))
+                    let centerTone = Float(0.4 * sin(2.0 * Double.pi * centerFreq * t))
+                    interleavedIn[frame * 2] = hardLeftTone + centerTone * 0.70710677
+                    interleavedIn[frame * 2 + 1] = centerTone * 0.70710677
+                }
+                sampleCursor += blockFrames
+
+                let outInit = [Float](repeating: 0, count: blockFrames * 2)
+                withAudioBufferList(buffers: [(channels: 2, samples: interleavedIn)]) { inputList in
+                    withMutableAudioBufferList(buffers: [(channels: 2, samples: outInit)]) { outputList, extract in
+                        AudioBufferRouter.routeWithPipeline(
+                            input: inputList,
+                            output: outputList,
+                            layout: layout,
+                            pipeline: pipeline,
+                            scratch: scratch
+                        )
+                        let routed = extract()[0]
+                        for frame in 0..<blockFrames {
+                            let lSample = routed[frame * 2]
+                            let rSample = routed[frame * 2 + 1]
+                            #expect(lSample.isFinite)
+                            #expect(rSample.isFinite)
+                            outLeft.append(lSample)
+                            outRight.append(rSample)
+                        }
+                    }
+                }
+            }
+            return (outLeft, outRight)
+        }
+
+        // Phase 1: Isolate center -> L and R steady-state energy should closely match (hard-left tone suppressed).
+        let phase1 = runPhase(blocks: blocksPerPhase)
+        let tailRange = (phase1.left.count / 2)..<phase1.left.count
+        let phase1DiffEnergy = rmsDifference(phase1.left[tailRange], phase1.right[tailRange])
+        let phase1CenterEnergy = rms(phase1.right[tailRange])
+        #expect(phase1CenterEnergy > 0.15)
+        #expect(phase1DiffEnergy < phase1CenterEnergy * 0.15)
+
+        // Phase 2: Bypass ON -> original stereo asymmetry (hard-left tone) returns intact.
+        store.update { $0.bypass = true }
+        let phase2 = runPhase(blocks: blocksPerPhase)
+        let phase2DiffEnergy = rmsDifference(phase2.left[tailRange], phase2.right[tailRange])
+        #expect(phase2DiffEnergy > 0.2)
+
+        // Phase 3: Bypass OFF, Cut center -> center tone drops while hard-left remains strong on L.
+        store.update {
+            $0.bypass = false
+            $0.mode = .cut
+            $0.pan = 0.0
+        }
+        let phase3 = runPhase(blocks: blocksPerPhase)
+        let phase3LeftEnergy = rms(phase3.left[tailRange])
+        let phase3RightEnergy = rms(phase3.right[tailRange])
+        #expect(phase3LeftEnergy > 0.2)
+        #expect(phase3RightEnergy < phase3LeftEnergy * 0.15)
+
+        // Phase 4: Isolate hard-left with Mono Monitor ON -> both ears carry identical isolated signal.
+        store.update {
+            $0.mode = .isolate
+            $0.pan = -1.0
+            $0.monoMonitor = true
+        }
+        let phase4 = runPhase(blocks: blocksPerPhase)
+        let phase4MonoDiff = rmsDifference(phase4.left[tailRange], phase4.right[tailRange])
+        let phase4MonoLevel = rms(phase4.left[tailRange])
+        #expect(phase4MonoLevel > 0.1)
+        #expect(phase4MonoDiff < 1e-4)
+    }
+}
+
+private func rms(_ samples: ArraySlice<Float>) -> Float {
+    guard !samples.isEmpty else {
+        return 0
+    }
+    var sum: Float = 0
+    for value in samples {
+        sum += value * value
+    }
+    return sqrt(sum / Float(samples.count))
+}
+
+private func rmsDifference(_ lhs: ArraySlice<Float>, _ rhs: ArraySlice<Float>) -> Float {
+    guard lhs.count == rhs.count, !lhs.isEmpty else {
+        return 0
+    }
+    var sum: Float = 0
+    for (left, right) in zip(lhs, rhs) {
+        let diff = left - right
+        sum += diff * diff
+    }
+    return sqrt(sum / Float(lhs.count))
 }
 
 // MARK: - AudioBufferList Test Helpers

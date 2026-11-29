@@ -1,6 +1,8 @@
 import CoreAudio
 import Foundation
+import PhaslitDSP
 import Testing
+
 @testable import PhaslitAudio
 
 @Suite("ProcessTapAudioEngine Tests")
@@ -105,6 +107,35 @@ struct ProcessTapAudioEngineTests {
         ]
         for error in errors {
             #expect(error.errorDescription?.isEmpty == false)
+        }
+    }
+
+    @Test("CoreAudioPassthroughBackend binds each session to a fresh SpatialIsolationProcessor sharing parameterStore")
+    func backendParameterStoreFactoryCreatesFreshProcessors() {
+        let initial = SpatialParameters(
+            pan: -0.4, width: 0.5, mode: .isolate, depth: 0.9, monoMonitor: false, bypass: false)
+        let store = SpatialParameterStore(initial: initial)
+        let backend = CoreAudioPassthroughBackend(
+            dspConfiguration: DSPConfiguration(),
+            parameterStore: store
+        )
+
+        let first = backend.makeSpectralProcessor() as? SpatialIsolationProcessor
+        let second = backend.makeSpectralProcessor() as? SpatialIsolationProcessor
+
+        #expect(first != nil)
+        #expect(second != nil)
+        if let first, let second {
+            #expect(first !== second)
+            #expect(first.parameterStore === store)
+            #expect(second.parameterStore === store)
+            #expect(first.parameters == initial)
+
+            let updated = SpatialParameters(
+                pan: 0.75, width: 0.25, mode: .cut, depth: 0.5, monoMonitor: true, bypass: true)
+            store.store(updated)
+            #expect(first.parameters == updated)
+            #expect(second.parameters == updated)
         }
     }
 }
