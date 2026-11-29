@@ -1,0 +1,383 @@
+import CoreAudio
+import Foundation
+import PhaslitAudio
+import PhaslitDSP
+import Testing
+
+@testable import PhaslitApp
+
+@Suite("PhaslitViewModel Tests")
+@MainActor
+struct PhaslitViewModelTests {
+    @Test("Initializes synchronized with parameter store and publishes all parameter edits lock-free")
+    func parameterSynchronizationWithStore() {
+        let initial = SpatialParameters(
+            pan: -0.25, width: 0.5, mode: .cut, depth: 0.75, monoMonitor: true, bypass: false)
+        let store = SpatialParameterStore(initial: initial)
+        let backend = MockAudioBackend()
+        let viewModel = PhaslitViewModel(
+            engine: ProcessTapAudioEngine(backend: backend),
+            parameterStore: store,
+            processFetcher: { [] },
+            observerStarter: { _ in {} }
+        )
+
+        #expect(viewModel.operationalStatus == .stopped)
+        #expect(viewModel.parameters == initial)
+        #expect(store.tryLoadRealtime() == initial)
+
+        viewModel.pan = 0.6
+        viewModel.width = 0.85
+        viewModel.depth = 0.4
+        viewModel.mode = .isolate
+        viewModel.monoMonitor = false
+        viewModel.bypass = true
+
+        let expected = SpatialParameters(
+            pan: 0.6,
+            width: 0.85,
+            mode: .isolate,
+            depth: 0.4,
+            monoMonitor: false,
+            bypass: true
+        )
+        #expect(viewModel.parameters == expected)
+        #expect(store.tryLoadRealtime() == expected)
+
+        // Out-of-range and non-finite inputs are safely sanitized before storing.
+        viewModel.pan = .nan
+        viewModel.width = -5.0
+        viewModel.depth = 3.0
+        #expect(viewModel.pan == SpatialParameters.defaultPan)
+        #expect(viewModel.width == SpatialParameters.widthRange.lowerBound)
+        #expect(viewModel.depth == SpatialParameters.depthRange.upperBound)
+        #expect(store.tryLoadRealtime() == viewModel.parameters)
+    }
+
+    @Test("Pan center reset and formatting helpers behave deterministically")
+    func panResetAndFormatting() {
+        let store = SpatialParameterStore()
+        let viewModel = PhaslitViewModel(
+            engine: ProcessTapAudioEngine(backend: MockAudioBackend()),
+            parameterStore: store,
+            processFetcher: { [] },
+            observerStarter: { _ in {} }
+        )
+
+        #expect(viewModel.isPanCentered)
+        #expect(viewModel.formattedPan == "C (0.00)")
+        #expect(viewModel.formattedWidth == "0.35")
+        #expect(viewModel.formattedDepth == "100%")
+
+        viewModel.pan = -0.75
+        #expect(!viewModel.isPanCentered)
+        #expect(viewModel.formattedPan == "L 0.75")
+
+        viewModel.pan = 0.5
+        #expect(viewModel.formattedPan == "R 0.50")
+
+        // Negative values within center tolerance avoid "-0.00".
+        #expect(PhaslitViewModel.formatPan(-0.001) == "C (0.00)")
+        #expect(PhaslitViewModel.formatDepth(0.5) == "50%")
+
+        viewModel.resetPan()
+        #expect(viewModel.isPanCentered)
+        #expect(viewModel.pan == 0.0)
+        #expect(store.tryLoadRealtime()?.pan == 0.0)
+    }
+
+    @Test("Operational status transitions accurately between stopped, active, and bypassed")
+    func operationalStatusTransitions() {
+        let store = SpatialParameterStore()
+        let backend = MockAudioBackend()
+        let viewModel = PhaslitViewModel(
+            engine: ProcessTapAudioEngine(backend: backend),
+            parameterStore: store,
+            processFetcher: { [] },
+            observerStarter: { _ in {} }
+        )
+
+        #expect(viewModel.operationalStatus == .stopped)
+        #expect(viewModel.operationalStatus.label == "停止中")
+
+        // Toggling bypass while stopped keeps status stopped and preserves bypass for next start.
+        viewModel.toggleBypass()
+        #expect(viewModel.bypass)
+        #expect(viewModel.operationalStatus == .stopped)
+
+        viewModel.start()
+        #expect(viewModel.isRunning)
+        #expect(viewModel.operationalStatus == .bypassed)
+        #expect(viewModel.operationalStatus.label == "バイパス中")
+        #expect(store.tryLoadRealtime()?.bypass == true)
+        #expect(backend.createdSessions.count == 1)
+
+        // Toggling bypass while running updates status and DSP store without restarting the capture session.
+        viewModel.toggleBypass()
+        #expect(!viewModel.bypass)
+        #expect(viewModel.operationalStatus == .active)
+        #expect(viewModel.operationalStatus.label == "稼働中")
+        #expect(store.tryLoadRealtime()?.bypass == false)
+        #expect(backend.createdSessions.count == 1)
+        #expect(backend.createdSessions[0].teardownCount == 0)
+
+        viewModel.toggleBypass()
+        #expect(viewModel.operationalStatus == .bypassed)
+        #expect(backend.createdSessions.count == 1)
+
+        viewModel.stop()
+        #expect(viewModel.operationalStatus == .stopped)
+        #expect(backend.createdSessions[0].teardownCount == 1)
+
+        // Restarting resumes with the preserved bypass state.
+        viewModel.start()
+        #expect(viewModel.operationalStatus == .bypassed)
+        #expect(backend.createdSessions.count == 2)
+    }
+
+    @Test("Rapid sequential Start, Stop, and Bypass toggles maintain consistent state without leaks")
+    func rapidStartStopBypassConsistency() {
+        let store = SpatialParameterStore()
+        let backend = MockAudioBackend()
+        let engine = ProcessTapAudioEngine(backend: backend)
+        let viewModel = PhaslitViewModel(
+            engine: engine,
+            parameterStore: store,
+            processFetcher: { [] },
+            observerStarter: { _ in {} }
+        )
+
+        for step in 0..<60 {
+            switch step % 5 {
+            case 0:
+                viewModel.toggleCapture()
+            case 1:
+                viewModel.toggleBypass()
+            case 2:
+                viewModel.pan = Float(step % 11 - 5) * 0.2
+                viewModel.toggleBypass()
+            case 3:
+                viewModel.start()
+            default:
+                viewModel.stop()
+            }
+
+            #expect(viewModel.engineState == engine.state)
+            #expect(store.tryLoadRealtime() == viewModel.parameters)
+
+            let expectedStatus: OperationalStatus
+            if !viewModel.isRunning {
+                expectedStatus = .stopped
+            } else if viewModel.bypass {
+                expectedStatus = .bypassed
+            } else {
+                expectedStatus = .active
+            }
+            #expect(viewModel.operationalStatus == expectedStatus)
+        }
+
+        viewModel.stop()
+        #expect(viewModel.operationalStatus == .stopped)
+        #expect(!backend.createdSessions.isEmpty)
+        for session in backend.createdSessions {
+            #expect(session.teardownCount == 1)
+        }
+    }
+
+    @Test("Source refresh, active switching, error recovery, and shutdown behave reliably")
+    func sourceManagementErrorRecoveryAndShutdown() {
+        let musicIdle = AudioProcess(
+            id: 10,
+            pid: 1_000,
+            bundleID: "com.apple.Music",
+            name: "Music",
+            isRunning: true,
+            isRunningOutput: false
+        )
+        let musicPlaying = AudioProcess(
+            id: 10,
+            pid: 1_000,
+            bundleID: "com.apple.Music",
+            name: "Music",
+            isRunning: true,
+            isRunningOutput: true
+        )
+        let browser = AudioProcess(
+            id: 20,
+            pid: 2_000,
+            bundleID: "com.apple.Safari",
+            name: "Safari",
+            isRunning: true,
+            isRunningOutput: true
+        )
+
+        let processListBox = LockedBox<[AudioProcess]>([musicIdle, browser])
+        let observerStopCount = LockedBox<Int>(0)
+        let backend = MockAudioBackend()
+        let store = SpatialParameterStore()
+
+        let viewModel = PhaslitViewModel(
+            engine: ProcessTapAudioEngine(backend: backend),
+            parameterStore: store,
+            processFetcher: { processListBox.value },
+            observerStarter: { _ in
+                {
+                    observerStopCount.value += 1
+                }
+            }
+        )
+
+        viewModel.startObservingProcesses()
+        #expect(viewModel.processes == [musicIdle, browser])
+
+        // Select Music while stopped, then refresh with updated playing state.
+        viewModel.selectSource(.process(musicIdle))
+        processListBox.value = [musicPlaying, browser]
+        viewModel.refreshProcesses()
+        #expect(viewModel.selectedSource == .process(musicPlaying))
+
+        // Start capture and switch source while running.
+        viewModel.start()
+        #expect(viewModel.activeSourceName == "Music")
+        #expect(viewModel.activeOutputDeviceName == "Studio Headphones")
+        #expect(backend.createdSessions.count == 1)
+
+        viewModel.selectSource(.process(browser))
+        #expect(backend.createdSessions.count == 2)
+        #expect(backend.createdSessions[0].teardownCount == 1)
+        #expect(viewModel.activeSourceName == "Safari")
+
+        // If the running process disappears from the list, keep an orphaned entry so Picker remains valid.
+        processListBox.value = [musicPlaying]
+        viewModel.refreshProcesses()
+        #expect(viewModel.orphanedSelectedProcess == browser)
+
+        // Failed source switch stops cleanly and exposes an error message.
+        backend.nextError = AudioCaptureError.tapCreationFailed(status: -1)
+        viewModel.selectSource(.systemAudio)
+        #expect(viewModel.operationalStatus == .stopped)
+        #expect(viewModel.errorMessage != nil)
+        #expect(backend.createdSessions[1].teardownCount == 1)
+
+        viewModel.dismissError()
+        #expect(viewModel.errorMessage == nil)
+
+        // Stopped orphaned selection falls back to systemAudio on refresh.
+        viewModel.selectSource(.process(browser))
+        viewModel.refreshProcesses()
+        #expect(viewModel.selectedSource == .systemAudio)
+
+        // Shutdown stops both observer and active audio session.
+        viewModel.start()
+        #expect(viewModel.isRunning)
+        viewModel.shutdown()
+        #expect(viewModel.operationalStatus == .stopped)
+        #expect(observerStopCount.value == 1)
+        #expect(backend.createdSessions.last?.teardownCount == 1)
+    }
+
+    @Test("SpatialFieldMeterView mask curve reflects isolate, cut, and depth accurately")
+    func spatialFieldMeterMaskCurve() {
+        let isolateParams = SpatialParameters(pan: 0.0, width: 0.4, mode: .isolate, depth: 1.0)
+        let isolateCenter = SpatialFieldMeterView.maskGain(at: 0.0, parameters: isolateParams)
+        let isolateHalfWidth = SpatialFieldMeterView.maskGain(at: 0.2, parameters: isolateParams)
+        let isolateEdge = SpatialFieldMeterView.maskGain(at: 1.0, parameters: isolateParams)
+        #expect(abs(isolateCenter - 1.0) < 1e-6)
+        #expect(abs(isolateHalfWidth - 0.5) < 1e-6)
+        #expect(isolateEdge < 0.01)
+
+        let cutParams = SpatialParameters(pan: -0.5, width: 0.4, mode: .cut, depth: 0.8)
+        let cutTarget = SpatialFieldMeterView.maskGain(at: -0.5, parameters: cutParams)
+        let cutFar = SpatialFieldMeterView.maskGain(at: 1.0, parameters: cutParams)
+        #expect(abs(cutTarget - 0.2) < 1e-6)
+        #expect(cutFar > 0.99)
+
+        let dryParams = SpatialParameters(pan: 0.25, width: 0.2, mode: .isolate, depth: 0.0)
+        #expect(abs(SpatialFieldMeterView.maskGain(at: -1.0, parameters: dryParams) - 1.0) < 1e-6)
+        #expect(abs(SpatialFieldMeterView.maskGain(at: 0.25, parameters: dryParams) - 1.0) < 1e-6)
+    }
+}
+
+// MARK: - Test Doubles
+
+private final class LockedBox<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: Value
+
+    init(_ value: Value) {
+        self.storage = value
+    }
+
+    var value: Value {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return storage
+        }
+        set {
+            lock.lock()
+            defer { lock.unlock() }
+            storage = newValue
+        }
+    }
+}
+
+private final class MockAudioSession: AudioPassthroughSession, @unchecked Sendable {
+    let outputDevice: AudioOutputDevice
+    private let lock = NSLock()
+    private var _teardownCount = 0
+
+    var teardownCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return _teardownCount
+    }
+
+    init(outputDevice: AudioOutputDevice) {
+        self.outputDevice = outputDevice
+    }
+
+    func teardown() {
+        lock.lock()
+        defer { lock.unlock() }
+        _teardownCount += 1
+    }
+}
+
+private final class MockAudioBackend: AudioPassthroughBackend, @unchecked Sendable {
+    let outputDevice = AudioOutputDevice(id: 77, uid: "StudioHeadphones", name: "Studio Headphones")
+    private let lock = NSLock()
+    private var _createdSessions: [MockAudioSession] = []
+    private var _nextError: (any Error)?
+
+    var createdSessions: [MockAudioSession] {
+        lock.lock()
+        defer { lock.unlock() }
+        return _createdSessions
+    }
+
+    var nextError: (any Error)? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _nextError
+        }
+        set {
+            lock.lock()
+            defer { lock.unlock() }
+            _nextError = newValue
+        }
+    }
+
+    func startSession(for source: AudioCaptureSource) throws -> any AudioPassthroughSession {
+        lock.lock()
+        defer { lock.unlock() }
+        if let error = _nextError {
+            _nextError = nil
+            throw error
+        }
+        let session = MockAudioSession(outputDevice: outputDevice)
+        _createdSessions.append(session)
+        return session
+    }
+}

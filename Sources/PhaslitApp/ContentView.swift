@@ -1,50 +1,81 @@
 import PhaslitAudio
+import PhaslitDSP
 import SwiftUI
 
 struct ContentView: View {
-    let viewModel: PassthroughViewModel
+    @Bindable var viewModel: PhaslitViewModel
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             headerSection
             Divider()
             sourceSection
-            statusSection
+            spatialControlsSection
             if let errorMessage = viewModel.errorMessage {
                 errorBanner(message: errorMessage)
             }
-            controlSection
+            footerActionSection
         }
-        .frame(minWidth: 420, minHeight: 360)
+        .frame(minWidth: 420)
         .padding(16)
         .onAppear {
             viewModel.startObservingProcesses()
         }
     }
 
+    // MARK: - Header & Status
+
     private var headerSection: some View {
-        HStack {
+        HStack(alignment: .center) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Phaslit")
                     .font(.title2.weight(.semibold))
-                Text("Core Audio Process Tap パススルー")
+                Text("ステレオ定位 抽出 / 除去")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
             Spacer()
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(viewModel.isRunning ? Color.green : Color.secondary.opacity(0.4))
-                    .frame(width: 8, height: 8)
-                Text(viewModel.isRunning ? "パススルー実行中" : "停止中")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(viewModel.isRunning ? .primary : .secondary)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 4)
-            .background(.quaternary.opacity(0.6), in: Capsule())
+            statusBadge
         }
     }
+
+    private var statusBadge: some View {
+        HStack(spacing: 6) {
+            Circle()
+                .fill(statusIndicatorColor)
+                .frame(width: 8, height: 8)
+            Text(viewModel.operationalStatus.label)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(viewModel.operationalStatus == .stopped ? .secondary : .primary)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(statusBadgeBackground, in: Capsule())
+    }
+
+    private var statusIndicatorColor: Color {
+        switch viewModel.operationalStatus {
+        case .stopped:
+            return .secondary.opacity(0.45)
+        case .active:
+            return .green
+        case .bypassed:
+            return .orange
+        }
+    }
+
+    private var statusBadgeBackground: Color {
+        switch viewModel.operationalStatus {
+        case .stopped:
+            return .secondary.opacity(0.14)
+        case .active:
+            return .green.opacity(0.16)
+        case .bypassed:
+            return .orange.opacity(0.18)
+        }
+    }
+
+    // MARK: - Audio Source Selection
 
     private var sourceSection: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -61,95 +92,164 @@ struct ContentView: View {
                 .buttonStyle(.borderless)
             }
 
-            List {
-                sourceRow(
-                    title: AudioCaptureSource.systemAudio.displayName,
-                    subtitle: "すべての再生アプリ（自プロセス除外）",
-                    isActiveAudio: false,
-                    isSelected: viewModel.selectedSource == .systemAudio
-                ) {
-                    viewModel.selectSource(.systemAudio)
-                }
+            HStack(spacing: 8) {
+                Picker("音声ソース", selection: sourceSelectionBinding) {
+                    Text(AudioCaptureSource.systemAudio.displayName)
+                        .tag(AudioCaptureSource.systemAudio)
 
-                if viewModel.processes.isEmpty {
-                    Text("オーディオ出力中のアプリが検出されませんでした")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .padding(.vertical, 4)
-                } else {
+                    if !viewModel.processes.isEmpty || viewModel.orphanedSelectedProcess != nil {
+                        Divider()
+                    }
+
                     ForEach(viewModel.processes) { process in
-                        let source = AudioCaptureSource.process(process)
-                        sourceRow(
-                            title: process.name,
-                            subtitle: processSubtitle(for: process),
-                            isActiveAudio: process.isRunningOutput,
-                            isSelected: viewModel.selectedSource == source
-                        ) {
-                            viewModel.selectSource(source)
-                        }
+                        Text(processPickerLabel(for: process))
+                            .tag(AudioCaptureSource.process(process))
+                    }
+
+                    if let orphaned = viewModel.orphanedSelectedProcess {
+                        Text("\(orphaned.name)（リスト外）")
+                            .tag(AudioCaptureSource.process(orphaned))
                     }
                 }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .frame(maxWidth: .infinity)
             }
-            .listStyle(.bordered)
-            .frame(minHeight: 150)
-        }
-    }
 
-    private func sourceRow(
-        title: String,
-        subtitle: String,
-        isActiveAudio: Bool,
-        isSelected: Bool,
-        onSelect: @escaping () -> Void
-    ) -> some View {
-        Button(action: onSelect) {
-            HStack(spacing: 8) {
-                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                    .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(title)
-                        .font(.body)
-                        .lineLimit(1)
-                    Text(subtitle)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                Spacer()
-                if isActiveAudio {
-                    Text("再生中")
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(.green)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.green.opacity(0.15), in: Capsule())
-                }
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-
-    private var statusSection: some View {
-        Group {
             if let sourceName = viewModel.activeSourceName,
                 let outputDeviceName = viewModel.activeOutputDeviceName
             {
-                VStack(alignment: .leading, spacing: 4) {
-                    LabeledContent("対象ソース", value: sourceName)
-                    LabeledContent("出力デバイス", value: outputDeviceName)
+                HStack(spacing: 12) {
+                    Label(sourceName, systemImage: "waveform")
+                        .lineLimit(1)
+                    Spacer(minLength: 8)
+                    Label(outputDeviceName, systemImage: "speaker.wave.2")
+                        .lineLimit(1)
                 }
                 .font(.caption)
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
+                .foregroundStyle(.secondary)
             } else {
-                Text("開始すると対象アプリの元出力をミュートし、Phaslit 経由で無加工パススルー再生します。停止または終了すると元の出力が復元されます。")
+                Text("開始すると対象出力をミュートし、Phaslit 経由でリアルタイム処理して再生します。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
         }
     }
+
+    private var sourceSelectionBinding: Binding<AudioCaptureSource> {
+        Binding(
+            get: { viewModel.selectedSource },
+            set: { viewModel.selectSource($0) }
+        )
+    }
+
+    // MARK: - Spatial DSP Controls
+
+    private var spatialControlsSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Mode")
+                    .font(.subheadline.weight(.medium))
+                Spacer()
+                Picker("Mode", selection: $viewModel.mode) {
+                    Text("Isolate").tag(SpatialIsolationMode.isolate)
+                    Text("Cut").tag(SpatialIsolationMode.cut)
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .frame(width: 190)
+            }
+
+            SpatialFieldMeterView(
+                parameters: viewModel.parameters,
+                isRunning: viewModel.isRunning,
+                onResetPan: { viewModel.resetPan() }
+            )
+
+            panControlRow
+            widthControlRow
+            depthControlRow
+
+            Divider()
+
+            Toggle(isOn: $viewModel.monoMonitor) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Mono Monitor")
+                        .font(.subheadline.weight(.medium))
+                    Text("処理後出力をモノラル合算して両耳からモニター")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .toggleStyle(.switch)
+        }
+        .padding(12)
+        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private var panControlRow: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Text("Pan")
+                    .font(.subheadline.weight(.medium))
+                Spacer()
+                Text(viewModel.formattedPan)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .frame(minWidth: 56, alignment: .trailing)
+                Button("中央") {
+                    viewModel.resetPan()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                .disabled(viewModel.isPanCentered)
+                .help("Pan を中央（0.00）にリセット")
+            }
+
+            Slider(
+                value: $viewModel.pan,
+                in: SpatialParameters.panRange
+            )
+        }
+    }
+
+    private var widthControlRow: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text("Width")
+                    .font(.subheadline.weight(.medium))
+                Spacer()
+                Text(viewModel.formattedWidth)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+
+            Slider(
+                value: $viewModel.width,
+                in: SpatialParameters.widthRange
+            )
+        }
+    }
+
+    private var depthControlRow: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text("Depth")
+                    .font(.subheadline.weight(.medium))
+                Spacer()
+                Text(viewModel.formattedDepth)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+
+            Slider(
+                value: $viewModel.depth,
+                in: SpatialParameters.depthRange
+            )
+        }
+    }
+
+    // MARK: - Error Banner
 
     private func errorBanner(message: String) -> some View {
         HStack(alignment: .top, spacing: 8) {
@@ -159,35 +259,83 @@ struct ContentView: View {
                 .font(.caption)
                 .foregroundStyle(.primary)
                 .textSelection(.enabled)
+            Spacer(minLength: 4)
+            Button {
+                viewModel.dismissError()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .help("閉じる")
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.red.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
     }
 
-    private var controlSection: some View {
-        HStack {
+    // MARK: - Footer Controls (Bypass & Start / Stop)
+
+    private var footerActionSection: some View {
+        HStack(spacing: 10) {
+            bypassButton
             Spacer()
             Button {
                 viewModel.toggleCapture()
             } label: {
                 Label(
-                    viewModel.isRunning ? "パススルー停止" : "パススルー開始",
+                    viewModel.isRunning ? "停止" : "開始",
                     systemImage: viewModel.isRunning ? "stop.fill" : "play.fill"
                 )
-                .frame(minWidth: 160)
+                .frame(minWidth: 132)
             }
             .buttonStyle(.borderedProminent)
             .tint(viewModel.isRunning ? .red : .accentColor)
             .controlSize(.large)
-            Spacer()
         }
     }
 
-    private func processSubtitle(for process: AudioProcess) -> String {
-        if let bundleID = process.bundleID {
-            return "\(bundleID) (PID \(process.pid))"
+    @ViewBuilder
+    private var bypassButton: some View {
+        let label = Label(
+            viewModel.bypass ? "Bypass: ON" : "Bypass",
+            systemImage: viewModel.bypass
+                ? "arrow.triangle.branch"
+                : "slider.horizontal.3"
+        )
+        .frame(minWidth: 118)
+
+        if viewModel.bypass {
+            Button {
+                viewModel.toggleBypass()
+            } label: {
+                label
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.orange)
+            .controlSize(.large)
+            .keyboardShortcut("b", modifiers: .command)
+            .help("原音スルーと処理後音声を比較（⌘B）")
+        } else {
+            Button {
+                viewModel.toggleBypass()
+            } label: {
+                label
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.large)
+            .keyboardShortcut("b", modifiers: .command)
+            .help("原音スルーと処理後音声を比較（⌘B）")
         }
-        return "PID \(process.pid)"
+    }
+
+    // MARK: - Formatting Helpers
+
+    private func processPickerLabel(for process: AudioProcess) -> String {
+        if process.isRunningOutput {
+            return "\(process.name)（再生中）"
+        }
+        return process.name
     }
 }
