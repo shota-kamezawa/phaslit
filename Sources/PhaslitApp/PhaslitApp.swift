@@ -11,7 +11,7 @@ struct PhaslitApp: App {
         Window("Phaslit", id: "main") {
             ContentView(viewModel: appDelegate.viewModel)
         }
-        .defaultSize(width: 440, height: 500)
+        .defaultSize(width: 440, height: 520)
         .windowResizability(.contentMinSize)
     }
 }
@@ -23,6 +23,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate()
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        viewModel.handleApplicationDidBecomeActive()
     }
 
     func applicationWillTerminate(_ notification: Notification) {

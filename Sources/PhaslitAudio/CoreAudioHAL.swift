@@ -26,12 +26,34 @@ public enum CoreAudioHAL {
         return deviceID
     }
 
-    /// Reads the current default output device with its UID and human-readable name.
+    /// Reads the current default output device with its UID, human-readable name, and nominal sample rate.
     public static func defaultOutputDevice() throws -> AudioOutputDevice {
         let deviceID = try defaultOutputDeviceID()
         let uid = try deviceUID(for: deviceID)
         let name = deviceName(for: deviceID)
-        return AudioOutputDevice(id: deviceID, uid: uid, name: name)
+        let sampleRate = nominalSampleRate(for: deviceID) ?? 0
+        return AudioOutputDevice(id: deviceID, uid: uid, name: name, sampleRate: sampleRate)
+    }
+
+    /// Reads the nominal sample rate of an audio device in Hz.
+    public static func nominalSampleRate(for deviceID: AudioDeviceID) -> Double? {
+        readPODProperty(
+            objectID: deviceID,
+            selector: kAudioDevicePropertyNominalSampleRate,
+            scope: kAudioObjectPropertyScopeGlobal,
+            as: Float64.self
+        )
+    }
+
+    /// Returns whether an audio device is currently alive and connected.
+    public static func isDeviceAlive(_ deviceID: AudioDeviceID) -> Bool {
+        let flag = readPODProperty(
+            objectID: deviceID,
+            selector: kAudioDevicePropertyDeviceIsAlive,
+            scope: kAudioObjectPropertyScopeGlobal,
+            as: UInt32.self
+        )
+        return (flag ?? 0) != 0
     }
 
     /// Reads the persistent UID of an audio device.

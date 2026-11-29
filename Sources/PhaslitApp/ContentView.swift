@@ -9,10 +9,23 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 14) {
             headerSection
             Divider()
+            if viewModel.shouldShowPermissionGuidance {
+                PermissionGuidanceView(
+                    detailMessage: viewModel.errorMessage,
+                    onOpenSettings: { viewModel.openAudioCaptureSettings() },
+                    onRetry: { viewModel.retryAfterPermissionGrant() }
+                )
+            }
             sourceSection
             spatialControlsSection
-            if let errorMessage = viewModel.errorMessage {
-                errorBanner(message: errorMessage)
+            if let statusNotice = viewModel.statusNotice {
+                noticeBanner(message: statusNotice)
+            }
+            if !viewModel.shouldShowPermissionGuidance, let errorMessage = viewModel.errorMessage {
+                errorBanner(
+                    message: errorMessage,
+                    recoverySuggestion: viewModel.errorRecoverySuggestion
+                )
             }
             footerActionSection
         }
@@ -41,9 +54,14 @@ struct ContentView: View {
 
     private var statusBadge: some View {
         HStack(spacing: 6) {
-            Circle()
-                .fill(statusIndicatorColor)
-                .frame(width: 8, height: 8)
+            if viewModel.operationalStatus == .reconfiguring {
+                ProgressView()
+                    .controlSize(.mini)
+            } else {
+                Circle()
+                    .fill(statusIndicatorColor)
+                    .frame(width: 8, height: 8)
+            }
             Text(viewModel.operationalStatus.label)
                 .font(.caption.weight(.medium))
                 .foregroundStyle(viewModel.operationalStatus == .stopped ? .secondary : .primary)
@@ -61,6 +79,8 @@ struct ContentView: View {
             return .green
         case .bypassed:
             return .orange
+        case .reconfiguring:
+            return .blue
         }
     }
 
@@ -72,6 +92,8 @@ struct ContentView: View {
             return .green.opacity(0.16)
         case .bypassed:
             return .orange.opacity(0.18)
+        case .reconfiguring:
+            return .blue.opacity(0.16)
         }
     }
 
@@ -116,14 +138,22 @@ struct ContentView: View {
                 .frame(maxWidth: .infinity)
             }
 
-            if let sourceName = viewModel.activeSourceName,
+            if viewModel.isReconfiguring {
+                HStack(spacing: 6) {
+                    Image(systemName: "arrow.triangle.2.circlepath")
+                    Text("出力デバイスの変更に合わせて再初期化しています…")
+                        .lineLimit(1)
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            } else if let sourceName = viewModel.activeSourceName,
                 let outputDeviceName = viewModel.activeOutputDeviceName
             {
                 HStack(spacing: 12) {
                     Label(sourceName, systemImage: "waveform")
                         .lineLimit(1)
                     Spacer(minLength: 8)
-                    Label(outputDeviceName, systemImage: "speaker.wave.2")
+                    Label(outputDeviceSummary(name: outputDeviceName), systemImage: "speaker.wave.2")
                         .lineLimit(1)
                 }
                 .font(.caption)
@@ -134,6 +164,13 @@ struct ContentView: View {
                     .foregroundStyle(.secondary)
             }
         }
+    }
+
+    private func outputDeviceSummary(name: String) -> String {
+        if let sampleRateText = viewModel.activeOutputSampleRateText {
+            return "\(name) (\(sampleRateText))"
+        }
+        return name
     }
 
     private var sourceSelectionBinding: Binding<AudioCaptureSource> {
@@ -249,16 +286,46 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - Error Banner
+    // MARK: - Notice & Error Banners
 
-    private func errorBanner(message: String) -> some View {
+    private func noticeBanner(message: String) -> some View {
         HStack(alignment: .top, spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(.red)
+            Image(systemName: "info.circle.fill")
+                .foregroundStyle(.blue)
             Text(message)
                 .font(.caption)
                 .foregroundStyle(.primary)
-                .textSelection(.enabled)
+            Spacer(minLength: 4)
+            Button {
+                viewModel.dismissStatusNotice()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .help("閉じる")
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.blue.opacity(0.09), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func errorBanner(message: String, recoverySuggestion: String?) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.red)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(message)
+                    .font(.caption)
+                    .foregroundStyle(.primary)
+                    .textSelection(.enabled)
+                if let recoverySuggestion, !recoverySuggestion.isEmpty {
+                    Text(recoverySuggestion)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
             Spacer(minLength: 4)
             Button {
                 viewModel.dismissError()
@@ -285,13 +352,13 @@ struct ContentView: View {
                 viewModel.toggleCapture()
             } label: {
                 Label(
-                    viewModel.isRunning ? "停止" : "開始",
-                    systemImage: viewModel.isRunning ? "stop.fill" : "play.fill"
+                    viewModel.isActive ? "停止" : "開始",
+                    systemImage: viewModel.isActive ? "stop.fill" : "play.fill"
                 )
                 .frame(minWidth: 132)
             }
             .buttonStyle(.borderedProminent)
-            .tint(viewModel.isRunning ? .red : .accentColor)
+            .tint(viewModel.isActive ? .red : .accentColor)
             .controlSize(.large)
         }
     }

@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Observation
 import PhaslitAudio
@@ -8,6 +9,7 @@ enum OperationalStatus: Equatable, Sendable {
     case stopped
     case active
     case bypassed
+    case reconfiguring
 
     var label: String {
         switch self {
@@ -17,6 +19,8 @@ enum OperationalStatus: Equatable, Sendable {
             return "稼働中"
         case .bypassed:
             return "バイパス中"
+        case .reconfiguring:
+            return "再接続中…"
         }
     }
 }
@@ -30,13 +34,17 @@ enum OperationalStatus: Equatable, Sendable {
 final class PhaslitViewModel {
     typealias ProcessListFetcher = @Sendable () throws -> [AudioProcess]
     typealias ProcessListObserverStarter = @MainActor (@escaping @Sendable () -> Void) -> () -> Void
+    typealias URLOpener = @MainActor (URL) -> Bool
 
     private static let centerSnapTolerance: Float = 0.005
 
     private(set) var processes: [AudioProcess] = []
     private(set) var selectedSource: AudioCaptureSource = .systemAudio
     private(set) var engineState: AudioEngineState = .stopped
+    private(set) var permissionStatus: AudioCapturePermissionStatus = .unknown
+    private(set) var statusNotice: String?
     private(set) var errorMessage: String?
+    private(set) var errorRecoverySuggestion: String?
     private(set) var parameters: SpatialParameters
 
     let parameterStore: SpatialParameterStore
@@ -44,6 +52,8 @@ final class PhaslitViewModel {
     private let engine: ProcessTapAudioEngine
     private let processFetcher: ProcessListFetcher
     private let observerStarter: ProcessListObserverStarter
+    private let permissionChecker: any AudioCapturePermissionChecking
+    private let urlOpener: URLOpener
     private var stopObserver: (() -> Void)?
 
     convenience init(
@@ -62,7 +72,9 @@ final class PhaslitViewModel {
         engine: ProcessTapAudioEngine,
         parameterStore: SpatialParameterStore,
         processFetcher: @escaping ProcessListFetcher = { try AudioProcessCatalog.fetchProcesses() },
-        observerStarter: @escaping ProcessListObserverStarter = PhaslitViewModel.defaultObserverStarter
+        observerStarter: @escaping ProcessListObserverStarter = PhaslitViewModel.defaultObserverStarter,
+        permissionChecker: any AudioCapturePermissionChecking = CoreAudioCapturePermissionChecker(),
+        urlOpener: @escaping URLOpener = { NSWorkspace.shared.open($0) }
     ) {
         self.engine = engine
         self.parameterStore = parameterStore
@@ -70,6 +82,15 @@ final class PhaslitViewModel {
         self.engineState = engine.state
         self.processFetcher = processFetcher
         self.observerStarter = observerStarter
+        self.permissionChecker = permissionChecker
+        self.urlOpener = urlOpener
+        self.permissionStatus = permissionChecker.checkStatus()
+
+        engine.setEventHandler { [weak self] event in
+            Task { @MainActor [weak self] in
+                self?.handleEngineEvent(event)
+            }
+        }
     }
 
     // MARK: - Derived Status
@@ -78,19 +99,47 @@ final class PhaslitViewModel {
         engineState.isRunning
     }
 
+    var isReconfiguring: Bool {
+        engineState.isReconfiguring
+    }
+
+    var isActive: Bool {
+        engineState.isActive
+    }
+
+    var shouldShowPermissionGuidance: Bool {
+        permissionStatus == .denied
+    }
+
     var operationalStatus: OperationalStatus {
-        guard isRunning else {
+        switch engineState {
+        case .stopped:
             return .stopped
+        case .reconfiguring:
+            return .reconfiguring
+        case .running:
+            return parameters.bypass ? .bypassed : .active
         }
-        return parameters.bypass ? .bypassed : .active
     }
 
     var activeOutputDeviceName: String? {
         switch engineState {
-        case .stopped:
+        case .stopped, .reconfiguring:
             return nil
         case .running(_, let outputDevice):
             return outputDevice.name
+        }
+    }
+
+    var activeOutputSampleRateText: String? {
+        switch engineState {
+        case .stopped, .reconfiguring:
+            return nil
+        case .running(_, let outputDevice):
+            guard outputDevice.sampleRate > 0 else {
+                return nil
+            }
+            return Self.formatSampleRate(outputDevice.sampleRate)
         }
     }
 
@@ -98,7 +147,7 @@ final class PhaslitViewModel {
         switch engineState {
         case .stopped:
             return nil
-        case .running(let source, _):
+        case .running(let source, _), .reconfiguring(let source, _):
             return source.displayName
         }
     }
@@ -171,9 +220,45 @@ final class PhaslitViewModel {
         bypass.toggle()
     }
 
+    // MARK: - Permission & App Lifecycle
+
+    func refreshPermissionStatus() {
+        let checked = permissionChecker.checkStatus()
+        switch checked {
+        case .denied:
+            permissionStatus = .denied
+        case .granted:
+            permissionStatus = .granted
+        case .unknown:
+            break
+        }
+    }
+
+    func handleApplicationDidBecomeActive() {
+        refreshPermissionStatus()
+        refreshProcesses()
+    }
+
+    @discardableResult
+    func openAudioCaptureSettings() -> Bool {
+        guard let url = permissionChecker.systemSettingsURL, urlOpener(url) else {
+            errorMessage = "システム設定を開けませんでした。"
+            errorRecoverySuggestion =
+                "システム設定の「プライバシーとセキュリティ」＞「画面収録とシステムオーディオ録音」を手動で開き、Phaslit を許可してください。"
+            return false
+        }
+        return true
+    }
+
+    func retryAfterPermissionGrant() {
+        refreshPermissionStatus()
+        start()
+    }
+
     // MARK: - Process Discovery & Capture Lifecycle
 
     func startObservingProcesses() {
+        refreshPermissionStatus()
         refreshProcesses()
         guard stopObserver == nil else {
             return
@@ -198,43 +283,48 @@ final class PhaslitViewModel {
             if case .process(let selected) = selectedSource {
                 if let updated = fetched.first(where: { $0.id == selected.id }) {
                     selectedSource = .process(updated)
-                } else if !isRunning {
+                } else if !isActive {
                     selectedSource = .systemAudio
                 }
             }
         } catch {
             errorMessage = error.localizedDescription
+            errorRecoverySuggestion = (error as? any LocalizedError)?.recoverySuggestion
         }
     }
 
     func selectSource(_ source: AudioCaptureSource) {
         let previous = selectedSource
         selectedSource = source
-        if isRunning, previous != source {
+        if isActive, previous != source {
             start()
         }
     }
 
     func start() {
         errorMessage = nil
+        errorRecoverySuggestion = nil
+        statusNotice = nil
         // Ensure the latest UI parameters are visible to the newly created session immediately.
         parameterStore.store(parameters)
         do {
             _ = try engine.start(source: selectedSource)
             engineState = engine.state
+            permissionStatus = .granted
         } catch {
             engineState = engine.state
-            errorMessage = error.localizedDescription
+            presentError(error)
         }
     }
 
     func stop() {
+        statusNotice = nil
         engine.stop()
         engineState = engine.state
     }
 
     func toggleCapture() {
-        if isRunning {
+        if isActive {
             stop()
         } else {
             start()
@@ -243,13 +333,50 @@ final class PhaslitViewModel {
 
     func dismissError() {
         errorMessage = nil
+        errorRecoverySuggestion = nil
+    }
+
+    func dismissStatusNotice() {
+        statusNotice = nil
     }
 
     /// Synchronously stops capture and observers during application termination so no tap remains muted.
     func shutdown() {
+        engine.setEventHandler(nil)
         stopObservingProcesses()
         engine.stop()
         engineState = .stopped
+    }
+
+    // MARK: - Engine Event Handling
+
+    func handleEngineEvent(_ event: AudioEngineEvent) {
+        switch event {
+        case .stateChanged(let newState):
+            engineState = newState
+
+        case .reconfigured(let reason, let outputDevice):
+            engineState = engine.state
+            permissionStatus = .granted
+            errorMessage = nil
+            errorRecoverySuggestion = nil
+            statusNotice = Self.formatReconfiguredNotice(reason: reason, outputDevice: outputDevice)
+
+        case .reconfigurationFailed(_, let error):
+            engineState = engine.state
+            statusNotice = nil
+            presentError(error)
+
+        case .targetProcessTerminated(let process):
+            engineState = engine.state
+            errorMessage = nil
+            errorRecoverySuggestion = nil
+            if case .process(let selected) = selectedSource, selected.id == process.id {
+                selectedSource = .systemAudio
+            }
+            statusNotice = "「\(process.name)」が終了したため、キャプチャを停止しました。"
+            refreshProcesses()
+        }
     }
 
     // MARK: - Formatting Helpers
@@ -272,7 +399,54 @@ final class PhaslitViewModel {
         "\(Int((depth * 100.0).rounded()))%"
     }
 
+    static func formatSampleRate(_ sampleRate: Double) -> String {
+        guard sampleRate.isFinite, sampleRate > 0 else {
+            return ""
+        }
+        let kHz = sampleRate / 1_000.0
+        if abs(kHz.rounded() - kHz) < 0.05 {
+            return "\(Int(kHz.rounded())) kHz"
+        }
+        return String(format: "%.1f kHz", kHz)
+    }
+
+    static func formatReconfiguredNotice(
+        reason: AudioReconfigurationReason,
+        outputDevice: AudioOutputDevice
+    ) -> String {
+        let rateSuffix: String
+        if outputDevice.sampleRate > 0 {
+            rateSuffix = "（\(formatSampleRate(outputDevice.sampleRate))）"
+        } else {
+            rateSuffix = ""
+        }
+
+        switch reason {
+        case .defaultOutputDeviceChanged:
+            return "出力デバイスを「\(outputDevice.name)」\(rateSuffix)へ切り替えました。"
+        case .outputDeviceDisconnected:
+            return "出力デバイスの切断を検知し、「\(outputDevice.name)」\(rateSuffix)へ再接続しました。"
+        case .sampleRateChanged:
+            return "サンプルレート変更に合わせて「\(outputDevice.name)」\(rateSuffix)で再初期化しました。"
+        case .streamConfigurationChanged:
+            return "オーディオ構成の変化に合わせて「\(outputDevice.name)」\(rateSuffix)で再初期化しました。"
+        }
+    }
+
     // MARK: - Private Helpers
+
+    private func presentError(_ error: any Error) {
+        if let captureError = error as? AudioCaptureError {
+            if captureError.isLikelyPermissionError {
+                permissionStatus = .denied
+            }
+            errorMessage = captureError.localizedDescription
+            errorRecoverySuggestion = captureError.recoverySuggestion
+        } else {
+            errorMessage = error.localizedDescription
+            errorRecoverySuggestion = (error as? any LocalizedError)?.recoverySuggestion
+        }
+    }
 
     private func updateParameters(_ transform: (inout SpatialParameters) -> Void) {
         var next = parameters
