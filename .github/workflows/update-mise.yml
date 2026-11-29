@@ -62,7 +62,7 @@ jobs:
           ```
 
           > [!NOTE]
-          > この PR は `GITHUB_TOKEN` で作成されているため、`pull_request` トリガーの CI は自動起動しません。内容を確認後、PR を一度 Close → Reopen して CI を実行してください。
+          > この PR は `GITHUB_TOKEN` で作成されているため、`pull_request` トリガーの CI は承認待ち（`action_required`）になります。内容を確認後、PR 画面の **Approve and run** から CI を実行してください。
           EOF
           } > "${RUNNER_TEMP}/pr-body.md"
 
