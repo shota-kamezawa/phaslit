@@ -6,6 +6,6 @@ lockfile_platforms = ["linux-x64", "macos-arm64", "macos-x64"]
 minimum_release_age = "3d"
 
 [tools]
-gitleaks = "8.30.0"
+gitleaks = "8.30.1"
 jactionlint = "2.6.0"
 lefthook = "2.2.3"
