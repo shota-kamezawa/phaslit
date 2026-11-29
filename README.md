@@ -69,3 +69,7 @@ open build/Phaslit.app
 - `PhaslitAppTests`: `PhaslitApp`（ViewModel・UI ロジック）の単体テスト
 - `PhaslitAudioTests`: `PhaslitAudio` の単体テスト
 - `PhaslitDSPTests`: `PhaslitDSP` の単体テスト
+
+## ライセンス
+
+[MIT License](LICENSE) の下で公開しています。詳細は [LICENSE](LICENSE) を参照してください。
