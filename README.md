@@ -7,9 +7,30 @@
 
 ## 動作要件
 
-- macOS 14.2 以降（Apple Silicon / Intel）
-- Swift 6.0 以降（Xcode 本体不要、Command Line Tools でビルド可能）
+- macOS 14.2 以降
+  - ソースからのビルド: Apple Silicon / Intel
+  - GitHub Releases の配布バイナリ: 当面 **Apple Silicon（arm64）向け単体ビルド**
+- Swift 6.0 以降（ソースビルド時。Xcode 本体不要、Command Line Tools でビルド可能）
 - [mise](https://mise.jdx.dev/) 2026.11.0 以降（開発ツール管理）
+
+## インストール（配布バイナリ）
+
+[GitHub Releases](https://github.com/shota-kamezawa/phaslit/releases) から対象バージョンの `Phaslit-vX.Y.Z-macos-arm64.zip`（および検証用 `Phaslit-vX.Y.Z-macos-arm64.zip.sha256`）をダウンロードします。
+
+```bash
+# チェックサム検証（任意）
+shasum -a 256 -c Phaslit-vX.Y.Z-macos-arm64.zip.sha256
+
+# 展開して /Applications へ配置
+ditto -x -k Phaslit-vX.Y.Z-macos-arm64.zip /Applications
+```
+
+> [!NOTE]
+> 配布アプリは **アドホック署名（Apple Notarization なし）** のため、初回起動時に macOS の Gatekeeper 警告が表示されることがあります。起動できない場合は、`/Applications` へ配置後に以下のコマンドを実行するか、システム設定「プライバシーとセキュリティ」から「このまま開く」を選択してください。
+>
+> ```bash
+> xattr -dr com.apple.quarantine /Applications/Phaslit.app
+> ```
 
 ## 開発環境セットアップ
 
@@ -53,6 +74,23 @@ swift format format --in-place -r Sources Tests Package.swift
 # アプリ起動
 open build/Phaslit.app
 ```
+
+## バージョニング・リリース運用
+
+- **バージョンの正（Single Source of Truth）**: `Resources/Info.plist`
+  - `CFBundleShortVersionString`: 3 桁 SemVer（`X.Y.Z`、例: `0.1.0`）
+  - `CFBundleVersion`: 単調増加する正の整数ビルド番号（`1`, `2`, `3`, ...）
+- **Git タグ形式**: `vX.Y.Z`（例: `v0.1.0`）
+- **リリース手順（GitHub Actions 完結・ローカルからのタグ push 不要）**:
+  1. **バージョン更新 PR の作成・マージ**（`Info.plist` が未更新の場合）:
+     - `Resources/Info.plist` の `CFBundleShortVersionString` を次バージョンに更新し、`CFBundleVersion` を `+1` する。
+     - `./scripts/verify-release-version.sh X.Y.Z` で整合性を確認し、PR を作成して CI 通過後に `main` へマージする。
+  2. **`Release` ワークフローの実行**:
+     - GitHub Actions の **Release**（`.github/workflows/release.yml`）を `main` ブランチから手動実行（`workflow_dispatch`）し、`version` に `X.Y.Z` を入力する（CLI の場合: `gh workflow run release.yml --ref main -f version=X.Y.Z`）。
+     - ワークフロー内で `main` ブランチ検証・`Info.plist` との一致検証・既存タグ重複チェック・`swift format lint`・`./scripts/run-tests.sh`・`./scripts/build-app.sh release`・`.zip` / `.sha256` 生成を実行する。
+     - すべて成功した後に `gh release create` でタグ `vX.Y.Z` と GitHub Release（自動生成リリースノート＋アセット付き）を同時作成・公開する。
+     - ※`dry_run=true` を指定すると、タグと GitHub Release を作成せずに検証・ビルド・成果物生成のみ実行できる。
+- **エージェント向け手順（Skill）**: リリース作業をエージェントと進めるための手順書を `.agents/skills/release/SKILL.md` に配置しています。
 
 ## セキュリティ・ワークフロー検証
 
