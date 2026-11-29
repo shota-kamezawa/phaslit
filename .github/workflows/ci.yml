@@ -82,3 +82,15 @@ jobs:
 
       - name: Verify .app bundle build
         run: ./scripts/build-app.sh debug
+
+  ci-result:
+    name: CI
+    needs:
+      - lint
+      - build-and-test
+    if: always() && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    steps:
+      - name: Fail when any required job failed or was cancelled
+        run: exit 1
