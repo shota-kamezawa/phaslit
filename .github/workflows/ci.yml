@@ -40,6 +40,16 @@ jobs:
       - name: Lint GitHub Actions & Dependabot
         run: jactionlint
 
+      - name: Lint shell scripts with shellcheck
+        shell: bash
+        run: |
+          mapfile -d '' -t sh_files < <(find . \( -path './.git' -o -path './.build' -o -path './build' \) -prune -o -type f -name '*.sh' -print0)
+          if [ "${#sh_files[@]}" -eq 0 ]; then
+            echo "No shell scripts found; skipping shellcheck."
+            exit 0
+          fi
+          shellcheck "${sh_files[@]}"
+
       - name: Scan secrets with gitleaks
         run: gitleaks git --redact --verbose
 

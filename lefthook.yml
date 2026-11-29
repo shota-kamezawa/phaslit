@@ -6,6 +6,9 @@ pre-commit:
     jactionlint:
       glob: ".github/**"
       run: mise x -- jactionlint
+    shellcheck:
+      glob: "*.sh"
+      run: mise x -- shellcheck {staged_files}
     swift-format:
       glob: "*.swift"
       run: swift format lint --strict {staged_files}
