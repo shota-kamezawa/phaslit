@@ -34,6 +34,9 @@ jobs:
         with:
           minimum_release_age: "3d"
 
+      - name: Verify mise.lock
+        run: mise lock --check
+
       - name: Lint GitHub Actions & Dependabot
         run: jactionlint
 

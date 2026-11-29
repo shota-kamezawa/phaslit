@@ -6,7 +6,7 @@ updates:
       interval: "monthly"
       timezone: "Asia/Tokyo"
     cooldown:
-      default-days: 7
+      default-days: 3
     groups:
       github-actions-minor-patch:
         patterns:
@@ -21,7 +21,7 @@ updates:
       interval: "monthly"
       timezone: "Asia/Tokyo"
     cooldown:
-      default-days: 7
+      default-days: 3
     groups:
       swift-minor-patch:
         patterns:
