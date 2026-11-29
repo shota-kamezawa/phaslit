@@ -49,25 +49,63 @@ public struct AudioOutputDevice: Equatable, Sendable {
     public let id: AudioDeviceID
     public let uid: String
     public let name: String
+    public let sampleRate: Double
 
-    public init(id: AudioDeviceID, uid: String, name: String) {
+    public init(id: AudioDeviceID, uid: String, name: String, sampleRate: Double = 0) {
         self.id = id
         self.uid = uid
         self.name = name
+        self.sampleRate = sampleRate
     }
+}
+
+/// Reason why an active capture session is being reinitialized.
+public enum AudioReconfigurationReason: Equatable, Sendable {
+    case defaultOutputDeviceChanged
+    case sampleRateChanged(previous: Double, current: Double)
+    case outputDeviceDisconnected
+    case streamConfigurationChanged
 }
 
 /// Current operational state of the passthrough engine.
 public enum AudioEngineState: Equatable, Sendable {
     case stopped
     case running(source: AudioCaptureSource, outputDevice: AudioOutputDevice)
+    case reconfiguring(source: AudioCaptureSource, reason: AudioReconfigurationReason)
 
     public var isRunning: Bool {
         switch self {
-        case .stopped:
-            return false
         case .running:
             return true
+        case .stopped, .reconfiguring:
+            return false
         }
     }
+
+    public var isReconfiguring: Bool {
+        switch self {
+        case .reconfiguring:
+            return true
+        case .stopped, .running:
+            return false
+        }
+    }
+
+    /// Returns `true` when the engine owns an active session or is automatically recovering one.
+    public var isActive: Bool {
+        switch self {
+        case .running, .reconfiguring:
+            return true
+        case .stopped:
+            return false
+        }
+    }
+}
+
+/// Asynchronous lifecycle notifications emitted by `ProcessTapAudioEngine`.
+public enum AudioEngineEvent: Equatable, Sendable {
+    case stateChanged(AudioEngineState)
+    case reconfigured(reason: AudioReconfigurationReason, outputDevice: AudioOutputDevice)
+    case reconfigurationFailed(reason: AudioReconfigurationReason, error: AudioCaptureError)
+    case targetProcessTerminated(AudioProcess)
 }

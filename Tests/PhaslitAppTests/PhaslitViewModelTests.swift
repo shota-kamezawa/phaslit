@@ -79,6 +79,10 @@ struct PhaslitViewModelTests {
         // Negative values within center tolerance avoid "-0.00".
         #expect(PhaslitViewModel.formatPan(-0.001) == "C (0.00)")
         #expect(PhaslitViewModel.formatDepth(0.5) == "50%")
+        #expect(PhaslitViewModel.formatSampleRate(48_000) == "48 kHz")
+        #expect(PhaslitViewModel.formatSampleRate(44_100) == "44.1 kHz")
+        #expect(PhaslitViewModel.formatSampleRate(96_000) == "96 kHz")
+        #expect(PhaslitViewModel.formatSampleRate(0).isEmpty)
 
         viewModel.resetPan()
         #expect(viewModel.isPanCentered)
@@ -86,7 +90,7 @@ struct PhaslitViewModelTests {
         #expect(store.tryLoadRealtime()?.pan == 0.0)
     }
 
-    @Test("Operational status transitions accurately between stopped, active, and bypassed")
+    @Test("Operational status transitions accurately between stopped, active, bypassed, and reconfiguring")
     func operationalStatusTransitions() {
         let store = SpatialParameterStore()
         let backend = MockAudioBackend()
@@ -240,6 +244,7 @@ struct PhaslitViewModelTests {
         viewModel.start()
         #expect(viewModel.activeSourceName == "Music")
         #expect(viewModel.activeOutputDeviceName == "Studio Headphones")
+        #expect(viewModel.activeOutputSampleRateText == "48 kHz")
         #expect(backend.createdSessions.count == 1)
 
         viewModel.selectSource(.process(browser))
@@ -257,6 +262,7 @@ struct PhaslitViewModelTests {
         viewModel.selectSource(.systemAudio)
         #expect(viewModel.operationalStatus == .stopped)
         #expect(viewModel.errorMessage != nil)
+        #expect(viewModel.shouldShowPermissionGuidance)
         #expect(backend.createdSessions[1].teardownCount == 1)
 
         viewModel.dismissError()
@@ -270,10 +276,198 @@ struct PhaslitViewModelTests {
         // Shutdown stops both observer and active audio session.
         viewModel.start()
         #expect(viewModel.isRunning)
+        #expect(!viewModel.shouldShowPermissionGuidance)
         viewModel.shutdown()
         #expect(viewModel.operationalStatus == .stopped)
         #expect(observerStopCount.value == 1)
         #expect(backend.createdSessions.last?.teardownCount == 1)
+    }
+
+    @Test("Permission denied guidance, settings deep-link, and recovery behave safely without crashing")
+    func permissionGuidanceAndRecoveryFlow() {
+        let store = SpatialParameterStore()
+        let backend = MockAudioBackend()
+        let permissionChecker = MockPermissionChecker(status: .denied)
+        let openedURLs = LockedBox<[URL]>([])
+        let shouldOpenSucceed = LockedBox<Bool>(true)
+
+        let viewModel = PhaslitViewModel(
+            engine: ProcessTapAudioEngine(backend: backend),
+            parameterStore: store,
+            processFetcher: { [] },
+            observerStarter: { _ in {} },
+            permissionChecker: permissionChecker,
+            urlOpener: { url in
+                openedURLs.value.append(url)
+                return shouldOpenSucceed.value
+            }
+        )
+
+        // Denied permission surfaces guidance immediately without crashing.
+        #expect(viewModel.shouldShowPermissionGuidance)
+        #expect(viewModel.operationalStatus == .stopped)
+
+        // Opening System Settings routes to Privacy_ScreenCapture URL.
+        #expect(viewModel.openAudioCaptureSettings())
+        #expect(openedURLs.value.count == 1)
+        #expect(openedURLs.value[0] == permissionChecker.systemSettingsURL)
+
+        // Failed settings open produces fallback error rather than crashing.
+        shouldOpenSucceed.value = false
+        #expect(!viewModel.openAudioCaptureSettings())
+        #expect(viewModel.errorMessage != nil)
+        #expect(viewModel.errorRecoverySuggestion != nil)
+
+        // Permission error during start keeps guidance visible.
+        backend.nextError = AudioCaptureError.permissionDenied(status: OSStatus(kAudioHardwareIllegalOperationError))
+        viewModel.start()
+        #expect(viewModel.shouldShowPermissionGuidance)
+        #expect(viewModel.operationalStatus == .stopped)
+
+        // Returning to app after granting permission clears guidance automatically.
+        permissionChecker.status = .granted
+        viewModel.handleApplicationDidBecomeActive()
+        #expect(!viewModel.shouldShowPermissionGuidance)
+        #expect(viewModel.permissionStatus == .granted)
+
+        // Retry starts capture cleanly.
+        viewModel.retryAfterPermissionGrant()
+        #expect(viewModel.isRunning)
+        #expect(viewModel.permissionStatus == .granted)
+        #expect(viewModel.errorMessage == nil)
+    }
+
+    @Test("Device switch reconfiguration, failure handling, and target process termination update UI state cleanly")
+    func deviceReconfigurationAndTargetProcessTermination() {
+        let store = SpatialParameterStore()
+        let speakers = AudioOutputDevice(id: 1, uid: "Speakers", name: "Built-in Speakers", sampleRate: 48_000)
+        let dac = AudioOutputDevice(id: 2, uid: "USBDAC", name: "USB DAC", sampleRate: 96_000)
+        let music = AudioProcess(
+            id: 42,
+            pid: 4_200,
+            bundleID: "com.apple.Music",
+            name: "Music",
+            isRunning: true,
+            isRunningOutput: true
+        )
+
+        let processListBox = LockedBox<[AudioProcess]>([music])
+        let backend = MockAudioBackend(outputDevice: speakers)
+        let engine = ProcessTapAudioEngine(backend: backend)
+        let viewModel = PhaslitViewModel(
+            engine: engine,
+            parameterStore: store,
+            processFetcher: { processListBox.value },
+            observerStarter: { _ in {} }
+        )
+
+        viewModel.startObservingProcesses()
+        viewModel.selectSource(.process(music))
+        viewModel.start()
+        #expect(viewModel.operationalStatus == .active)
+
+        // Transition into reconfiguring state keeps stop action active and shows reconnecting badge.
+        viewModel.handleEngineEvent(
+            .stateChanged(.reconfiguring(source: .process(music), reason: .defaultOutputDeviceChanged))
+        )
+        #expect(viewModel.operationalStatus == .reconfiguring)
+        #expect(viewModel.operationalStatus.label == "再接続中…")
+        #expect(viewModel.isReconfiguring)
+        #expect(viewModel.isActive)
+
+        // Reconfiguration completion displays an informative notice with device name and sample rate.
+        viewModel.handleEngineEvent(.reconfigured(reason: .defaultOutputDeviceChanged, outputDevice: dac))
+        #expect(viewModel.statusNotice?.contains("USB DAC") == true)
+        #expect(viewModel.statusNotice?.contains("96 kHz") == true)
+        #expect(viewModel.errorMessage == nil)
+
+        viewModel.dismissStatusNotice()
+        #expect(viewModel.statusNotice == nil)
+
+        // Target app termination resets selection to systemAudio, refreshes process list, and returns to stopped.
+        processListBox.value = []
+        engine.stop()
+        viewModel.handleEngineEvent(.targetProcessTerminated(music))
+        #expect(viewModel.operationalStatus == .stopped)
+        #expect(viewModel.selectedSource == .systemAudio)
+        #expect(viewModel.processes.isEmpty)
+        #expect(viewModel.statusNotice?.contains("Music") == true)
+
+        // Reconfiguration failure exposes error message and recovery suggestion.
+        viewModel.handleEngineEvent(
+            .reconfigurationFailed(
+                reason: .outputDeviceDisconnected,
+                error: .noDefaultOutputDevice
+            )
+        )
+        #expect(viewModel.operationalStatus == .stopped)
+        #expect(viewModel.errorMessage != nil)
+        #expect(viewModel.errorRecoverySuggestion != nil)
+        #expect(!viewModel.shouldShowPermissionGuidance)
+    }
+
+    @Test("Asynchronous engine events propagate to PhaslitViewModel on MainActor")
+    func asynchronousEngineEventsPropagateToViewModel() async throws {
+        let store = SpatialParameterStore()
+        let speakers = AudioOutputDevice(id: 1, uid: "Speakers", name: "Speakers", sampleRate: 48_000)
+        let headphones = AudioOutputDevice(id: 2, uid: "Headphones", name: "Headphones", sampleRate: 44_100)
+        let music = AudioProcess(
+            id: 55,
+            pid: 5_500,
+            bundleID: "com.apple.Music",
+            name: "Music",
+            isRunning: true,
+            isRunningOutput: true
+        )
+
+        let processListBox = LockedBox<[AudioProcess]>([music])
+        let currentDeviceBox = LockedBox<AudioOutputDevice?>(speakers)
+        let backend = MockAudioBackend(outputDevice: speakers)
+        let monitorFactory = MockViewModelMonitorFactory()
+        let engine = ProcessTapAudioEngine(
+            backend: backend,
+            monitorFactory: monitorFactory,
+            reconfigurationDebounceInterval: 0,
+            reconfigurationRetryDelay: 0,
+            maxReconfigurationRetries: 1,
+            currentOutputDeviceProvider: { currentDeviceBox.value }
+        )
+
+        let viewModel = PhaslitViewModel(
+            engine: engine,
+            parameterStore: store,
+            processFetcher: { processListBox.value },
+            observerStarter: { _ in {} }
+        )
+
+        viewModel.startObservingProcesses()
+        viewModel.selectSource(.process(music))
+        viewModel.start()
+        #expect(viewModel.activeOutputDeviceName == "Speakers")
+        #expect(monitorFactory.monitors.count == 1)
+
+        // Emit output device switch from background monitor and wait for MainActor update.
+        backend.outputDevice = headphones
+        currentDeviceBox.value = headphones
+        monitorFactory.monitors[0].emit(.defaultOutputDeviceChanged)
+
+        for _ in 0..<50 where viewModel.activeOutputDeviceName != "Headphones" {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(viewModel.activeOutputDeviceName == "Headphones")
+        #expect(viewModel.activeOutputSampleRateText == "44.1 kHz")
+        #expect(viewModel.statusNotice?.contains("Headphones") == true)
+
+        // Emit target process termination from new monitor and verify reset to stopped + systemAudio.
+        processListBox.value = []
+        monitorFactory.monitors[1].emit(.targetProcessTerminated(music))
+
+        for _ in 0..<50 where viewModel.operationalStatus != .stopped {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(viewModel.operationalStatus == .stopped)
+        #expect(viewModel.selectedSource == .systemAudio)
+        #expect(viewModel.statusNotice?.contains("Music") == true)
     }
 
     @Test("SpatialFieldMeterView mask curve reflects isolate, cut, and depth accurately")
@@ -322,6 +516,36 @@ private final class LockedBox<Value>: @unchecked Sendable {
     }
 }
 
+private final class MockPermissionChecker: AudioCapturePermissionChecking, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _status: AudioCapturePermissionStatus
+
+    var status: AudioCapturePermissionStatus {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _status
+        }
+        set {
+            lock.lock()
+            defer { lock.unlock() }
+            _status = newValue
+        }
+    }
+
+    init(status: AudioCapturePermissionStatus) {
+        self._status = status
+    }
+
+    func checkStatus() -> AudioCapturePermissionStatus {
+        status
+    }
+
+    var systemSettingsURL: URL? {
+        URL(string: CoreAudioCapturePermissionChecker.systemAudioRecordingSettingsURLString)
+    }
+}
+
 private final class MockAudioSession: AudioPassthroughSession, @unchecked Sendable {
     let outputDevice: AudioOutputDevice
     private let lock = NSLock()
@@ -344,11 +568,61 @@ private final class MockAudioSession: AudioPassthroughSession, @unchecked Sendab
     }
 }
 
-private final class MockAudioBackend: AudioPassthroughBackend, @unchecked Sendable {
-    let outputDevice = AudioOutputDevice(id: 77, uid: "StudioHeadphones", name: "Studio Headphones")
+private final class MockViewModelMonitor: AudioSessionMonitoring, @unchecked Sendable {
+    private let onEvent: @Sendable (AudioSessionMonitorEvent) -> Void
+
+    init(onEvent: @escaping @Sendable (AudioSessionMonitorEvent) -> Void) {
+        self.onEvent = onEvent
+    }
+
+    func emit(_ event: AudioSessionMonitorEvent) {
+        onEvent(event)
+    }
+
+    func stop() {}
+}
+
+private final class MockViewModelMonitorFactory: AudioSessionMonitorFactory, @unchecked Sendable {
     private let lock = NSLock()
+    private var _monitors: [MockViewModelMonitor] = []
+
+    var monitors: [MockViewModelMonitor] {
+        lock.lock()
+        defer { lock.unlock() }
+        return _monitors
+    }
+
+    func startMonitoring(
+        source: AudioCaptureSource,
+        outputDevice: AudioOutputDevice,
+        onEvent: @escaping @Sendable (AudioSessionMonitorEvent) -> Void
+    ) -> any AudioSessionMonitoring {
+        let monitor = MockViewModelMonitor(onEvent: onEvent)
+        lock.lock()
+        _monitors.append(monitor)
+        lock.unlock()
+        return monitor
+    }
+}
+
+private final class MockAudioBackend: AudioPassthroughBackend, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _outputDevice: AudioOutputDevice
     private var _createdSessions: [MockAudioSession] = []
     private var _nextError: (any Error)?
+
+    var outputDevice: AudioOutputDevice {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _outputDevice
+        }
+        set {
+            lock.lock()
+            defer { lock.unlock() }
+            _outputDevice = newValue
+        }
+    }
 
     var createdSessions: [MockAudioSession] {
         lock.lock()
@@ -369,6 +643,17 @@ private final class MockAudioBackend: AudioPassthroughBackend, @unchecked Sendab
         }
     }
 
+    init(
+        outputDevice: AudioOutputDevice = AudioOutputDevice(
+            id: 77,
+            uid: "StudioHeadphones",
+            name: "Studio Headphones",
+            sampleRate: 48_000
+        )
+    ) {
+        self._outputDevice = outputDevice
+    }
+
     func startSession(for source: AudioCaptureSource) throws -> any AudioPassthroughSession {
         lock.lock()
         defer { lock.unlock() }
@@ -376,7 +661,7 @@ private final class MockAudioBackend: AudioPassthroughBackend, @unchecked Sendab
             _nextError = nil
             throw error
         }
-        let session = MockAudioSession(outputDevice: outputDevice)
+        let session = MockAudioSession(outputDevice: _outputDevice)
         _createdSessions.append(session)
         return session
     }

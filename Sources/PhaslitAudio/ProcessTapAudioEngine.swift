@@ -18,16 +18,54 @@ public protocol AudioPassthroughBackend: Sendable {
 
 /// Manages the lifecycle of Core Audio Process Tap passthrough playback.
 ///
-/// Guarantees that at most one capture session is active at a time, and that any active tap and
-/// aggregate device are reliably torn down on `stop()`, source switch, or `deinit`.
+/// Guarantees that at most one capture session is active at a time, that active taps and aggregate
+/// devices are reliably torn down on `stop()`, source switch, target process exit, or `deinit`,
+/// and that output device switches or sample-rate changes trigger safe reinitialization.
 public final class ProcessTapAudioEngine: @unchecked Sendable {
+    public static let defaultReconfigurationDebounceInterval: TimeInterval = 0.2
+    public static let defaultReconfigurationRetryDelay: TimeInterval = 0.25
+    public static let defaultMaxReconfigurationRetries = 2
+
     private let backend: any AudioPassthroughBackend
+    private let monitorFactory: any AudioSessionMonitorFactory
+    private let currentOutputDeviceProvider: @Sendable () -> AudioOutputDevice?
+    private let reconfigurationDebounceInterval: TimeInterval
+    private let reconfigurationRetryDelay: TimeInterval
+    private let maxReconfigurationRetries: Int
+    private let reconfigurationQueue = DispatchQueue(label: "dev.phaslit.audio-reconfiguration")
+
     private let lock = NSLock()
     private var activeSession: (any AudioPassthroughSession)?
+    private var activeMonitor: (any AudioSessionMonitoring)?
+    private var activeSource: AudioCaptureSource?
+    private var activeOutputDevice: AudioOutputDevice?
     private var currentState: AudioEngineState = .stopped
+    private var sessionGeneration: UInt64 = 0
+    private var pendingReconfigurationWorkItem: DispatchWorkItem?
+    private var eventHandler: (@Sendable (AudioEngineEvent) -> Void)?
 
-    public init(backend: any AudioPassthroughBackend = CoreAudioPassthroughBackend()) {
+    public init(
+        backend: any AudioPassthroughBackend = CoreAudioPassthroughBackend(),
+        monitorFactory: (any AudioSessionMonitorFactory)? = nil,
+        reconfigurationDebounceInterval: TimeInterval = ProcessTapAudioEngine.defaultReconfigurationDebounceInterval,
+        reconfigurationRetryDelay: TimeInterval = ProcessTapAudioEngine.defaultReconfigurationRetryDelay,
+        maxReconfigurationRetries: Int = ProcessTapAudioEngine.defaultMaxReconfigurationRetries,
+        currentOutputDeviceProvider: @escaping @Sendable () -> AudioOutputDevice? = {
+            try? CoreAudioHAL.defaultOutputDevice()
+        }
+    ) {
         self.backend = backend
+        if let monitorFactory {
+            self.monitorFactory = monitorFactory
+        } else if backend is CoreAudioPassthroughBackend {
+            self.monitorFactory = CoreAudioSessionMonitorFactory()
+        } else {
+            self.monitorFactory = NoOpAudioSessionMonitorFactory()
+        }
+        self.reconfigurationDebounceInterval = max(0, reconfigurationDebounceInterval)
+        self.reconfigurationRetryDelay = max(0, reconfigurationRetryDelay)
+        self.maxReconfigurationRetries = max(0, maxReconfigurationRetries)
+        self.currentOutputDeviceProvider = currentOutputDeviceProvider
     }
 
     public convenience init(
@@ -62,6 +100,14 @@ public final class ProcessTapAudioEngine: @unchecked Sendable {
         stop()
     }
 
+    /// Registers or clears the callback invoked when engine state changes asynchronously
+    /// (device switch recovery, reconfiguration failure, or target process termination).
+    public func setEventHandler(_ handler: (@Sendable (AudioEngineEvent) -> Void)?) {
+        lock.lock()
+        eventHandler = handler
+        lock.unlock()
+    }
+
     /// Current engine state.
     public var state: AudioEngineState {
         lock.lock()
@@ -71,17 +117,41 @@ public final class ProcessTapAudioEngine: @unchecked Sendable {
 
     /// Starts audio passthrough for the specified source.
     ///
-    /// If another session is already active, it is completely torn down before starting the new session.
+    /// If another session is already active or reconfiguring, it is completely torn down
+    /// before starting the new session.
     @discardableResult
     public func start(source: AudioCaptureSource) throws -> AudioOutputDevice {
         lock.lock()
-        defer { lock.unlock() }
+        sessionGeneration &+= 1
+        let targetGeneration = sessionGeneration
+        let detached = detachActiveResourcesLocked()
+        currentState = .stopped
+        lock.unlock()
 
-        teardownActiveSessionLocked()
+        cleanupDetachedResources(detached)
 
         let session = try backend.startSession(for: source)
+        let newState = AudioEngineState.running(source: source, outputDevice: session.outputDevice)
+
+        lock.lock()
+        guard sessionGeneration == targetGeneration else {
+            lock.unlock()
+            session.teardown()
+            return session.outputDevice
+        }
         activeSession = session
-        currentState = .running(source: source, outputDevice: session.outputDevice)
+        activeSource = source
+        activeOutputDevice = session.outputDevice
+        currentState = newState
+        let handler = eventHandler
+        lock.unlock()
+
+        attachMonitor(
+            generation: targetGeneration,
+            source: source,
+            outputDevice: session.outputDevice
+        )
+        handler?(.stateChanged(newState))
         return session.outputDevice
     }
 
@@ -90,16 +160,327 @@ public final class ProcessTapAudioEngine: @unchecked Sendable {
     /// Safe to call repeatedly even when already stopped.
     public func stop() {
         lock.lock()
-        defer { lock.unlock() }
-        teardownActiveSessionLocked()
+        let wasActive = currentState != .stopped
+        sessionGeneration &+= 1
+        let detached = detachActiveResourcesLocked()
+        currentState = .stopped
+        let handler = wasActive ? eventHandler : nil
+        lock.unlock()
+
+        cleanupDetachedResources(detached)
+        handler?(.stateChanged(.stopped))
     }
 
-    private func teardownActiveSessionLocked() {
-        if let session = activeSession {
-            session.teardown()
-            activeSession = nil
+    // MARK: - Session Monitoring & Reconfiguration
+
+    private func attachMonitor(
+        generation: UInt64,
+        source: AudioCaptureSource,
+        outputDevice: AudioOutputDevice
+    ) {
+        let monitor = monitorFactory.startMonitoring(
+            source: source,
+            outputDevice: outputDevice
+        ) { [weak self] event in
+            self?.handleMonitorEvent(event, generation: generation)
         }
+
+        lock.lock()
+        if sessionGeneration == generation {
+            let previousMonitor = activeMonitor
+            activeMonitor = monitor
+            lock.unlock()
+            previousMonitor?.stop()
+        } else {
+            lock.unlock()
+            monitor.stop()
+        }
+    }
+
+    private func handleMonitorEvent(_ event: AudioSessionMonitorEvent, generation: UInt64) {
+        switch event {
+        case .targetProcessTerminated(let process):
+            handleTargetProcessTerminated(process, generation: generation)
+
+        case .defaultOutputDeviceChanged:
+            lock.lock()
+            guard sessionGeneration == generation,
+                let source = activeSource,
+                let currentDevice = activeOutputDevice
+            else {
+                lock.unlock()
+                return
+            }
+            let alreadyReconfiguring = currentState.isReconfiguring
+            lock.unlock()
+
+            if !alreadyReconfiguring, let observedDevice = currentOutputDeviceProvider(),
+                isEquivalentOutputDevice(currentDevice, observedDevice)
+            {
+                return
+            }
+            scheduleReconfiguration(
+                generation: generation,
+                source: source,
+                reason: .defaultOutputDeviceChanged,
+                tearDownSessionImmediately: false
+            )
+
+        case .outputDeviceSampleRateChanged(let deviceID, let newSampleRate):
+            lock.lock()
+            guard sessionGeneration == generation,
+                let source = activeSource,
+                let currentDevice = activeOutputDevice,
+                currentDevice.id == deviceID
+            else {
+                lock.unlock()
+                return
+            }
+            let alreadyReconfiguring = currentState.isReconfiguring
+            let previousRate = currentDevice.sampleRate
+            lock.unlock()
+
+            if !alreadyReconfiguring, newSampleRate > 0, previousRate > 0,
+                abs(newSampleRate - previousRate) < 1e-3
+            {
+                return
+            }
+            scheduleReconfiguration(
+                generation: generation,
+                source: source,
+                reason: .sampleRateChanged(previous: previousRate, current: newSampleRate),
+                tearDownSessionImmediately: false
+            )
+
+        case .outputDeviceDisconnected(let deviceID):
+            lock.lock()
+            guard sessionGeneration == generation,
+                let source = activeSource,
+                let currentDevice = activeOutputDevice,
+                currentDevice.id == deviceID
+            else {
+                lock.unlock()
+                return
+            }
+            lock.unlock()
+
+            scheduleReconfiguration(
+                generation: generation,
+                source: source,
+                reason: .outputDeviceDisconnected,
+                tearDownSessionImmediately: true
+            )
+
+        case .outputDeviceConfigurationChanged(let deviceID):
+            lock.lock()
+            guard sessionGeneration == generation,
+                let source = activeSource,
+                let currentDevice = activeOutputDevice,
+                currentDevice.id == deviceID
+            else {
+                lock.unlock()
+                return
+            }
+            lock.unlock()
+
+            scheduleReconfiguration(
+                generation: generation,
+                source: source,
+                reason: .streamConfigurationChanged,
+                tearDownSessionImmediately: false
+            )
+        }
+    }
+
+    private func handleTargetProcessTerminated(_ process: AudioProcess, generation: UInt64) {
+        lock.lock()
+        guard sessionGeneration == generation else {
+            lock.unlock()
+            return
+        }
+        sessionGeneration &+= 1
+        let detached = detachActiveResourcesLocked()
         currentState = .stopped
+        let handler = eventHandler
+        lock.unlock()
+
+        cleanupDetachedResources(detached)
+        handler?(.targetProcessTerminated(process))
+        handler?(.stateChanged(.stopped))
+    }
+
+    private func scheduleReconfiguration(
+        generation: UInt64,
+        source: AudioCaptureSource,
+        reason: AudioReconfigurationReason,
+        tearDownSessionImmediately: Bool
+    ) {
+        let reconfiguringState = AudioEngineState.reconfiguring(source: source, reason: reason)
+        let workItem = DispatchWorkItem { [weak self] in
+            self?.performReconfiguration(
+                generation: generation,
+                source: source,
+                reason: reason,
+                attempt: 0
+            )
+        }
+
+        lock.lock()
+        guard sessionGeneration == generation else {
+            lock.unlock()
+            return
+        }
+        let previousWorkItem = pendingReconfigurationWorkItem
+        pendingReconfigurationWorkItem = workItem
+        let immediateSession: (any AudioPassthroughSession)?
+        if tearDownSessionImmediately {
+            immediateSession = activeSession
+            activeSession = nil
+        } else {
+            immediateSession = nil
+        }
+        currentState = reconfiguringState
+        let handler = eventHandler
+        lock.unlock()
+
+        previousWorkItem?.cancel()
+        immediateSession?.teardown()
+        handler?(.stateChanged(reconfiguringState))
+
+        enqueue(workItem: workItem, delay: reconfigurationDebounceInterval)
+    }
+
+    private func performReconfiguration(
+        generation: UInt64,
+        source: AudioCaptureSource,
+        reason: AudioReconfigurationReason,
+        attempt: Int
+    ) {
+        lock.lock()
+        guard sessionGeneration == generation else {
+            lock.unlock()
+            return
+        }
+        let oldSession = activeSession
+        let oldMonitor = activeMonitor
+        activeSession = nil
+        activeMonitor = nil
+        pendingReconfigurationWorkItem = nil
+        lock.unlock()
+
+        oldMonitor?.stop()
+        oldSession?.teardown()
+
+        do {
+            let newSession = try backend.startSession(for: source)
+            let newState = AudioEngineState.running(source: source, outputDevice: newSession.outputDevice)
+
+            lock.lock()
+            guard sessionGeneration == generation else {
+                lock.unlock()
+                newSession.teardown()
+                return
+            }
+            activeSession = newSession
+            activeSource = source
+            activeOutputDevice = newSession.outputDevice
+            currentState = newState
+            let handler = eventHandler
+            lock.unlock()
+
+            attachMonitor(
+                generation: generation,
+                source: source,
+                outputDevice: newSession.outputDevice
+            )
+            handler?(.reconfigured(reason: reason, outputDevice: newSession.outputDevice))
+            handler?(.stateChanged(newState))
+        } catch {
+            let captureError = AudioCaptureError.wrap(error)
+            if captureError.isRetryableOnReconfiguration, attempt < maxReconfigurationRetries {
+                let retryWorkItem = DispatchWorkItem { [weak self] in
+                    self?.performReconfiguration(
+                        generation: generation,
+                        source: source,
+                        reason: reason,
+                        attempt: attempt + 1
+                    )
+                }
+
+                lock.lock()
+                guard sessionGeneration == generation else {
+                    lock.unlock()
+                    return
+                }
+                pendingReconfigurationWorkItem = retryWorkItem
+                lock.unlock()
+
+                enqueue(workItem: retryWorkItem, delay: reconfigurationRetryDelay)
+                return
+            }
+
+            lock.lock()
+            guard sessionGeneration == generation else {
+                lock.unlock()
+                return
+            }
+            sessionGeneration &+= 1
+            let detached = detachActiveResourcesLocked()
+            currentState = .stopped
+            let handler = eventHandler
+            lock.unlock()
+
+            cleanupDetachedResources(detached)
+            handler?(.reconfigurationFailed(reason: reason, error: captureError))
+            handler?(.stateChanged(.stopped))
+        }
+    }
+
+    private func enqueue(workItem: DispatchWorkItem, delay: TimeInterval) {
+        if delay <= 0 {
+            reconfigurationQueue.async(execute: workItem)
+        } else {
+            reconfigurationQueue.asyncAfter(deadline: .now() + delay, execute: workItem)
+        }
+    }
+
+    private func isEquivalentOutputDevice(
+        _ lhs: AudioOutputDevice,
+        _ rhs: AudioOutputDevice
+    ) -> Bool {
+        guard lhs.id == rhs.id, lhs.uid == rhs.uid else {
+            return false
+        }
+        if lhs.sampleRate > 0, rhs.sampleRate > 0 {
+            return abs(lhs.sampleRate - rhs.sampleRate) < 1e-3
+        }
+        return true
+    }
+
+    private struct DetachedResources {
+        let session: (any AudioPassthroughSession)?
+        let monitor: (any AudioSessionMonitoring)?
+        let workItem: DispatchWorkItem?
+    }
+
+    private func detachActiveResourcesLocked() -> DetachedResources {
+        let detached = DetachedResources(
+            session: activeSession,
+            monitor: activeMonitor,
+            workItem: pendingReconfigurationWorkItem
+        )
+        activeSession = nil
+        activeMonitor = nil
+        activeSource = nil
+        activeOutputDevice = nil
+        pendingReconfigurationWorkItem = nil
+        return detached
+    }
+
+    private func cleanupDetachedResources(_ detached: DetachedResources) {
+        detached.workItem?.cancel()
+        detached.monitor?.stop()
+        detached.session?.teardown()
     }
 }
 
@@ -166,9 +547,12 @@ public final class CoreAudioPassthroughBackend: AudioPassthroughBackend {
 
     public func startSession(for source: AudioCaptureSource) throws -> any AudioPassthroughSession {
         // Query default output device first (also ensures a HAL client connection exists for self-PID lookup).
-        let outputDevice = try CoreAudioHAL.defaultOutputDevice()
+        let baseOutputDevice = try CoreAudioHAL.defaultOutputDevice()
+        guard CoreAudioHAL.isDeviceAlive(baseOutputDevice.id) else {
+            throw AudioCaptureError.outputDeviceUnavailable(name: baseOutputDevice.name)
+        }
         let outputDeviceInputBufferCount = CoreAudioHAL.streamConfigurationChannelCounts(
-            for: outputDevice.id,
+            for: baseOutputDevice.id,
             scope: kAudioDevicePropertyScopeInput
         ).count
 
@@ -177,6 +561,9 @@ public final class CoreAudioPassthroughBackend: AudioPassthroughBackend {
         var tapID = AudioObjectID(kAudioObjectUnknown)
         let tapStatus = AudioHardwareCreateProcessTap(tapDescription, &tapID)
         guard tapStatus == noErr, tapID != kAudioObjectUnknown else {
+            if AudioCaptureError.isPermissionStatus(tapStatus) {
+                throw AudioCaptureError.permissionDenied(status: tapStatus)
+            }
             throw AudioCaptureError.tapCreationFailed(status: tapStatus)
         }
 
@@ -212,7 +599,7 @@ public final class CoreAudioPassthroughBackend: AudioPassthroughBackend {
             let tapFormat = try CoreAudioHAL.tapFormat(for: tapID)
 
             let aggregateDescription = AggregateDeviceConfiguration.makeDescription(
-                outputDeviceUID: outputDevice.uid,
+                outputDeviceUID: baseOutputDevice.uid,
                 tapUID: tapUID
             )
             let aggregateStatus = AudioHardwareCreateAggregateDevice(
@@ -225,12 +612,23 @@ public final class CoreAudioPassthroughBackend: AudioPassthroughBackend {
 
             let outputFormat = try resolveOutputFormat(
                 aggregateDeviceID: aggregateDeviceID,
-                fallbackOutputDeviceID: outputDevice.id
+                fallbackOutputDeviceID: baseOutputDevice.id
             )
             let resolvedTapFormat = resolveAggregateTapInputFormat(
                 aggregateDeviceID: aggregateDeviceID,
                 fallbackTapFormat: tapFormat
             )
+            guard outputFormat.mSampleRate > 0 else {
+                throw AudioCaptureError.unsupportedAudioFormat(
+                    description: "Output device sample rate is invalid (\(outputFormat.mSampleRate))"
+                )
+            }
+            guard resolvedTapFormat.mSampleRate > 0 else {
+                throw AudioCaptureError.unsupportedAudioFormat(
+                    description: "Tap input sample rate is invalid (\(resolvedTapFormat.mSampleRate))"
+                )
+            }
+
             let aggregateInputChannels = CoreAudioHAL.streamConfigurationChannelCounts(
                 for: aggregateDeviceID,
                 scope: kAudioDevicePropertyScopeInput
@@ -276,8 +674,17 @@ public final class CoreAudioPassthroughBackend: AudioPassthroughBackend {
             }
             didStartIO = true
 
+            let resolvedSampleRate =
+                outputFormat.mSampleRate > 0 ? outputFormat.mSampleRate : baseOutputDevice.sampleRate
+            let activeOutputDevice = AudioOutputDevice(
+                id: baseOutputDevice.id,
+                uid: baseOutputDevice.uid,
+                name: baseOutputDevice.name,
+                sampleRate: resolvedSampleRate
+            )
+
             return CoreAudioPassthroughSession(
-                outputDevice: outputDevice,
+                outputDevice: activeOutputDevice,
                 tapID: tapID,
                 aggregateDeviceID: aggregateDeviceID,
                 ioProcID: createdIOProcID,
@@ -399,36 +806,42 @@ private final class CoreAudioPassthroughSession: AudioPassthroughSession, @unche
 
     func teardown() {
         lock.lock()
-        defer { lock.unlock() }
-
         guard !isTornDown else {
+            lock.unlock()
             return
         }
         isTornDown = true
 
-        if let activeProcID = ioProcID, aggregateDeviceID != kAudioObjectUnknown {
+        let procID = ioProcID
+        let aggID = aggregateDeviceID
+        let currentTapID = tapID
+        let context = renderContext
+
+        ioProcID = nil
+        aggregateDeviceID = kAudioObjectUnknown
+        tapID = kAudioObjectUnknown
+        renderContext = nil
+        lock.unlock()
+
+        if let procID, aggID != kAudioObjectUnknown {
             // AudioDeviceStop waits until any in-flight IOProc invocation completes.
-            AudioDeviceStop(aggregateDeviceID, activeProcID)
-            AudioDeviceDestroyIOProcID(aggregateDeviceID, activeProcID)
-            ioProcID = nil
+            AudioDeviceStop(aggID, procID)
+            AudioDeviceDestroyIOProcID(aggID, procID)
         }
 
-        if aggregateDeviceID != kAudioObjectUnknown {
-            AudioHardwareDestroyAggregateDevice(aggregateDeviceID)
-            aggregateDeviceID = kAudioObjectUnknown
+        if aggID != kAudioObjectUnknown {
+            AudioHardwareDestroyAggregateDevice(aggID)
         }
 
-        if tapID != kAudioObjectUnknown {
-            AudioHardwareDestroyProcessTap(tapID)
-            tapID = kAudioObjectUnknown
+        if currentTapID != kAudioObjectUnknown {
+            AudioHardwareDestroyProcessTap(currentTapID)
         }
 
-        if let context = renderContext {
+        if let context {
             context.pointee.pipeline.release()
             context.pointee.scratch.release()
             context.deinitialize(count: 1)
             context.deallocate()
-            renderContext = nil
         }
     }
 }
