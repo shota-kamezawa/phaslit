@@ -1,7 +1,9 @@
 # Phaslit
 
-Phaslit は、macOS で再生中のステレオ音声から特定の定位（パン位置）の成分をリアルタイムに抽出・除去するデスクトップアプリです。  
+**Phaslit**（/ˈfeɪzlɪt/、フェイズリット）は、macOS で再生中のステレオ音声から特定の定位（パン位置）の成分をリアルタイムに抽出・除去するデスクトップアプリです。  
 機械学習を使わず、純粋な音声信号処理（STFT＋ステレオ定位・位相解析）のみで動作します。
+
+名称は **Phase**（位相）と **Slit**（スリット）を組み合わせた造語で、位相処理によって指定した定位の細い幅だけを通すイメージに由来しています。
 
 ## 動作要件
 
@@ -69,3 +71,7 @@ open build/Phaslit.app
 - `PhaslitAppTests`: `PhaslitApp`（ViewModel・UI ロジック）の単体テスト
 - `PhaslitAudioTests`: `PhaslitAudio` の単体テスト
 - `PhaslitDSPTests`: `PhaslitDSP` の単体テスト
+
+## ライセンス
+
+[MIT License](LICENSE) の下で公開しています。詳細は [LICENSE](LICENSE) を参照してください。
