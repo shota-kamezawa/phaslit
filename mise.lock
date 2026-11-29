@@ -5,7 +5,7 @@ lockfile_version = 4
 [[tools.gitleaks]]
 version = "8.30.1"
 backend = "aqua:gitleaks/gitleaks"
-specifiers = ["latest"]
+specifiers = ["8.30.1"]
 
 [tools.gitleaks."platforms.linux-x64"]
 checksum = "sha256:551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
@@ -28,7 +28,7 @@ url_api = "https://api.github.com/repos/gitleaks/gitleaks/releases/assets/378332
 [[tools.jactionlint]]
 version = "2.6.0"
 backend = "packslip:github.com/jdx/jactionlint"
-specifiers = ["latest"]
+specifiers = ["2.6.0"]
 
 [tools.jactionlint."platforms.linux-x64"]
 checksum = "sha256:d5400967b8f0d3a5ae9a4cee21f56400a50eb3f05d0cbb4ef17184f17f0760c8"
@@ -51,7 +51,7 @@ repository_ids = { repository = "1404951382" }
 [[tools.lefthook]]
 version = "2.2.3"
 backend = "aqua:evilmartians/lefthook"
-specifiers = ["latest"]
+specifiers = ["2.2.3"]
 
 [tools.lefthook."platforms.linux-x64"]
 checksum = "sha256:f25a53b1991c2727aa2819fdd7a4b9798fc0c210d1e1a92f035be8f346cec9fb"

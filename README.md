@@ -54,7 +54,7 @@ open build/Phaslit.app
 
 ## セキュリティ・ワークフロー検証
 
-- **ツールバージョン固定**: `mise.toml`（`minimum_release_age = "3d"`）+ `mise.lock`
+- **ツールバージョン固定**: `mise.toml`（パッチバージョン固定・`minimum_release_age = "3d"`）+ `mise.lock`（ツール更新後は `mise lock` で同期、CI で `mise lock --check` を検証）
 - **GitHub Actions 依存固定**: `.github/workflows/actions.lock`（ワークフロー変更後は `gh actions-lock` を実行）
 - **Git フック（`lefthook.yml`）**:
   - `pre-commit`: `gitleaks` / `jactionlint` / `swift format lint` / `./scripts/run-tests.sh`

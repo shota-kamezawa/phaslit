@@ -1,0 +1,6 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/jdx/jactionlint/main/schema/jactionlint-config.json
+rules:
+  dependabot-cooldown:
+    level: error
+    days: 3
+    default-days: 3
