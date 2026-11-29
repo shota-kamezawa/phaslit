@@ -1,0 +1,81 @@
+name: Update mise tools
+
+on:
+  schedule:
+    # 毎月1日 09:00 JST (00:00 UTC)
+    - cron: "0 0 1 * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  update-mise:
+    name: Update mise tools
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup mise
+        uses: jdx/mise-action@v5.3.0
+        with:
+          minimum_release_age: "3d"
+
+      - name: Upgrade mise tools
+        env:
+          MISE_GITHUB_TOKEN: ${{ github.token }}
+        run: mise upgrade --bump --no-global
+
+      - name: Verify mise.lock
+        run: mise lock --check
+
+      - name: Prepare pull request body
+        shell: bash
+        run: |
+          DIFF_OUTPUT="$(git diff -- mise.toml)"
+          {
+            cat <<'EOF'
+          ## 概要
+
+          `mise upgrade --bump --no-global` により `mise.toml` および `mise.lock`（`linux-x64` / `macos-arm64` / `macos-x64`）を更新しました。
+
+          ### `mise.toml` の差分
+
+          ```diff
+          EOF
+            if [ -n "${DIFF_OUTPUT}" ]; then
+              printf '%s\n' "${DIFF_OUTPUT}"
+            else
+              printf '%s\n' "(mise.toml に差分はありません。mise.lock のみ更新されました)"
+            fi
+            cat <<'EOF'
+          ```
+
+          > [!NOTE]
+          > この PR は `GITHUB_TOKEN` で作成されているため、`pull_request` トリガーの CI は自動起動しません。内容を確認後、PR を一度 Close → Reopen して CI を実行してください。
+          EOF
+          } > "${RUNNER_TEMP}/pr-body.md"
+
+      - name: Create Pull Request
+        uses: peter-evans/create-pull-request@v8.1.3
+        with:
+          token: ${{ github.token }}
+          sign-commits: true
+          add-paths: |
+            mise.toml
+            mise.lock
+          branch: chore/update-mise-tools
+          delete-branch: true
+          commit-message: "chore: mise 管理ツールのバージョンを更新"
+          title: "chore: mise 管理ツールのバージョンを更新"
+          body-path: ${{ runner.temp }}/pr-body.md
