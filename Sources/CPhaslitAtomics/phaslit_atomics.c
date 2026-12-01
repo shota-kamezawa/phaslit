@@ -121,3 +121,15 @@ void phaslit_triple_buffer_set_active(PhaslitTripleBufferState *tb, bool active)
 bool phaslit_triple_buffer_is_active(PhaslitTripleBufferState *tb) {
     return atomic_load_explicit(&tb->active, memory_order_acquire);
 }
+
+void phaslit_atomic_generation_init(PhaslitAtomicGeneration *gen) {
+    atomic_init(&gen->value, 0ULL);
+}
+
+uint64_t phaslit_atomic_generation_increment(PhaslitAtomicGeneration *gen) {
+    return atomic_fetch_add_explicit(&gen->value, 1ULL, memory_order_release) + 1ULL;
+}
+
+uint64_t phaslit_atomic_generation_load(const PhaslitAtomicGeneration *gen) {
+    return atomic_load_explicit(&gen->value, memory_order_acquire);
+}

@@ -22,7 +22,7 @@ let package = Package(
         ),
         .target(
             name: "PhaslitAudio",
-            dependencies: ["PhaslitDSP"]
+            dependencies: ["CPhaslitAtomics", "PhaslitDSP"]
         ),
         .executableTarget(
             name: "PhaslitApp",

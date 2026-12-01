@@ -80,6 +80,20 @@ void phaslit_triple_buffer_set_active(PhaslitTripleBufferState *tb, bool active)
 
 bool phaslit_triple_buffer_is_active(PhaslitTripleBufferState *tb);
 
+/// Monotonic generation counter used to request a DSP pipeline reset on the real-time thread.
+///
+/// Non-real-time threads call `increment` (release); the audio thread compares `load` (acquire)
+/// against the last generation it observed and resets its own state when they differ.
+typedef struct {
+    _Atomic uint64_t value;
+} PhaslitAtomicGeneration;
+
+void phaslit_atomic_generation_init(PhaslitAtomicGeneration *gen);
+
+uint64_t phaslit_atomic_generation_increment(PhaslitAtomicGeneration *gen);
+
+uint64_t phaslit_atomic_generation_load(const PhaslitAtomicGeneration *gen);
+
 #ifdef __cplusplus
 }
 #endif
