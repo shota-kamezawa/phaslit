@@ -1,0 +1,321 @@
+import Foundation
+import PhaslitDSP
+
+/// Validation errors returned when creating, renaming, updating, or deleting presets.
+enum PresetValidationError: LocalizedError, Equatable, Sendable {
+    case emptyName
+    case nameTooLong(maxLength: Int)
+    case duplicateName(String)
+    case builtInReadOnly
+    case presetNotFound
+
+    var errorDescription: String? {
+        switch self {
+        case .emptyName:
+            return "プリセット名を入力してください。"
+        case .nameTooLong(let maxLength):
+            return "プリセット名は \(maxLength) 文字以内で入力してください。"
+        case .duplicateName(let name):
+            return "「\(name)」は既に存在します。別の名前を入力してください。"
+        case .builtInReadOnly:
+            return "組み込みプリセットは変更・削除できません。"
+        case .presetNotFound:
+            return "指定されたプリセットが見つかりません。"
+        }
+    }
+}
+
+/// Named collection of DSP parameters representing either a built-in or user-created preset.
+struct SpatialPreset: Identifiable, Codable, Equatable, Sendable {
+    static let maxNameLength = 60
+
+    let id: String
+    var name: String
+    var parameters: SpatialParameters
+    let isBuiltIn: Bool
+
+    init(id: String, name: String, parameters: SpatialParameters, isBuiltIn: Bool) {
+        self.id = id
+        self.name = name
+        self.parameters = parameters.normalizedForPreset
+        self.isBuiltIn = isBuiltIn
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case parameters
+        case isBuiltIn
+    }
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedID = try container.decode(String.self, forKey: .id)
+        let decodedName = try container.decode(String.self, forKey: .name)
+        let decodedParameters =
+            (try? container.decodeIfPresent(SpatialParameters.self, forKey: .parameters)) ?? SpatialParameters()
+        let decodedIsBuiltIn = (try? container.decodeIfPresent(Bool.self, forKey: .isBuiltIn)) ?? false
+
+        self.init(
+            id: decodedID,
+            name: decodedName,
+            parameters: decodedParameters,
+            isBuiltIn: decodedIsBuiltIn
+        )
+    }
+
+    static let builtInPresets: [SpatialPreset] = [
+        SpatialPreset(
+            id: "builtin.vocal-isolate",
+            name: "Vocal Isolate",
+            parameters: SpatialParameters(
+                pan: 0.0,
+                width: 0.30,
+                mode: .isolate,
+                depth: 1.0,
+                monoMonitor: false,
+                bypass: false,
+                hpfEnabled: true,
+                hpfFrequencyHz: 150.0,
+                lpfEnabled: false,
+                lpfFrequencyHz: SpatialParameters.defaultLPFFrequencyHz
+            ),
+            isBuiltIn: true
+        ),
+        SpatialPreset(
+            id: "builtin.vocal-cut",
+            name: "Vocal Cut",
+            parameters: SpatialParameters(
+                pan: 0.0,
+                width: 0.35,
+                mode: .cut,
+                depth: 1.0,
+                monoMonitor: false,
+                bypass: false,
+                hpfEnabled: true,
+                hpfFrequencyHz: 150.0,
+                lpfEnabled: false,
+                lpfFrequencyHz: SpatialParameters.defaultLPFFrequencyHz
+            ),
+            isBuiltIn: true
+        ),
+        SpatialPreset(
+            id: "builtin.left-guitar",
+            name: "Left Guitar",
+            parameters: SpatialParameters(
+                pan: -0.65,
+                width: 0.40,
+                mode: .isolate,
+                depth: 1.0,
+                monoMonitor: false,
+                bypass: false,
+                hpfEnabled: true,
+                hpfFrequencyHz: 100.0,
+                lpfEnabled: false,
+                lpfFrequencyHz: SpatialParameters.defaultLPFFrequencyHz
+            ),
+            isBuiltIn: true
+        ),
+        SpatialPreset(
+            id: "builtin.right-guitar",
+            name: "Right Guitar",
+            parameters: SpatialParameters(
+                pan: 0.65,
+                width: 0.40,
+                mode: .isolate,
+                depth: 1.0,
+                monoMonitor: false,
+                bypass: false,
+                hpfEnabled: true,
+                hpfFrequencyHz: 100.0,
+                lpfEnabled: false,
+                lpfFrequencyHz: SpatialParameters.defaultLPFFrequencyHz
+            ),
+            isBuiltIn: true
+        ),
+        SpatialPreset(
+            id: "builtin.bass-focus",
+            name: "Bass Focus",
+            parameters: SpatialParameters(
+                pan: 0.0,
+                width: 0.45,
+                mode: .isolate,
+                depth: 1.0,
+                monoMonitor: true,
+                bypass: false,
+                hpfEnabled: false,
+                hpfFrequencyHz: SpatialParameters.defaultHPFFrequencyHz,
+                lpfEnabled: true,
+                lpfFrequencyHz: 250.0
+            ),
+            isBuiltIn: true
+        ),
+        SpatialPreset(
+            id: "builtin.flat",
+            name: "Flat",
+            parameters: SpatialParameters(
+                pan: 0.0,
+                width: SpatialParameters.defaultWidth,
+                mode: .isolate,
+                depth: 0.0,
+                monoMonitor: false,
+                bypass: false,
+                hpfEnabled: false,
+                hpfFrequencyHz: SpatialParameters.defaultHPFFrequencyHz,
+                lpfEnabled: false,
+                lpfFrequencyHz: SpatialParameters.defaultLPFFrequencyHz
+            ),
+            isBuiltIn: true
+        ),
+    ]
+
+    static let builtInPresetIDs: Set<String> = Set(builtInPresets.map(\.id))
+
+    static func sanitizeName(_ rawName: String) -> String {
+        rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+/// Manages built-in presets and CRUD operations for user-defined presets.
+struct SpatialPresetLibrary: Equatable, Sendable {
+    let builtInPresets: [SpatialPreset]
+    private(set) var userPresets: [SpatialPreset]
+
+    init(
+        builtInPresets: [SpatialPreset] = SpatialPreset.builtInPresets,
+        userPresets: [SpatialPreset] = []
+    ) {
+        self.builtInPresets = builtInPresets
+        self.userPresets = Self.sanitizeUserPresets(userPresets, builtInPresets: builtInPresets)
+    }
+
+    var allPresets: [SpatialPreset] {
+        builtInPresets + userPresets
+    }
+
+    func preset(withID id: String) -> SpatialPreset? {
+        allPresets.first { $0.id == id }
+    }
+
+    func matchingPreset(for parameters: SpatialParameters) -> SpatialPreset? {
+        allPresets.first { $0.parameters.matchesAudioSettings(of: parameters) }
+    }
+
+    @discardableResult
+    mutating func addUserPreset(
+        name rawName: String,
+        parameters: SpatialParameters,
+        id: String = "user.\(UUID().uuidString.lowercased())"
+    ) throws(PresetValidationError) -> SpatialPreset {
+        let validatedName = try validateName(rawName, excludingPresetID: nil)
+        let resolvedID =
+            builtInPresets.contains(where: { $0.id == id }) || userPresets.contains(where: { $0.id == id })
+            ? "user.\(UUID().uuidString.lowercased())"
+            : id
+        let preset = SpatialPreset(
+            id: resolvedID,
+            name: validatedName,
+            parameters: parameters.normalizedForPreset,
+            isBuiltIn: false
+        )
+        userPresets.append(preset)
+        return preset
+    }
+
+    @discardableResult
+    mutating func renameUserPreset(id: String, to rawName: String) throws(PresetValidationError) -> SpatialPreset {
+        if builtInPresets.contains(where: { $0.id == id }) {
+            throw .builtInReadOnly
+        }
+        guard let index = userPresets.firstIndex(where: { $0.id == id }) else {
+            throw .presetNotFound
+        }
+        let validatedName = try validateName(rawName, excludingPresetID: id)
+        userPresets[index].name = validatedName
+        return userPresets[index]
+    }
+
+    @discardableResult
+    mutating func updateUserPresetParameters(
+        id: String,
+        parameters: SpatialParameters
+    ) throws(PresetValidationError) -> SpatialPreset {
+        if builtInPresets.contains(where: { $0.id == id }) {
+            throw .builtInReadOnly
+        }
+        guard let index = userPresets.firstIndex(where: { $0.id == id }) else {
+            throw .presetNotFound
+        }
+        userPresets[index].parameters = parameters.normalizedForPreset
+        return userPresets[index]
+    }
+
+    @discardableResult
+    mutating func deleteUserPreset(id: String) throws(PresetValidationError) -> SpatialPreset {
+        if builtInPresets.contains(where: { $0.id == id }) {
+            throw .builtInReadOnly
+        }
+        guard let index = userPresets.firstIndex(where: { $0.id == id }) else {
+            throw .presetNotFound
+        }
+        return userPresets.remove(at: index)
+    }
+
+    private func validateName(_ rawName: String, excludingPresetID: String?) throws(PresetValidationError) -> String {
+        let sanitized = SpatialPreset.sanitizeName(rawName)
+        guard !sanitized.isEmpty else {
+            throw .emptyName
+        }
+        guard sanitized.count <= SpatialPreset.maxNameLength else {
+            throw .nameTooLong(maxLength: SpatialPreset.maxNameLength)
+        }
+        let isDuplicate = allPresets.contains { existing in
+            if existing.id == excludingPresetID {
+                return false
+            }
+            return existing.name.localizedCaseInsensitiveCompare(sanitized) == .orderedSame
+        }
+        if isDuplicate {
+            throw .duplicateName(sanitized)
+        }
+        return sanitized
+    }
+
+    static func sanitizeUserPresets(
+        _ rawPresets: [SpatialPreset],
+        builtInPresets: [SpatialPreset] = SpatialPreset.builtInPresets
+    ) -> [SpatialPreset] {
+        let reservedIDs = Set(builtInPresets.map(\.id))
+        var seenIDs = reservedIDs
+        var seenNames = Set(builtInPresets.map { $0.name.lowercased() })
+        var cleaned: [SpatialPreset] = []
+
+        for raw in rawPresets {
+            let trimmedID = raw.id.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmedName = SpatialPreset.sanitizeName(raw.name)
+            guard !trimmedID.isEmpty, !trimmedName.isEmpty else {
+                continue
+            }
+            let boundedName =
+                trimmedName.count > SpatialPreset.maxNameLength
+                ? String(trimmedName.prefix(SpatialPreset.maxNameLength))
+                : trimmedName
+            let normalizedKey = boundedName.lowercased()
+            guard !seenIDs.contains(trimmedID), !seenNames.contains(normalizedKey) else {
+                continue
+            }
+            seenIDs.insert(trimmedID)
+            seenNames.insert(normalizedKey)
+            cleaned.append(
+                SpatialPreset(
+                    id: trimmedID,
+                    name: boundedName,
+                    parameters: raw.parameters.normalizedForPreset,
+                    isBuiltIn: false
+                )
+            )
+        }
+
+        return cleaned
+    }
+}
