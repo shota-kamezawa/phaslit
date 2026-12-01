@@ -171,6 +171,23 @@ struct ProcessTapAudioEngineTests {
         }
     }
 
+    @Test("CoreAudioPassthroughBackend connects SpatialSpectrumAnalyzer with resolved sampleRate")
+    func backendConnectsSpectrumAnalyzerWithResolvedSampleRate() {
+        let store = SpatialParameterStore()
+        let spectrumBuffer = SpatialSpectrumBuffer()
+        let backend = CoreAudioPassthroughBackend(
+            dspConfiguration: DSPConfiguration(),
+            parameterStore: store,
+            spectrumBuffer: spectrumBuffer
+        )
+
+        let processor = backend.makeSpectralProcessor(sampleRate: 96_000.0) as? SpatialIsolationProcessor
+        #expect(processor != nil)
+        #expect(processor?.spectrumAnalyzer != nil)
+        #expect(processor?.spectrumAnalyzer?.buffer === spectrumBuffer)
+        #expect(processor?.spectrumAnalyzer?.sampleRate == 96_000.0)
+    }
+
     @Test("Reinitializes cleanly when the default output device switches and ignores no-op notifications")
     func defaultOutputDeviceSwitchReinitializesSession() throws {
         let speakers = AudioOutputDevice(id: 10, uid: "BuiltInSpeakers", name: "MacBook Speakers", sampleRate: 48_000)

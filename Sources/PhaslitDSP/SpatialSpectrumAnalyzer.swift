@@ -19,6 +19,7 @@ public final class SpatialSpectrumAnalyzer: @unchecked Sendable {
     }
 
     public let buffer: SpatialSpectrumBuffer
+    public let sampleRate: Double
     public let attackFactor: Float
     public let releaseFactor: Float
 
@@ -27,7 +28,6 @@ public final class SpatialSpectrumAnalyzer: @unchecked Sendable {
     private let frequencyBands: Int
     private let cellCount: Int
     private let precomputedFFTSize: Int
-    private let precomputedSampleRate: Double
 
     private let bandMappings: UnsafeMutablePointer<BandMapping>
     private let framePowerGrid: UnsafeMutablePointer<Float>
@@ -54,7 +54,7 @@ public final class SpatialSpectrumAnalyzer: @unchecked Sendable {
         self.frequencyBands = frequencyBands
         self.cellCount = cellCount
         self.precomputedFFTSize = validFFTSize
-        self.precomputedSampleRate = validSampleRate
+        self.sampleRate = validSampleRate
         self.attackFactor =
             attackFactor.isFinite ? min(max(attackFactor, 0.01), 1.0) : Self.defaultAttackFactor
         self.releaseFactor =
@@ -116,7 +116,7 @@ public final class SpatialSpectrumAnalyzer: @unchecked Sendable {
         let invFullScalePower = 16.0 / Float(spectrum.fftSize * spectrum.fftSize)
         let usePrecomputed =
             spectrum.fftSize == precomputedFFTSize
-            && abs(spectrum.sampleRate - precomputedSampleRate) < 1e-6
+            && abs(spectrum.sampleRate - sampleRate) < 1e-6
 
         let leftReal = spectrum.leftReal
         let leftImag = spectrum.leftImag
@@ -220,12 +220,12 @@ public final class SpatialSpectrumAnalyzer: @unchecked Sendable {
         memset(framePowerGrid, 0, byteCount)
         memset(smoothedPowerGrid, 0, byteCount)
 
-        let sampleRate = precomputedSampleRate
+        let currentSampleRate = sampleRate
         buffer.writeRealtime { cells in
             if let baseAddress = cells.baseAddress {
                 memset(baseAddress, 0, byteCount)
             }
-            return (sampleRate: sampleRate, peakNormalizedLevel: 0.0)
+            return (sampleRate: currentSampleRate, peakNormalizedLevel: 0.0)
         }
     }
 
