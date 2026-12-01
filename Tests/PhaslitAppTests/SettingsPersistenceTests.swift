@@ -41,13 +41,17 @@ struct SettingsPersistenceTests {
             selectedSource: .process(bundleID: "com.apple.Music", name: "Music"),
             visualizationMode: .curve1D,
             selectedPresetID: userPreset.id,
-            userPresets: [userPreset]
+            userPresets: [userPreset],
+            menuBarResidentEnabled: true,
+            hideDockIconWhenWindowClosed: true
         )
 
         store.save(expected)
         let loaded = store.load()
         #expect(loaded == expected)
         #expect(loaded.userPresets.first?.parameters.bypass == false)
+        #expect(loaded.menuBarResidentEnabled)
+        #expect(loaded.hideDockIconWhenWindowClosed)
     }
 
     @Test("UserDefaultsSettingsStore falls back safely on empty, invalid, and partially corrupted payloads")
@@ -88,6 +92,8 @@ struct SettingsPersistenceTests {
                 },
                 "visualizationMode": "hologram3D",
                 "selectedPresetID": "non-existent-id",
+                "menuBarResidentEnabled": "not-a-bool",
+                "hideDockIconWhenWindowClosed": 123,
                 "userPresets": [
                     {
                         "id": "user.valid",
@@ -135,6 +141,8 @@ struct SettingsPersistenceTests {
         #expect(loaded.selectedSource == .systemAudio)
         #expect(loaded.visualizationMode == .map2D)
         #expect(loaded.selectedPresetID == nil)
+        #expect(!loaded.menuBarResidentEnabled)
+        #expect(!loaded.hideDockIconWhenWindowClosed)
 
         #expect(loaded.userPresets.count == 1)
         let keptPreset = try #require(loaded.userPresets.first)
@@ -143,6 +151,46 @@ struct SettingsPersistenceTests {
         #expect(!keptPreset.isBuiltIn)
         #expect(!keptPreset.parameters.bypass)
         #expect(keptPreset.parameters.pan == 0.25)
+    }
+
+    @Test("PersistedAppSettings decodes legacy v1 payloads without menu bar residency fields")
+    func decodesLegacyV1PayloadWithoutMenuBarFields() throws {
+        let suiteName = "dev.phaslit.tests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let legacyJSON = Data(
+            """
+            {
+                "schemaVersion": 1,
+                "parameters": {
+                    "pan": 0.4,
+                    "width": 0.35,
+                    "mode": "isolate",
+                    "depth": 0.9,
+                    "monoMonitor": false,
+                    "bypass": false,
+                    "hpfEnabled": false,
+                    "hpfFrequencyHz": 80.0,
+                    "lpfEnabled": false,
+                    "lpfFrequencyHz": 12000.0
+                },
+                "selectedSource": {
+                    "kind": "systemAudio"
+                },
+                "visualizationMode": "curve1D",
+                "userPresets": []
+            }
+            """.utf8
+        )
+        defaults.set(legacyJSON, forKey: UserDefaultsSettingsStore.defaultStorageKey)
+
+        let store = UserDefaultsSettingsStore(userDefaults: defaults)
+        let loaded = store.load()
+        #expect(loaded.parameters.pan == 0.4)
+        #expect(loaded.visualizationMode == .curve1D)
+        #expect(!loaded.menuBarResidentEnabled)
+        #expect(!loaded.hideDockIconWhenWindowClosed)
     }
 
     @Test("PersistedAudioCaptureSource resolves by bundleID, prioritizes active output, and falls back to name")

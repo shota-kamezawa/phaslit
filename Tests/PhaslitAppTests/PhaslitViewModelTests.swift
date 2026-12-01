@@ -687,6 +687,8 @@ struct PhaslitViewModelTests {
         firstViewModel.startObservingProcesses()
         firstViewModel.selectSource(.process(musicLaunch1))
         firstViewModel.visualizationMode = .curve1D
+        firstViewModel.isMenuBarResidentEnabled = true
+        firstViewModel.hideDockIconWhenWindowClosed = true
         firstViewModel.pan = -0.4
         firstViewModel.width = 0.55
         firstViewModel.depth = 0.8
@@ -723,6 +725,8 @@ struct PhaslitViewModelTests {
         #expect(restartedViewModel.parameters == firstViewModel.parameters)
         #expect(restartedStore.tryLoadRealtime() == firstViewModel.parameters)
         #expect(restartedViewModel.visualizationMode == .curve1D)
+        #expect(restartedViewModel.isMenuBarResidentEnabled)
+        #expect(restartedViewModel.hideDockIconWhenWindowClosed)
         #expect(restartedViewModel.userPresets == [savedPreset])
         #expect(restartedViewModel.selectedPresetID == savedPreset.id)
 

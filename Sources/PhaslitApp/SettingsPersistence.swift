@@ -129,6 +129,8 @@ struct PersistedAppSettings: Codable, Equatable, Sendable {
     var visualizationMode: SpatialVisualizationMode
     var selectedPresetID: String?
     var userPresets: [SpatialPreset]
+    var menuBarResidentEnabled: Bool
+    var hideDockIconWhenWindowClosed: Bool
 
     init(
         schemaVersion: Int = PersistedAppSettings.currentSchemaVersion,
@@ -136,7 +138,9 @@ struct PersistedAppSettings: Codable, Equatable, Sendable {
         selectedSource: PersistedAudioCaptureSource = .systemAudio,
         visualizationMode: SpatialVisualizationMode = .map2D,
         selectedPresetID: String? = nil,
-        userPresets: [SpatialPreset] = []
+        userPresets: [SpatialPreset] = [],
+        menuBarResidentEnabled: Bool = false,
+        hideDockIconWhenWindowClosed: Bool = false
     ) {
         self.schemaVersion = schemaVersion
         self.parameters = parameters
@@ -150,6 +154,8 @@ struct PersistedAppSettings: Codable, Equatable, Sendable {
         } else {
             self.selectedPresetID = nil
         }
+        self.menuBarResidentEnabled = menuBarResidentEnabled
+        self.hideDockIconWhenWindowClosed = hideDockIconWhenWindowClosed
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -159,6 +165,8 @@ struct PersistedAppSettings: Codable, Equatable, Sendable {
         case visualizationMode
         case selectedPresetID
         case userPresets
+        case menuBarResidentEnabled
+        case hideDockIconWhenWindowClosed
     }
 
     private struct LossyPresetEntry: Decodable {
@@ -190,6 +198,10 @@ struct PersistedAppSettings: Codable, Equatable, Sendable {
         let decodedLossyPresets =
             (try? container.decodeIfPresent([LossyPresetEntry].self, forKey: .userPresets)) ?? []
         let decodedUserPresets = decodedLossyPresets.compactMap(\.preset)
+        let decodedMenuBarResidentEnabled =
+            (try? container.decodeIfPresent(Bool.self, forKey: .menuBarResidentEnabled)) ?? false
+        let decodedHideDockIconWhenWindowClosed =
+            (try? container.decodeIfPresent(Bool.self, forKey: .hideDockIconWhenWindowClosed)) ?? false
 
         self.init(
             schemaVersion: decodedSchemaVersion,
@@ -197,7 +209,9 @@ struct PersistedAppSettings: Codable, Equatable, Sendable {
             selectedSource: decodedSource,
             visualizationMode: decodedVisualizationMode,
             selectedPresetID: decodedSelectedPresetID,
-            userPresets: decodedUserPresets
+            userPresets: decodedUserPresets,
+            menuBarResidentEnabled: decodedMenuBarResidentEnabled,
+            hideDockIconWhenWindowClosed: decodedHideDockIconWhenWindowClosed
         )
     }
 }
