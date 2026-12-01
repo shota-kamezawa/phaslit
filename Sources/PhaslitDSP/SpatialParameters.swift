@@ -2,7 +2,7 @@ import CPhaslitAtomics
 import Foundation
 
 /// Processing mode for spatial pan-based masking.
-public enum SpatialIsolationMode: String, Sendable, Equatable, CaseIterable {
+public enum SpatialIsolationMode: String, Sendable, Equatable, CaseIterable, Codable {
     /// Retains components near the target pan position and attenuates outside components.
     case isolate
     /// Attenuates components near the target pan position and retains outside components.
@@ -10,7 +10,7 @@ public enum SpatialIsolationMode: String, Sendable, Equatable, CaseIterable {
 }
 
 /// Real-time controllable parameters for stereo spatial isolation / cutting.
-public struct SpatialParameters: Sendable, Equatable {
+public struct SpatialParameters: Sendable, Equatable, Codable {
     public static let panRange: ClosedRange<Float> = -1.0...1.0
     public static let widthRange: ClosedRange<Float> = 0.05...2.0
     public static let depthRange: ClosedRange<Float> = 0.0...1.0
@@ -110,6 +110,134 @@ public struct SpatialParameters: Sendable, Equatable {
             range: Self.frequencyRange,
             fallback: Self.defaultLPFFrequencyHz
         )
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case pan
+        case width
+        case mode
+        case depth
+        case monoMonitor
+        case bypass
+        case hpfEnabled
+        case hpfFrequencyHz
+        case lpfEnabled
+        case lpfFrequencyHz
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+
+        let decodedPan = Self.decodeFloat(from: container, forKey: .pan, fallback: Self.defaultPan)
+        let decodedWidth = Self.decodeFloat(from: container, forKey: .width, fallback: Self.defaultWidth)
+        let decodedMode: SpatialIsolationMode
+        if let rawMode = try? container.decodeIfPresent(String.self, forKey: .mode),
+            let parsedMode = SpatialIsolationMode(rawValue: rawMode)
+        {
+            decodedMode = parsedMode
+        } else {
+            decodedMode = .isolate
+        }
+        let decodedDepth = Self.decodeFloat(from: container, forKey: .depth, fallback: Self.defaultDepth)
+        let decodedMonoMonitor = (try? container.decodeIfPresent(Bool.self, forKey: .monoMonitor)) ?? false
+        let decodedBypass = (try? container.decodeIfPresent(Bool.self, forKey: .bypass)) ?? false
+        let decodedHPFEnabled = (try? container.decodeIfPresent(Bool.self, forKey: .hpfEnabled)) ?? false
+        let decodedHPFFrequencyHz = Self.decodeFloat(
+            from: container,
+            forKey: .hpfFrequencyHz,
+            fallback: Self.defaultHPFFrequencyHz
+        )
+        let decodedLPFEnabled = (try? container.decodeIfPresent(Bool.self, forKey: .lpfEnabled)) ?? false
+        let decodedLPFFrequencyHz = Self.decodeFloat(
+            from: container,
+            forKey: .lpfFrequencyHz,
+            fallback: Self.defaultLPFFrequencyHz
+        )
+
+        self.init(
+            pan: decodedPan,
+            width: decodedWidth,
+            mode: decodedMode,
+            depth: decodedDepth,
+            monoMonitor: decodedMonoMonitor,
+            bypass: decodedBypass,
+            hpfEnabled: decodedHPFEnabled,
+            hpfFrequencyHz: decodedHPFFrequencyHz,
+            lpfEnabled: decodedLPFEnabled,
+            lpfFrequencyHz: decodedLPFFrequencyHz
+        )
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(pan, forKey: .pan)
+        try container.encode(width, forKey: .width)
+        try container.encode(mode, forKey: .mode)
+        try container.encode(depth, forKey: .depth)
+        try container.encode(monoMonitor, forKey: .monoMonitor)
+        try container.encode(bypass, forKey: .bypass)
+        try container.encode(hpfEnabled, forKey: .hpfEnabled)
+        try container.encode(hpfFrequencyHz, forKey: .hpfFrequencyHz)
+        try container.encode(lpfEnabled, forKey: .lpfEnabled)
+        try container.encode(lpfFrequencyHz, forKey: .lpfFrequencyHz)
+    }
+
+    /// Returns a copy normalized for preset storage (sanitized values with `bypass` disabled).
+    public var normalizedForPreset: SpatialParameters {
+        SpatialParameters(
+            pan: pan,
+            width: width,
+            mode: mode,
+            depth: depth,
+            monoMonitor: monoMonitor,
+            bypass: false,
+            hpfEnabled: hpfEnabled,
+            hpfFrequencyHz: hpfFrequencyHz,
+            lpfEnabled: lpfEnabled,
+            lpfFrequencyHz: lpfFrequencyHz
+        )
+    }
+
+    /// Returns a copy with all audio-processing fields replaced by `presetParameters` while preserving `bypass`.
+    public func applyingPresetParameters(_ presetParameters: SpatialParameters) -> SpatialParameters {
+        SpatialParameters(
+            pan: presetParameters.pan,
+            width: presetParameters.width,
+            mode: presetParameters.mode,
+            depth: presetParameters.depth,
+            monoMonitor: presetParameters.monoMonitor,
+            bypass: bypass,
+            hpfEnabled: presetParameters.hpfEnabled,
+            hpfFrequencyHz: presetParameters.hpfFrequencyHz,
+            lpfEnabled: presetParameters.lpfEnabled,
+            lpfFrequencyHz: presetParameters.lpfFrequencyHz
+        )
+    }
+
+    /// Compares all audio-processing parameters (excluding `bypass`) with a small floating-point tolerance.
+    public func matchesAudioSettings(of other: SpatialParameters) -> Bool {
+        let normalizedTolerance: Float = 1e-4
+        let frequencyToleranceHz: Float = 0.5
+        return mode == other.mode
+            && monoMonitor == other.monoMonitor
+            && hpfEnabled == other.hpfEnabled
+            && lpfEnabled == other.lpfEnabled
+            && abs(pan - other.pan) <= normalizedTolerance
+            && abs(width - other.width) <= normalizedTolerance
+            && abs(depth - other.depth) <= normalizedTolerance
+            && abs(hpfFrequencyHz - other.hpfFrequencyHz) <= frequencyToleranceHz
+            && abs(lpfFrequencyHz - other.lpfFrequencyHz) <= frequencyToleranceHz
+    }
+
+    private static func decodeFloat(
+        from container: KeyedDecodingContainer<CodingKeys>,
+        forKey key: CodingKeys,
+        fallback: Float
+    ) -> Float {
+        guard let decoded = try? container.decodeIfPresent(Double.self, forKey: key) else {
+            return fallback
+        }
+        return Float(decoded)
     }
 
     private static func sanitize(_ value: Float, range: ClosedRange<Float>, fallback: Float) -> Float {
