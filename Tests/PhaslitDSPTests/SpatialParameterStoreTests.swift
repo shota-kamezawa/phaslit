@@ -13,33 +13,71 @@ struct SpatialParameterStoreTests {
         #expect(params.depth == 1.0)
         #expect(!params.monoMonitor)
         #expect(!params.bypass)
+        #expect(!params.hpfEnabled)
+        #expect(params.hpfFrequencyHz == SpatialParameters.defaultHPFFrequencyHz)
+        #expect(!params.lpfEnabled)
+        #expect(params.lpfFrequencyHz == SpatialParameters.defaultLPFFrequencyHz)
     }
 
     @Test("Out-of-range and non-finite parameters are safely sanitized")
     func sanitizesOutOfRangeAndNonFiniteValues() {
-        let clampedLow = SpatialParameters(pan: -5.0, width: -1.0, mode: .cut, depth: -0.5)
+        let clampedLow = SpatialParameters(
+            pan: -5.0,
+            width: -1.0,
+            mode: .cut,
+            depth: -0.5,
+            hpfEnabled: true,
+            hpfFrequencyHz: 1.0,
+            lpfEnabled: true,
+            lpfFrequencyHz: -100.0
+        )
         #expect(clampedLow.pan == SpatialParameters.panRange.lowerBound)
         #expect(clampedLow.width == SpatialParameters.widthRange.lowerBound)
         #expect(clampedLow.depth == SpatialParameters.depthRange.lowerBound)
         #expect(clampedLow.mode == .cut)
+        #expect(clampedLow.hpfEnabled)
+        #expect(clampedLow.hpfFrequencyHz == SpatialParameters.frequencyRange.lowerBound)
+        #expect(clampedLow.lpfEnabled)
+        #expect(clampedLow.lpfFrequencyHz == SpatialParameters.frequencyRange.lowerBound)
 
-        let clampedHigh = SpatialParameters(pan: 10.0, width: 99.0, mode: .isolate, depth: 4.0)
+        let clampedHigh = SpatialParameters(
+            pan: 10.0,
+            width: 99.0,
+            mode: .isolate,
+            depth: 4.0,
+            hpfFrequencyHz: 48_000.0,
+            lpfFrequencyHz: 96_000.0
+        )
         #expect(clampedHigh.pan == SpatialParameters.panRange.upperBound)
         #expect(clampedHigh.width == SpatialParameters.widthRange.upperBound)
         #expect(clampedHigh.depth == SpatialParameters.depthRange.upperBound)
+        #expect(clampedHigh.hpfFrequencyHz == SpatialParameters.frequencyRange.upperBound)
+        #expect(clampedHigh.lpfFrequencyHz == SpatialParameters.frequencyRange.upperBound)
 
-        let nonFinite = SpatialParameters(pan: .nan, width: .infinity, depth: -.infinity)
+        let nonFinite = SpatialParameters(
+            pan: .nan,
+            width: .infinity,
+            depth: -.infinity,
+            hpfFrequencyHz: .nan,
+            lpfFrequencyHz: .infinity
+        )
         #expect(nonFinite.pan == SpatialParameters.defaultPan)
         #expect(nonFinite.width == SpatialParameters.defaultWidth)
         #expect(nonFinite.depth == SpatialParameters.defaultDepth)
+        #expect(nonFinite.hpfFrequencyHz == SpatialParameters.defaultHPFFrequencyHz)
+        #expect(nonFinite.lpfFrequencyHz == SpatialParameters.defaultLPFFrequencyHz)
 
         var mutated = SpatialParameters()
         mutated.pan = .infinity
         mutated.width = 0.0
         mutated.depth = 2.0
+        mutated.hpfFrequencyHz = -.infinity
+        mutated.lpfFrequencyHz = 30_000.0
         #expect(mutated.pan == SpatialParameters.defaultPan)
         #expect(mutated.width == SpatialParameters.widthRange.lowerBound)
         #expect(mutated.depth == SpatialParameters.depthRange.upperBound)
+        #expect(mutated.hpfFrequencyHz == SpatialParameters.defaultHPFFrequencyHz)
+        #expect(mutated.lpfFrequencyHz == SpatialParameters.frequencyRange.upperBound)
     }
 
     @Test("Store and wait-free realtime load round-trip all fields accurately")
@@ -47,10 +85,54 @@ struct SpatialParameterStoreTests {
         let store = SpatialParameterStore()
 
         let samples: [SpatialParameters] = [
-            SpatialParameters(pan: -1.0, width: 0.05, mode: .isolate, depth: 0.0, monoMonitor: false, bypass: false),
-            SpatialParameters(pan: -0.5, width: 0.35, mode: .cut, depth: 0.5, monoMonitor: true, bypass: false),
-            SpatialParameters(pan: 0.25, width: 1.25, mode: .isolate, depth: 0.75, monoMonitor: false, bypass: true),
-            SpatialParameters(pan: 1.0, width: 2.0, mode: .cut, depth: 1.0, monoMonitor: true, bypass: true),
+            SpatialParameters(
+                pan: -1.0,
+                width: 0.05,
+                mode: .isolate,
+                depth: 0.0,
+                monoMonitor: false,
+                bypass: false,
+                hpfEnabled: false,
+                hpfFrequencyHz: 20.0,
+                lpfEnabled: false,
+                lpfFrequencyHz: 20_000.0
+            ),
+            SpatialParameters(
+                pan: -0.5,
+                width: 0.35,
+                mode: .cut,
+                depth: 0.5,
+                monoMonitor: true,
+                bypass: false,
+                hpfEnabled: true,
+                hpfFrequencyHz: 120.0,
+                lpfEnabled: false,
+                lpfFrequencyHz: 8_500.0
+            ),
+            SpatialParameters(
+                pan: 0.25,
+                width: 1.25,
+                mode: .isolate,
+                depth: 0.75,
+                monoMonitor: false,
+                bypass: true,
+                hpfEnabled: false,
+                hpfFrequencyHz: 350.0,
+                lpfEnabled: true,
+                lpfFrequencyHz: 4_200.0
+            ),
+            SpatialParameters(
+                pan: 1.0,
+                width: 2.0,
+                mode: .cut,
+                depth: 1.0,
+                monoMonitor: true,
+                bypass: true,
+                hpfEnabled: true,
+                hpfFrequencyHz: 1_500.0,
+                lpfEnabled: true,
+                lpfFrequencyHz: 6_000.0
+            ),
         ]
 
         for expected in samples {
@@ -63,10 +145,18 @@ struct SpatialParameterStoreTests {
             params.pan = -0.25
             params.mode = .isolate
             params.bypass = false
+            params.hpfEnabled = true
+            params.hpfFrequencyHz = 240.0
+            params.lpfEnabled = true
+            params.lpfFrequencyHz = 9_600.0
         }
         #expect(updated.pan == -0.25)
         #expect(updated.mode == .isolate)
         #expect(!updated.bypass)
+        #expect(updated.hpfEnabled)
+        #expect(updated.hpfFrequencyHz == 240.0)
+        #expect(updated.lpfEnabled)
+        #expect(updated.lpfFrequencyHz == 9_600.0)
         #expect(store.tryLoadRealtime() == updated)
     }
 
@@ -78,7 +168,11 @@ struct SpatialParameterStoreTests {
             mode: .isolate,
             depth: 1.0,
             monoMonitor: false,
-            bypass: false
+            bypass: false,
+            hpfEnabled: true,
+            hpfFrequencyHz: 180.0,
+            lpfEnabled: false,
+            lpfFrequencyHz: 16_000.0
         )
         let profileB = SpatialParameters(
             pan: 0.75,
@@ -86,7 +180,11 @@ struct SpatialParameterStoreTests {
             mode: .cut,
             depth: 0.25,
             monoMonitor: true,
-            bypass: true
+            bypass: true,
+            hpfEnabled: false,
+            hpfFrequencyHz: 45.0,
+            lpfEnabled: true,
+            lpfFrequencyHz: 3_200.0
         )
 
         let store = SpatialParameterStore(initial: profileA)

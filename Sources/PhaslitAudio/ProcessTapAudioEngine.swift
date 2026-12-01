@@ -640,8 +640,12 @@ public final class CoreAudioPassthroughBackend: AudioPassthroughBackend {
                 aggregateInputBufferChannelCounts: aggregateInputChannels
             )
 
+            let resolvedSampleRate =
+                outputFormat.mSampleRate > 0 ? outputFormat.mSampleRate : baseOutputDevice.sampleRate
+
             let pipeline = try StereoSTFTPipeline(
                 configuration: dspConfiguration,
+                sampleRate: resolvedSampleRate,
                 spectralProcessor: makeSpectralProcessor()
             )
             let scratch = StereoRenderScratch(capacity: max(4096, dspConfiguration.fftSize * 2))
@@ -674,8 +678,6 @@ public final class CoreAudioPassthroughBackend: AudioPassthroughBackend {
             }
             didStartIO = true
 
-            let resolvedSampleRate =
-                outputFormat.mSampleRate > 0 ? outputFormat.mSampleRate : baseOutputDevice.sampleRate
             let activeOutputDevice = AudioOutputDevice(
                 id: baseOutputDevice.id,
                 uid: baseOutputDevice.uid,

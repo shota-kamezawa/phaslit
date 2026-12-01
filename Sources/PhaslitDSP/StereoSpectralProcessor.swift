@@ -14,6 +14,8 @@ public struct StereoSpectrumBuffers {
     public let fftSize: Int
     /// Hop size in samples.
     public let hopSize: Int
+    /// Audio sample rate in Hz.
+    public let sampleRate: Double
     /// Real components for the left channel (`binCount` elements).
     public let leftReal: UnsafeMutablePointer<Float>
     /// Imaginary components for the left channel (`binCount` elements).
@@ -27,6 +29,7 @@ public struct StereoSpectrumBuffers {
         binCount: Int,
         fftSize: Int,
         hopSize: Int,
+        sampleRate: Double = StereoSTFTPipeline.defaultSampleRate,
         leftReal: UnsafeMutablePointer<Float>,
         leftImag: UnsafeMutablePointer<Float>,
         rightReal: UnsafeMutablePointer<Float>,
@@ -35,6 +38,7 @@ public struct StereoSpectrumBuffers {
         self.binCount = binCount
         self.fftSize = fftSize
         self.hopSize = hopSize
+        self.sampleRate = sampleRate
         self.leftReal = leftReal
         self.leftImag = leftImag
         self.rightReal = rightReal
