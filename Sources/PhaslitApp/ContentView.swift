@@ -13,40 +13,51 @@ struct ContentView: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 0) {
             headerSection
+                .padding(.horizontal, 16)
+                .padding(.top, 14)
+                .padding(.bottom, 12)
             Divider()
-            if viewModel.shouldShowPermissionGuidance {
-                PermissionGuidanceView(
-                    detailMessage: viewModel.errorMessage,
-                    onOpenSettings: { viewModel.openAudioCaptureSettings() },
-                    onRetry: { viewModel.retryAfterPermissionGrant() }
-                )
+            ScrollView(.vertical) {
+                VStack(alignment: .leading, spacing: 14) {
+                    if viewModel.shouldShowPermissionGuidance {
+                        PermissionGuidanceView(
+                            detailMessage: viewModel.errorMessage,
+                            onOpenSettings: { viewModel.openAudioCaptureSettings() },
+                            onRetry: { viewModel.retryAfterPermissionGrant() }
+                        )
+                    }
+                    inputModeSection
+                    switch viewModel.inputMode {
+                    case .liveCapture:
+                        sourceSection
+                    case .filePlayback:
+                        FilePlaybackSectionView(viewModel: viewModel)
+                    }
+                    PresetBarView(viewModel: viewModel)
+                    spatialControlsSection
+                    frequencyFilterSection
+                    residencySection
+                    if let statusNotice = viewModel.statusNotice {
+                        noticeBanner(message: statusNotice)
+                    }
+                    if !viewModel.shouldShowPermissionGuidance, let errorMessage = viewModel.errorMessage {
+                        errorBanner(
+                            message: errorMessage,
+                            recoverySuggestion: viewModel.errorRecoverySuggestion
+                        )
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
             }
-            inputModeSection
-            switch viewModel.inputMode {
-            case .liveCapture:
-                sourceSection
-            case .filePlayback:
-                FilePlaybackSectionView(viewModel: viewModel)
-            }
-            PresetBarView(viewModel: viewModel)
-            spatialControlsSection
-            frequencyFilterSection
-            residencySection
-            if let statusNotice = viewModel.statusNotice {
-                noticeBanner(message: statusNotice)
-            }
-            if !viewModel.shouldShowPermissionGuidance, let errorMessage = viewModel.errorMessage {
-                errorBanner(
-                    message: errorMessage,
-                    recoverySuggestion: viewModel.errorRecoverySuggestion
-                )
-            }
+            Divider()
             footerActionSection
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
         }
-        .frame(minWidth: 420)
-        .padding(16)
+        .frame(minWidth: 420, minHeight: 520)
         .onDrop(of: [.fileURL], isTargeted: fileDropTargetedBinding) { providers in
             handleFileDrop(providers)
         }
