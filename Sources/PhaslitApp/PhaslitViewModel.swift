@@ -56,6 +56,22 @@ final class PhaslitViewModel {
             }
         }
     }
+    var isMenuBarResidentEnabled: Bool = false {
+        didSet {
+            if !isInitializing && isMenuBarResidentEnabled != oldValue {
+                persistSettings()
+                onResidencySettingsChanged?()
+            }
+        }
+    }
+    var hideDockIconWhenWindowClosed: Bool = false {
+        didSet {
+            if !isInitializing && hideDockIconWhenWindowClosed != oldValue {
+                persistSettings()
+                onResidencySettingsChanged?()
+            }
+        }
+    }
     private(set) var isWindowVisible: Bool = true
     private(set) var isVisualizationAttached: Bool = false
 
@@ -64,12 +80,15 @@ final class PhaslitViewModel {
     let spectrumRenderCache: SpectrumRenderCache
     let presetUIState = PresetUIState()
 
+    @ObservationIgnored var onResidencySettingsChanged: (@MainActor () -> Void)?
+
     private let engine: ProcessTapAudioEngine
     private let settingsStore: any SettingsPersisting
     private let processFetcher: ProcessListFetcher
     private let observerStarter: ProcessListObserverStarter
     private let permissionChecker: any AudioCapturePermissionChecking
     private let urlOpener: URLOpener
+    private let suddenTerminationGuard: SuddenTerminationGuard
     private var stopObserver: (() -> Void)?
     private var persistedSelectedSource: PersistedAudioCaptureSource
     private var hasPendingSourceRestoration: Bool
@@ -107,7 +126,8 @@ final class PhaslitViewModel {
         processFetcher: @escaping ProcessListFetcher = { try AudioProcessCatalog.fetchProcesses() },
         observerStarter: @escaping ProcessListObserverStarter = PhaslitViewModel.defaultObserverStarter,
         permissionChecker: any AudioCapturePermissionChecking = CoreAudioCapturePermissionChecker(),
-        urlOpener: @escaping URLOpener = { NSWorkspace.shared.open($0) }
+        urlOpener: @escaping URLOpener = { NSWorkspace.shared.open($0) },
+        suddenTerminationController: any SuddenTerminationControlling = ProcessInfoSuddenTerminationController()
     ) {
         let persisted = settingsStore.load()
         let resolvedParameters: SpatialParameters
@@ -135,6 +155,8 @@ final class PhaslitViewModel {
             self.selectedPresetID = nil
         }
         self.visualizationMode = persisted.visualizationMode
+        self.isMenuBarResidentEnabled = persisted.menuBarResidentEnabled
+        self.hideDockIconWhenWindowClosed = persisted.hideDockIconWhenWindowClosed
         self.persistedSelectedSource = persisted.selectedSource
         self.hasPendingSourceRestoration = persisted.selectedSource != .systemAudio
         self.engineState = engine.state
@@ -142,9 +164,10 @@ final class PhaslitViewModel {
         self.observerStarter = observerStarter
         self.permissionChecker = permissionChecker
         self.urlOpener = urlOpener
+        self.suddenTerminationGuard = SuddenTerminationGuard(controller: suddenTerminationController)
         self.permissionStatus = permissionChecker.checkStatus()
         self.isInitializing = false
-        syncSpectrumConsumerState()
+        syncEngineSideEffects()
 
         engine.setEventHandler { [weak self] event in
             Task { @MainActor [weak self] in
@@ -200,6 +223,18 @@ final class PhaslitViewModel {
         case .running:
             return parameters.bypass ? .bypassed : .active
         }
+    }
+
+    var menuBarIconPresentation: MenuBarIconPresentation {
+        MenuBarIconPresentation(status: operationalStatus)
+    }
+
+    var menuBarSourceSummary: String {
+        activeSourceName ?? selectedSource.displayName
+    }
+
+    var menuBarPresetLabel: String {
+        selectedPreset?.name ?? "カスタム"
     }
 
     var activeOutputDeviceName: String? {
@@ -534,14 +569,14 @@ final class PhaslitViewModel {
             engineState = engine.state
             presentError(error)
         }
-        syncSpectrumConsumerState()
+        syncEngineSideEffects()
     }
 
     func stop() {
         statusNotice = nil
         engine.stop()
         engineState = engine.state
-        syncSpectrumConsumerState()
+        syncEngineSideEffects()
     }
 
     func toggleCapture() {
@@ -567,7 +602,7 @@ final class PhaslitViewModel {
         stopObservingProcesses()
         engine.stop()
         engineState = .stopped
-        syncSpectrumConsumerState()
+        syncEngineSideEffects()
     }
 
     // MARK: - Engine Event Handling
@@ -599,7 +634,7 @@ final class PhaslitViewModel {
             statusNotice = "「\(process.name)」が終了したため、キャプチャを停止しました。"
             refreshProcesses()
         }
-        syncSpectrumConsumerState()
+        syncEngineSideEffects()
     }
 
     // MARK: - Formatting Helpers
@@ -707,6 +742,11 @@ final class PhaslitViewModel {
         }
     }
 
+    private func syncEngineSideEffects() {
+        syncSpectrumConsumerState()
+        suddenTerminationGuard.setProtected(isActive)
+    }
+
     private func syncSpectrumConsumerState() {
         spectrumBuffer.setConsumerActive(isSpectrumRenderingActive)
     }
@@ -735,7 +775,9 @@ final class PhaslitViewModel {
             selectedSource: persistedSelectedSource,
             visualizationMode: visualizationMode,
             selectedPresetID: selectedPresetID,
-            userPresets: presetLibrary.userPresets
+            userPresets: presetLibrary.userPresets,
+            menuBarResidentEnabled: isMenuBarResidentEnabled,
+            hideDockIconWhenWindowClosed: hideDockIconWhenWindowClosed
         )
         settingsStore.save(snapshot)
     }
