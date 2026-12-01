@@ -559,28 +559,40 @@ struct SpatialSpectrumMapView: View {
     }
 }
 
-/// Observes the hosting `NSWindow` occlusion, miniaturization, and app-hide state so
-/// offscreen 2D rendering and DSP spectrum analysis pause automatically.
+/// Observes the hosting `NSWindow` occlusion, miniaturization, close, and app-hide state so
+/// offscreen 2D rendering pauses automatically and residency lifecycle stays synchronized.
 struct WindowVisibilityObserver: NSViewRepresentable {
     let onVisibilityChange: @MainActor (Bool) -> Void
+    var onWindowAttached: (@MainActor (NSWindow) -> Void)?
+    var onWindowWillClose: (@MainActor (NSWindow) -> Void)?
 
     func makeNSView(context: Context) -> ObserverNSView {
         let view = ObserverNSView()
         view.onVisibilityChange = onVisibilityChange
+        view.onWindowAttached = onWindowAttached
+        view.onWindowWillClose = onWindowWillClose
         return view
     }
 
     func updateNSView(_ nsView: ObserverNSView, context: Context) {
         nsView.onVisibilityChange = onVisibilityChange
+        nsView.onWindowAttached = onWindowAttached
+        nsView.onWindowWillClose = onWindowWillClose
+        if let window = nsView.window, window.isVisible {
+            onWindowAttached?(window)
+        }
         nsView.evaluateVisibility()
     }
 
     static func dismantleNSView(_ nsView: ObserverNSView, coordinator: ()) {
         nsView.cleanupObservers()
+        nsView.reportVisibility(false)
     }
 
     final class ObserverNSView: NSView {
         var onVisibilityChange: (@MainActor (Bool) -> Void)?
+        var onWindowAttached: (@MainActor (NSWindow) -> Void)?
+        var onWindowWillClose: (@MainActor (NSWindow) -> Void)?
         private nonisolated(unsafe) var tokens: [any NSObjectProtocol] = []
         private var lastReportedVisibility: Bool?
 
@@ -598,6 +610,8 @@ struct WindowVisibilityObserver: NSViewRepresentable {
                 reportVisibility(false)
                 return
             }
+
+            onWindowAttached?(window)
 
             let center = NotificationCenter.default
             let windowNames: [Notification.Name] = [
@@ -623,6 +637,26 @@ struct WindowVisibilityObserver: NSViewRepresentable {
                 }
             }
             tokens.append(miniToken)
+
+            let closeToken = center.addObserver(
+                forName: NSWindow.willCloseNotification,
+                object: window,
+                queue: .main
+            ) { [weak self, weak window] _ in
+                MainActor.assumeIsolated {
+                    let visibilityCallback = self?.onVisibilityChange
+                    let closeCallback = self?.onWindowWillClose
+                    let closingWindow = window
+                    self?.markReportedVisibility(false)
+                    Task { @MainActor in
+                        visibilityCallback?(false)
+                        if let closingWindow {
+                            closeCallback?(closingWindow)
+                        }
+                    }
+                }
+            }
+            tokens.append(closeToken)
 
             let appNames: [Notification.Name] = [
                 NSApplication.didHideNotification,
@@ -659,13 +693,18 @@ struct WindowVisibilityObserver: NSViewRepresentable {
             tokens.removeAll()
         }
 
-        private func reportVisibility(_ visible: Bool) {
+        func markReportedVisibility(_ visible: Bool) {
+            lastReportedVisibility = visible
+        }
+
+        func reportVisibility(_ visible: Bool) {
             guard lastReportedVisibility != visible else {
                 return
             }
             lastReportedVisibility = visible
-            Task { @MainActor [weak self] in
-                self?.onVisibilityChange?(visible)
+            let callback = onVisibilityChange
+            Task { @MainActor in
+                callback?(visible)
             }
         }
     }

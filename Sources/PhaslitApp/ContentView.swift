@@ -1,9 +1,15 @@
+import AppKit
 import PhaslitAudio
 import PhaslitDSP
 import SwiftUI
 
 struct ContentView: View {
     @Bindable var viewModel: PhaslitViewModel
+    var onRegisterMainWindowOpener: (@MainActor (@escaping @MainActor () -> Void) -> Void)?
+    var onMainWindowAttached: (@MainActor (NSWindow) -> Void)?
+    var onMainWindowClosed: (@MainActor (NSWindow) -> Void)?
+
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -20,6 +26,7 @@ struct ContentView: View {
             PresetBarView(viewModel: viewModel)
             spatialControlsSection
             frequencyFilterSection
+            residencySection
             if let statusNotice = viewModel.statusNotice {
                 noticeBanner(message: statusNotice)
             }
@@ -34,13 +41,24 @@ struct ContentView: View {
         .frame(minWidth: 420)
         .padding(16)
         .background(
-            WindowVisibilityObserver { visible in
-                viewModel.setWindowVisible(visible)
-            }
+            WindowVisibilityObserver(
+                onVisibilityChange: { visible in
+                    viewModel.setWindowVisible(visible)
+                },
+                onWindowAttached: { window in
+                    onMainWindowAttached?(window)
+                },
+                onWindowWillClose: { window in
+                    onMainWindowClosed?(window)
+                }
+            )
             .frame(width: 0, height: 0)
         )
         .onAppear {
             viewModel.startObservingProcesses()
+            onRegisterMainWindowOpener? {
+                openWindow(id: PhaslitApp.mainWindowID)
+            }
         }
     }
 
@@ -408,6 +426,31 @@ struct ContentView: View {
             Slider(value: sliderValue, in: 0.0...1.0)
                 .opacity(isEnabled.wrappedValue ? 1.0 : 0.55)
         }
+    }
+
+    // MARK: - Menu Bar Residency Controls
+
+    private var residencySection: some View {
+        HStack(spacing: 12) {
+            Toggle("メニューバーに常駐", isOn: $viewModel.isMenuBarResidentEnabled)
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                .font(.caption.weight(.medium))
+                .help("メインウィンドウを閉じてもキャプチャとアプリ動作を継続します")
+
+            Spacer(minLength: 8)
+
+            Toggle("閉じたとき Dock を隠す", isOn: $viewModel.hideDockIconWhenWindowClosed)
+                .toggleStyle(.checkbox)
+                .controlSize(.small)
+                .font(.caption)
+                .foregroundStyle(viewModel.isMenuBarResidentEnabled ? .primary : .secondary)
+                .disabled(!viewModel.isMenuBarResidentEnabled)
+                .help("常駐モードでメインウィンドウを閉じている間、Dock アイコンを非表示にします")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
     }
 
     // MARK: - Notice & Error Banners
