@@ -32,6 +32,10 @@ struct PhaslitViewModelTests {
         viewModel.mode = .isolate
         viewModel.monoMonitor = false
         viewModel.bypass = true
+        viewModel.hpfEnabled = true
+        viewModel.hpfFrequencyHz = 250.0
+        viewModel.lpfEnabled = true
+        viewModel.lpfFrequencyHz = 8_500.0
 
         let expected = SpatialParameters(
             pan: 0.6,
@@ -39,7 +43,11 @@ struct PhaslitViewModelTests {
             mode: .isolate,
             depth: 0.4,
             monoMonitor: false,
-            bypass: true
+            bypass: true,
+            hpfEnabled: true,
+            hpfFrequencyHz: 250.0,
+            lpfEnabled: true,
+            lpfFrequencyHz: 8_500.0
         )
         #expect(viewModel.parameters == expected)
         #expect(store.tryLoadRealtime() == expected)
@@ -48,9 +56,13 @@ struct PhaslitViewModelTests {
         viewModel.pan = .nan
         viewModel.width = -5.0
         viewModel.depth = 3.0
+        viewModel.hpfFrequencyHz = .nan
+        viewModel.lpfFrequencyHz = 99_000.0
         #expect(viewModel.pan == SpatialParameters.defaultPan)
         #expect(viewModel.width == SpatialParameters.widthRange.lowerBound)
         #expect(viewModel.depth == SpatialParameters.depthRange.upperBound)
+        #expect(viewModel.hpfFrequencyHz == SpatialParameters.defaultHPFFrequencyHz)
+        #expect(viewModel.lpfFrequencyHz == SpatialParameters.frequencyRange.upperBound)
         #expect(store.tryLoadRealtime() == viewModel.parameters)
     }
 
@@ -489,6 +501,72 @@ struct PhaslitViewModelTests {
         let dryParams = SpatialParameters(pan: 0.25, width: 0.2, mode: .isolate, depth: 0.0)
         #expect(abs(SpatialFieldMeterView.maskGain(at: -1.0, parameters: dryParams) - 1.0) < 1e-6)
         #expect(abs(SpatialFieldMeterView.maskGain(at: 0.25, parameters: dryParams) - 1.0) < 1e-6)
+    }
+
+    @Test("HPF/LPF logarithmic sliders, frequency formatting, and filter reset behave accurately")
+    func frequencyBandFilterControlsAndReset() {
+        let store = SpatialParameterStore()
+        let viewModel = PhaslitViewModel(
+            engine: ProcessTapAudioEngine(backend: MockAudioBackend()),
+            parameterStore: store,
+            processFetcher: { [] },
+            observerStarter: { _ in {} }
+        )
+
+        #expect(viewModel.isFilterDefault)
+        #expect(viewModel.formattedHPFFrequency == "80 Hz")
+        #expect(viewModel.formattedLPFFrequency == "12.0 kHz")
+
+        // Logarithmic scale endpoints and decade ticks (20, 200, 2000, 20000 Hz -> 0, 1/3, 2/3, 1).
+        #expect(abs(PhaslitViewModel.frequencyToNormalizedSlider(20.0) - 0.0) < 1e-6)
+        #expect(abs(PhaslitViewModel.frequencyToNormalizedSlider(200.0) - (1.0 / 3.0)) < 1e-6)
+        #expect(abs(PhaslitViewModel.frequencyToNormalizedSlider(2_000.0) - (2.0 / 3.0)) < 1e-6)
+        #expect(abs(PhaslitViewModel.frequencyToNormalizedSlider(20_000.0) - 1.0) < 1e-6)
+
+        #expect(abs(PhaslitViewModel.normalizedSliderToFrequency(0.0) - 20.0) < 1e-3)
+        #expect(abs(PhaslitViewModel.normalizedSliderToFrequency(1.0 / 3.0) - 200.0) < 1e-2)
+        #expect(abs(PhaslitViewModel.normalizedSliderToFrequency(2.0 / 3.0) - 2_000.0) < 1e-1)
+        #expect(abs(PhaslitViewModel.normalizedSliderToFrequency(1.0) - 20_000.0) < 1.0)
+
+        // Round-trip via ViewModel slider bindings.
+        viewModel.hpfSliderValue = 0.5
+        #expect(abs(viewModel.hpfSliderValue - 0.5) < 1e-4)
+        #expect(abs(Double(viewModel.hpfFrequencyHz) - 20.0 * sqrt(1_000.0)) < 1.0)
+        #expect(!viewModel.isFilterDefault)
+
+        viewModel.lpfSliderValue = 2.0 / 3.0
+        #expect(abs(viewModel.lpfFrequencyHz - 2_000.0) < 1.0)
+        #expect(viewModel.formattedLPFFrequency == "2.0 kHz")
+
+        // Non-finite and out-of-bounds slider inputs are clamped safely.
+        #expect(PhaslitViewModel.frequencyToNormalizedSlider(.nan) == 0.0)
+        #expect(PhaslitViewModel.frequencyToNormalizedSlider(100_000.0) == 1.0)
+        #expect(PhaslitViewModel.normalizedSliderToFrequency(.nan) == SpatialParameters.frequencyRange.lowerBound)
+        #expect(PhaslitViewModel.normalizedSliderToFrequency(-0.5) == SpatialParameters.frequencyRange.lowerBound)
+        #expect(PhaslitViewModel.normalizedSliderToFrequency(1.5) == SpatialParameters.frequencyRange.upperBound)
+
+        // Formatting covers Hz/kHz boundary cleanly.
+        #expect(PhaslitViewModel.formatFrequency(20.0) == "20 Hz")
+        #expect(PhaslitViewModel.formatFrequency(999.0) == "999 Hz")
+        #expect(PhaslitViewModel.formatFrequency(999.6) == "1.0 kHz")
+        #expect(PhaslitViewModel.formatFrequency(1_000.0) == "1.0 kHz")
+        #expect(PhaslitViewModel.formatFrequency(20_000.0) == "20.0 kHz")
+        #expect(PhaslitViewModel.formatFrequency(.nan) == "20 Hz")
+
+        // Enabling filters updates store and marks isFilterDefault false; resetFilters restores everything atomically.
+        viewModel.hpfEnabled = true
+        viewModel.lpfEnabled = true
+        #expect(!viewModel.isFilterDefault)
+        #expect(store.tryLoadRealtime()?.hpfEnabled == true)
+        #expect(store.tryLoadRealtime()?.lpfEnabled == true)
+
+        viewModel.resetFilters()
+        #expect(viewModel.isFilterDefault)
+        #expect(!viewModel.hpfEnabled)
+        #expect(!viewModel.lpfEnabled)
+        #expect(viewModel.hpfFrequencyHz == SpatialParameters.defaultHPFFrequencyHz)
+        #expect(viewModel.lpfFrequencyHz == SpatialParameters.defaultLPFFrequencyHz)
+        #expect(store.tryLoadRealtime() == viewModel.parameters)
     }
 }
 
