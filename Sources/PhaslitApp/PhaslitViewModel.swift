@@ -196,8 +196,45 @@ final class PhaslitViewModel {
         set { updateParameters { $0.bypass = newValue } }
     }
 
+    var hpfEnabled: Bool {
+        get { parameters.hpfEnabled }
+        set { updateParameters { $0.hpfEnabled = newValue } }
+    }
+
+    var hpfFrequencyHz: Float {
+        get { parameters.hpfFrequencyHz }
+        set { updateParameters { $0.hpfFrequencyHz = newValue } }
+    }
+
+    var lpfEnabled: Bool {
+        get { parameters.lpfEnabled }
+        set { updateParameters { $0.lpfEnabled = newValue } }
+    }
+
+    var lpfFrequencyHz: Float {
+        get { parameters.lpfFrequencyHz }
+        set { updateParameters { $0.lpfFrequencyHz = newValue } }
+    }
+
+    var hpfSliderValue: Double {
+        get { Self.frequencyToNormalizedSlider(parameters.hpfFrequencyHz) }
+        set { hpfFrequencyHz = Self.normalizedSliderToFrequency(newValue) }
+    }
+
+    var lpfSliderValue: Double {
+        get { Self.frequencyToNormalizedSlider(parameters.lpfFrequencyHz) }
+        set { lpfFrequencyHz = Self.normalizedSliderToFrequency(newValue) }
+    }
+
     var isPanCentered: Bool {
         abs(parameters.pan) < Self.centerSnapTolerance
+    }
+
+    var isFilterDefault: Bool {
+        !parameters.hpfEnabled
+            && !parameters.lpfEnabled
+            && abs(parameters.hpfFrequencyHz - SpatialParameters.defaultHPFFrequencyHz) < 0.5
+            && abs(parameters.lpfFrequencyHz - SpatialParameters.defaultLPFFrequencyHz) < 0.5
     }
 
     var formattedPan: String {
@@ -212,8 +249,25 @@ final class PhaslitViewModel {
         Self.formatDepth(parameters.depth)
     }
 
+    var formattedHPFFrequency: String {
+        Self.formatFrequency(parameters.hpfFrequencyHz)
+    }
+
+    var formattedLPFFrequency: String {
+        Self.formatFrequency(parameters.lpfFrequencyHz)
+    }
+
     func resetPan() {
         pan = SpatialParameters.defaultPan
+    }
+
+    func resetFilters() {
+        updateParameters { params in
+            params.hpfEnabled = false
+            params.hpfFrequencyHz = SpatialParameters.defaultHPFFrequencyHz
+            params.lpfEnabled = false
+            params.lpfFrequencyHz = SpatialParameters.defaultLPFFrequencyHz
+        }
     }
 
     func toggleBypass() {
@@ -397,6 +451,42 @@ final class PhaslitViewModel {
 
     static func formatDepth(_ depth: Float) -> String {
         "\(Int((depth * 100.0).rounded()))%"
+    }
+
+    static func frequencyToNormalizedSlider(_ frequencyHz: Float) -> Double {
+        guard frequencyHz.isFinite else {
+            return 0.0
+        }
+        let minFreq = Double(SpatialParameters.frequencyRange.lowerBound)
+        let maxFreq = Double(SpatialParameters.frequencyRange.upperBound)
+        let clamped = min(max(Double(frequencyHz), minFreq), maxFreq)
+        let normalized = log10(clamped / minFreq) / log10(maxFreq / minFreq)
+        return min(max(normalized, 0.0), 1.0)
+    }
+
+    static func normalizedSliderToFrequency(_ normalized: Double) -> Float {
+        guard normalized.isFinite else {
+            return SpatialParameters.frequencyRange.lowerBound
+        }
+        let minFreq = Double(SpatialParameters.frequencyRange.lowerBound)
+        let maxFreq = Double(SpatialParameters.frequencyRange.upperBound)
+        let clamped = min(max(normalized, 0.0), 1.0)
+        let freq = minFreq * pow(maxFreq / minFreq, clamped)
+        return min(
+            max(Float(freq), SpatialParameters.frequencyRange.lowerBound),
+            SpatialParameters.frequencyRange.upperBound
+        )
+    }
+
+    static func formatFrequency(_ frequencyHz: Float) -> String {
+        let minFreq = SpatialParameters.frequencyRange.lowerBound
+        let maxFreq = SpatialParameters.frequencyRange.upperBound
+        let clamped = frequencyHz.isFinite ? min(max(frequencyHz, minFreq), maxFreq) : minFreq
+        let roundedHz = clamped.rounded()
+        if roundedHz < 1_000.0 {
+            return "\(Int(roundedHz)) Hz"
+        }
+        return String(format: "%.1f kHz", Double(clamped) / 1_000.0)
     }
 
     static func formatSampleRate(_ sampleRate: Double) -> String {

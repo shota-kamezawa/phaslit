@@ -22,6 +22,54 @@ struct StereoSTFTPipelineTests {
 
         let err = STFTPipelineError.fftSetupCreationFailed(fftSize: 2048)
         #expect(err.errorDescription?.isEmpty == false)
+
+        let invalidRates: [Double] = [0.0, -48_000.0, .nan, .infinity, -.infinity]
+        for rate in invalidRates {
+            #expect(throws: STFTPipelineError.self) {
+                _ = try StereoSTFTPipeline(sampleRate: rate)
+            }
+        }
+        let rateErr = STFTPipelineError.invalidSampleRate(sampleRate: 0.0)
+        #expect(rateErr.errorDescription?.isEmpty == false)
+    }
+
+    @Test("Propagates configured sampleRate into StereoSpectrumBuffers")
+    func propagatesSampleRateIntoSpectrumBuffers() throws {
+        for expectedRate in [44_100.0, 96_000.0] {
+            let pipeline = try StereoSTFTPipeline(sampleRate: expectedRate)
+            #expect(pipeline.sampleRate == expectedRate)
+
+            let totalFrames = 4_096
+            let input = [Float](repeating: 0.1, count: totalFrames)
+            var outLeft = [Float](repeating: 0, count: totalFrames)
+            var outRight = [Float](repeating: 0, count: totalFrames)
+            var observedRates: [Double] = []
+
+            input.withUnsafeBufferPointer { inPtr in
+                outLeft.withUnsafeMutableBufferPointer { outLPtr in
+                    outRight.withUnsafeMutableBufferPointer { outRPtr in
+                        guard let inBase = inPtr.baseAddress,
+                            let outLBase = outLPtr.baseAddress,
+                            let outRBase = outRPtr.baseAddress
+                        else {
+                            return
+                        }
+                        pipeline.process(
+                            inputLeft: inBase,
+                            inputRight: inBase,
+                            outputLeft: outLBase,
+                            outputRight: outRBase,
+                            frameCount: totalFrames
+                        ) { spectrum in
+                            observedRates.append(spectrum.sampleRate)
+                        }
+                    }
+                }
+            }
+
+            #expect(!observedRates.isEmpty)
+            #expect(observedRates.allSatisfy { $0 == expectedRate })
+        }
     }
 
     @Test("Perfectly reconstructs stereo impulses at exact latencySamples delay")

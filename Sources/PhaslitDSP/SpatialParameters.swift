@@ -14,10 +14,13 @@ public struct SpatialParameters: Sendable, Equatable {
     public static let panRange: ClosedRange<Float> = -1.0...1.0
     public static let widthRange: ClosedRange<Float> = 0.05...2.0
     public static let depthRange: ClosedRange<Float> = 0.0...1.0
+    public static let frequencyRange: ClosedRange<Float> = 20.0...20_000.0
 
     public static let defaultPan: Float = 0.0
     public static let defaultWidth: Float = 0.35
     public static let defaultDepth: Float = 1.0
+    public static let defaultHPFFrequencyHz: Float = 80.0
+    public static let defaultLPFFrequencyHz: Float = 12_000.0
 
     /// Target stereo pan position in `[-1.0, +1.0]` (`-1.0` = hard left, `0.0` = center, `+1.0` = hard right).
     public var pan: Float {
@@ -49,13 +52,45 @@ public struct SpatialParameters: Sendable, Equatable {
     /// When `true`, bypasses spatial masking and mono monitoring to pass the input spectrum unmodified.
     public var bypass: Bool
 
+    /// When `true`, enables the frequency-domain high-pass filter (HPF).
+    public var hpfEnabled: Bool
+
+    /// High-pass filter cutoff frequency in Hz (`[20.0, 20_000.0]`).
+    public var hpfFrequencyHz: Float {
+        didSet {
+            hpfFrequencyHz = Self.sanitize(
+                hpfFrequencyHz,
+                range: Self.frequencyRange,
+                fallback: Self.defaultHPFFrequencyHz
+            )
+        }
+    }
+
+    /// When `true`, enables the frequency-domain low-pass filter (LPF).
+    public var lpfEnabled: Bool
+
+    /// Low-pass filter cutoff frequency in Hz (`[20.0, 20_000.0]`).
+    public var lpfFrequencyHz: Float {
+        didSet {
+            lpfFrequencyHz = Self.sanitize(
+                lpfFrequencyHz,
+                range: Self.frequencyRange,
+                fallback: Self.defaultLPFFrequencyHz
+            )
+        }
+    }
+
     public init(
         pan: Float = SpatialParameters.defaultPan,
         width: Float = SpatialParameters.defaultWidth,
         mode: SpatialIsolationMode = .isolate,
         depth: Float = SpatialParameters.defaultDepth,
         monoMonitor: Bool = false,
-        bypass: Bool = false
+        bypass: Bool = false,
+        hpfEnabled: Bool = false,
+        hpfFrequencyHz: Float = SpatialParameters.defaultHPFFrequencyHz,
+        lpfEnabled: Bool = false,
+        lpfFrequencyHz: Float = SpatialParameters.defaultLPFFrequencyHz
     ) {
         self.pan = Self.sanitize(pan, range: Self.panRange, fallback: Self.defaultPan)
         self.width = Self.sanitize(width, range: Self.widthRange, fallback: Self.defaultWidth)
@@ -63,6 +98,18 @@ public struct SpatialParameters: Sendable, Equatable {
         self.depth = Self.sanitize(depth, range: Self.depthRange, fallback: Self.defaultDepth)
         self.monoMonitor = monoMonitor
         self.bypass = bypass
+        self.hpfEnabled = hpfEnabled
+        self.hpfFrequencyHz = Self.sanitize(
+            hpfFrequencyHz,
+            range: Self.frequencyRange,
+            fallback: Self.defaultHPFFrequencyHz
+        )
+        self.lpfEnabled = lpfEnabled
+        self.lpfFrequencyHz = Self.sanitize(
+            lpfFrequencyHz,
+            range: Self.frequencyRange,
+            fallback: Self.defaultLPFFrequencyHz
+        )
     }
 
     private static func sanitize(_ value: Float, range: ClosedRange<Float>, fallback: Float) -> Float {
@@ -83,24 +130,34 @@ public struct SpatialParameters: Sendable, Equatable {
         if bypass {
             bits |= 1 << 2
         }
+        if hpfEnabled {
+            bits |= 1 << 3
+        }
+        if lpfEnabled {
+            bits |= 1 << 4
+        }
         return bits
     }
 
-    fileprivate init(w0: UInt32, w1: UInt32, w2: UInt32, w3: UInt32) {
+    fileprivate init(w0: UInt32, w1: UInt32, w2: UInt32, w3: UInt32, w4: UInt32, w5: UInt32) {
         self.init(
             pan: Float(bitPattern: w0),
             width: Float(bitPattern: w1),
             mode: (w3 & (1 << 0)) != 0 ? .cut : .isolate,
             depth: Float(bitPattern: w2),
             monoMonitor: (w3 & (1 << 1)) != 0,
-            bypass: (w3 & (1 << 2)) != 0
+            bypass: (w3 & (1 << 2)) != 0,
+            hpfEnabled: (w3 & (1 << 3)) != 0,
+            hpfFrequencyHz: Float(bitPattern: w4),
+            lpfEnabled: (w3 & (1 << 4)) != 0,
+            lpfFrequencyHz: Float(bitPattern: w5)
         )
     }
 }
 
 /// Wait-free, lock-free parameter bridge from UI/control threads to the real-time audio thread.
 ///
-/// Writers serialize using an internal non-real-time lock and publish a consistent 128-bit snapshot
+/// Writers serialize using an internal non-real-time lock and publish a consistent 192-bit snapshot
 /// through a C11 atomic seqlock (`PhaslitAtomicParamBlock`). Real-time audio callers invoke
 /// `tryLoadRealtime()`, which performs a single wait-free atomic check with zero locks, zero spins,
 /// zero heap allocations, and zero ARC traffic.
@@ -117,7 +174,9 @@ public final class SpatialParameterStore: @unchecked Sendable {
             initial.pan.bitPattern,
             initial.width.bitPattern,
             initial.depth.bitPattern,
-            initial.packedFlags
+            initial.packedFlags,
+            initial.hpfFrequencyHz.bitPattern,
+            initial.lpfFrequencyHz.bitPattern
         )
     }
 
@@ -136,7 +195,9 @@ public final class SpatialParameterStore: @unchecked Sendable {
             parameters.pan.bitPattern,
             parameters.width.bitPattern,
             parameters.depth.bitPattern,
-            parameters.packedFlags
+            parameters.packedFlags,
+            parameters.hpfFrequencyHz.bitPattern,
+            parameters.lpfFrequencyHz.bitPattern
         )
         writerLock.unlock()
     }
@@ -153,7 +214,9 @@ public final class SpatialParameterStore: @unchecked Sendable {
             next.pan.bitPattern,
             next.width.bitPattern,
             next.depth.bitPattern,
-            next.packedFlags
+            next.packedFlags,
+            next.hpfFrequencyHz.bitPattern,
+            next.lpfFrequencyHz.bitPattern
         )
         writerLock.unlock()
         return next
@@ -176,9 +239,11 @@ public final class SpatialParameterStore: @unchecked Sendable {
         var w1: UInt32 = 0
         var w2: UInt32 = 0
         var w3: UInt32 = 0
-        guard phaslit_atomic_param_try_load(block, &w0, &w1, &w2, &w3) else {
+        var w4: UInt32 = 0
+        var w5: UInt32 = 0
+        guard phaslit_atomic_param_try_load(block, &w0, &w1, &w2, &w3, &w4, &w5) else {
             return nil
         }
-        return SpatialParameters(w0: w0, w1: w1, w2: w2, w3: w3)
+        return SpatialParameters(w0: w0, w1: w1, w2: w2, w3: w3, w4: w4, w5: w5)
     }
 }

@@ -18,6 +18,7 @@ struct ContentView: View {
             }
             sourceSection
             spatialControlsSection
+            frequencyFilterSection
             if let statusNotice = viewModel.statusNotice {
                 noticeBanner(message: statusNotice)
             }
@@ -283,6 +284,86 @@ struct ContentView: View {
                 value: $viewModel.depth,
                 in: SpatialParameters.depthRange
             )
+        }
+    }
+
+    // MARK: - Frequency Band Filter Controls (HPF / LPF)
+
+    private var frequencyFilterSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("周波数帯域フィルタ")
+                        .font(.subheadline.weight(.medium))
+                    Text("定位マスクの適用帯域を制限（24 dB/oct）")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("リセット") {
+                    viewModel.resetFilters()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                .disabled(viewModel.isFilterDefault)
+                .help("HPF / LPF を初期状態にリセット")
+            }
+
+            frequencyControlRow(
+                title: "HPF",
+                isEnabled: $viewModel.hpfEnabled,
+                sliderValue: $viewModel.hpfSliderValue,
+                formattedFrequency: viewModel.formattedHPFFrequency,
+                helpText: "指定周波数より低い帯域を 24 dB/oct で減衰"
+            )
+
+            frequencyControlRow(
+                title: "LPF",
+                isEnabled: $viewModel.lpfEnabled,
+                sliderValue: $viewModel.lpfSliderValue,
+                formattedFrequency: viewModel.formattedLPFFrequency,
+                helpText: "指定周波数より高い帯域を 24 dB/oct で減衰"
+            )
+
+            HStack {
+                Text("20 Hz")
+                Spacer()
+                Text("200 Hz")
+                Spacer()
+                Text("2 kHz")
+                Spacer()
+                Text("20 kHz")
+            }
+            .font(.system(size: 10, weight: .medium, design: .monospaced))
+            .foregroundStyle(.secondary)
+        }
+        .padding(12)
+        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func frequencyControlRow(
+        title: String,
+        isEnabled: Binding<Bool>,
+        sliderValue: Binding<Double>,
+        formattedFrequency: String,
+        helpText: String
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Toggle(title, isOn: isEnabled)
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+                    .font(.subheadline.weight(.medium))
+                    .help(helpText)
+                Spacer()
+                Text(formattedFrequency)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(isEnabled.wrappedValue ? .primary : .secondary)
+                    .frame(minWidth: 64, alignment: .trailing)
+            }
+
+            Slider(value: sliderValue, in: 0.0...1.0)
+                .opacity(isEnabled.wrappedValue ? 1.0 : 0.55)
         }
     }
 

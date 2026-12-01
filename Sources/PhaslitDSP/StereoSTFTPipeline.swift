@@ -4,6 +4,7 @@ import Foundation
 /// Errors thrown while initializing `StereoSTFTPipeline`.
 public enum STFTPipelineError: Error, Equatable, Sendable, LocalizedError {
     case invalidConfiguration(fftSize: Int, hopSize: Int)
+    case invalidSampleRate(sampleRate: Double)
     case fftSetupCreationFailed(fftSize: Int)
 
     public var errorDescription: String? {
@@ -11,6 +12,8 @@ public enum STFTPipelineError: Error, Equatable, Sendable, LocalizedError {
         case .invalidConfiguration(let fftSize, let hopSize):
             return "STFT 設定が無効です (fftSize: \(fftSize), hopSize: \(hopSize))。"
                 + "fftSize は 4 以上の 2 の累乗、hopSize は fftSize/2 以下の約数である必要があります。"
+        case .invalidSampleRate(let sampleRate):
+            return "サンプルレートが無効です (sampleRate: \(sampleRate))。正の有限値である必要があります。"
         case .fftSetupCreationFailed(let fftSize):
             return "vDSP FFT セットアップの初期化に失敗しました (fftSize: \(fftSize))。"
         }
@@ -26,7 +29,10 @@ public enum STFTPipelineError: Error, Equatable, Sendable, LocalizedError {
 /// Streaming latency is strictly constant at `latencySamples == configuration.fftSize` regardless
 /// of the caller's audio block size.
 public final class StereoSTFTPipeline: @unchecked Sendable {
+    public static let defaultSampleRate: Double = 48_000.0
+
     public let configuration: DSPConfiguration
+    public let sampleRate: Double
 
     private let fftSize: Int
     private let halfFFTSize: Int
@@ -60,9 +66,11 @@ public final class StereoSTFTPipeline: @unchecked Sendable {
     ///
     /// - Parameters:
     ///   - configuration: FFT and hop sizes (defaults to 2048 / 512).
+    ///   - sampleRate: Audio sample rate in Hz (defaults to `48_000.0`).
     ///   - spectralProcessor: Optional frequency-domain processor invoked once per STFT hop.
     public init(
         configuration: DSPConfiguration = DSPConfiguration(),
+        sampleRate: Double = StereoSTFTPipeline.defaultSampleRate,
         spectralProcessor: (any StereoSpectralProcessor)? = nil
     ) throws {
         guard configuration.supportsPerfectReconstruction else {
@@ -70,6 +78,9 @@ public final class StereoSTFTPipeline: @unchecked Sendable {
                 fftSize: configuration.fftSize,
                 hopSize: configuration.hopSize
             )
+        }
+        guard sampleRate.isFinite, sampleRate > 0 else {
+            throw STFTPipelineError.invalidSampleRate(sampleRate: sampleRate)
         }
 
         let fftSize = configuration.fftSize
@@ -83,6 +94,7 @@ public final class StereoSTFTPipeline: @unchecked Sendable {
         }
 
         self.configuration = configuration
+        self.sampleRate = sampleRate
         self.fftSize = fftSize
         self.halfFFTSize = halfFFTSize
         self.hopSize = hopSize
@@ -282,6 +294,7 @@ public final class StereoSTFTPipeline: @unchecked Sendable {
             binCount: binCount,
             fftSize: fftSize,
             hopSize: hopSize,
+            sampleRate: sampleRate,
             leftReal: freqLeftReal,
             leftImag: freqLeftImag,
             rightReal: freqRightReal,
