@@ -544,11 +544,668 @@ struct SpatialIsolationProcessorTests {
         #expect(run1R == run2R)
     }
 
+    @Test("4th-order Butterworth HPF and LPF magnitude responses match 24 dB/oct characteristics")
+    func butterworthMagnitudeResponseCharacteristics() {
+        let cutoff: Float = 1_000.0
+
+        // Cutoff frequency yields -3.0103 dB (1 / sqrt(2)).
+        let hpfAtCutoff = SpatialIsolationProcessor.highPassGain(at: cutoff, cutoffHz: cutoff)
+        let lpfAtCutoff = SpatialIsolationProcessor.lowPassGain(at: cutoff, cutoffHz: cutoff)
+        #expect(abs(Double(hpfAtCutoff) - (1.0 / sqrt(2.0))) < 1e-5)
+        #expect(abs(Double(lpfAtCutoff) - (1.0 / sqrt(2.0))) < 1e-5)
+
+        // 1 octave away: 1 / sqrt(1 + 2^8) = 1 / sqrt(257) ≈ -24.099 dB; passband side ≈ -0.017 dB.
+        let expectedOneOctStopDB = -10.0 * log10(257.0)
+        let expectedOneOctPassDB = -10.0 * log10(1.0 + 1.0 / 256.0)
+        let hpfOneOctBelowDB = 20.0 * log10(Double(SpatialIsolationProcessor.highPassGain(at: 500.0, cutoffHz: cutoff)))
+        let hpfOneOctAboveDB =
+            20.0
+            * log10(
+                Double(SpatialIsolationProcessor.highPassGain(at: 2_000.0, cutoffHz: cutoff))
+            )
+        let lpfOneOctAboveDB =
+            20.0
+            * log10(
+                Double(SpatialIsolationProcessor.lowPassGain(at: 2_000.0, cutoffHz: cutoff))
+            )
+        let lpfOneOctBelowDB = 20.0 * log10(Double(SpatialIsolationProcessor.lowPassGain(at: 500.0, cutoffHz: cutoff)))
+
+        #expect(abs(hpfOneOctBelowDB - expectedOneOctStopDB) < 0.05)
+        #expect(abs(hpfOneOctAboveDB - expectedOneOctPassDB) < 0.01)
+        #expect(abs(lpfOneOctAboveDB - expectedOneOctStopDB) < 0.05)
+        #expect(abs(lpfOneOctBelowDB - expectedOneOctPassDB) < 0.01)
+
+        // 2 octaves into stopband: 1 / sqrt(1 + 4^8) ≈ -48.165 dB.
+        let expectedTwoOctStopDB = -10.0 * log10(1.0 + pow(4.0, 8.0))
+        let hpfTwoOctBelowDB = 20.0 * log10(Double(SpatialIsolationProcessor.highPassGain(at: 250.0, cutoffHz: cutoff)))
+        let lpfTwoOctAboveDB =
+            20.0
+            * log10(
+                Double(SpatialIsolationProcessor.lowPassGain(at: 4_000.0, cutoffHz: cutoff))
+            )
+        #expect(abs(hpfTwoOctBelowDB - expectedTwoOctStopDB) < 0.05)
+        #expect(abs(lpfTwoOctAboveDB - expectedTwoOctStopDB) < 0.05)
+
+        // Boundary / DC / non-finite guards and monotonicity.
+        #expect(SpatialIsolationProcessor.highPassGain(at: 0.0, cutoffHz: cutoff) == 0.0)
+        #expect(SpatialIsolationProcessor.lowPassGain(at: 0.0, cutoffHz: cutoff) == 1.0)
+        #expect(SpatialIsolationProcessor.highPassGain(at: .nan, cutoffHz: cutoff) == 0.0)
+        #expect(SpatialIsolationProcessor.lowPassGain(at: 500.0, cutoffHz: 0.0) == 0.0)
+        #expect(
+            SpatialIsolationProcessor.highPassGain(at: 200.0, cutoffHz: cutoff)
+                < SpatialIsolationProcessor.highPassGain(at: 500.0, cutoffHz: cutoff))
+        #expect(
+            SpatialIsolationProcessor.lowPassGain(at: 200.0, cutoffHz: cutoff)
+                > SpatialIsolationProcessor.lowPassGain(at: 500.0, cutoffHz: cutoff))
+
+        let disabledParams = SpatialParameters(
+            hpfEnabled: false, hpfFrequencyHz: 500.0, lpfEnabled: false, lpfFrequencyHz: 2_000.0)
+        #expect(SpatialIsolationProcessor.bandMaskGain(at: 50.0, parameters: disabledParams) == 1.0)
+        #expect(SpatialIsolationProcessor.bandMaskGain(at: 15_000.0, parameters: disabledParams) == 1.0)
+    }
+
+    @Test("HPF, LPF, and bandpass configurations attenuate stopband tones while preserving passband")
+    func hpfLpfAndBandpassAttenuation() throws {
+        let totalFrames = 24_576
+        let steadyRange = 4_096..<(totalFrames - 2_048)
+        let tones: [PannedTone] = [
+            PannedTone(label: "sub", pan: 0.0, frequencyHz: 100.0, amplitude: 0.25),
+            PannedTone(label: "mid", pan: 0.0, frequencyHz: 1_500.0, amplitude: 0.25),
+            PannedTone(label: "air", pan: 0.0, frequencyHz: 12_000.0, amplitude: 0.25),
+        ]
+        let (inLeft, inRight) = synthesizeStereoScene(tones: tones, frameCount: totalFrames)
+        let basePowers = tones.map {
+            stereoTonePower(left: inLeft, right: inRight, frequencyHz: $0.frequencyHz, range: steadyRange)
+        }
+
+        // HPF at 500 Hz attenuates 100 Hz while passing 1.5 kHz and 12 kHz.
+        let hpfProcessor = SpatialIsolationProcessor(
+            parameters: SpatialParameters(
+                pan: 0.0,
+                width: 0.35,
+                mode: .isolate,
+                depth: 1.0,
+                hpfEnabled: true,
+                hpfFrequencyHz: 500.0
+            )
+        )
+        let hpfPipeline = try StereoSTFTPipeline(spectralProcessor: hpfProcessor)
+        let (hpfL, hpfR) = runPipeline(hpfPipeline, left: inLeft, right: inRight, blockSize: 512)
+        #expect(
+            powerRatioDB(
+                stereoTonePower(left: hpfL, right: hpfR, frequencyHz: 100.0, range: steadyRange),
+                reference: basePowers[0]
+            ) < -45.0
+        )
+        #expect(
+            abs(
+                powerRatioDB(
+                    stereoTonePower(left: hpfL, right: hpfR, frequencyHz: 1_500.0, range: steadyRange),
+                    reference: basePowers[1]
+                )
+            ) < 0.5
+        )
+        #expect(
+            abs(
+                powerRatioDB(
+                    stereoTonePower(left: hpfL, right: hpfR, frequencyHz: 12_000.0, range: steadyRange),
+                    reference: basePowers[2]
+                )
+            ) < 0.5
+        )
+
+        // LPF at 4 kHz attenuates 12 kHz while passing 100 Hz and 1.5 kHz.
+        let lpfProcessor = SpatialIsolationProcessor(
+            parameters: SpatialParameters(
+                pan: 0.0,
+                width: 0.35,
+                mode: .isolate,
+                depth: 1.0,
+                lpfEnabled: true,
+                lpfFrequencyHz: 4_000.0
+            )
+        )
+        let lpfPipeline = try StereoSTFTPipeline(spectralProcessor: lpfProcessor)
+        let (lpfL, lpfR) = runPipeline(lpfPipeline, left: inLeft, right: inRight, blockSize: 512)
+        #expect(
+            abs(
+                powerRatioDB(
+                    stereoTonePower(left: lpfL, right: lpfR, frequencyHz: 100.0, range: steadyRange),
+                    reference: basePowers[0]
+                )
+            ) < 0.5
+        )
+        #expect(
+            abs(
+                powerRatioDB(
+                    stereoTonePower(left: lpfL, right: lpfR, frequencyHz: 1_500.0, range: steadyRange),
+                    reference: basePowers[1]
+                )
+            ) < 0.5
+        )
+        #expect(
+            powerRatioDB(
+                stereoTonePower(left: lpfL, right: lpfR, frequencyHz: 12_000.0, range: steadyRange),
+                reference: basePowers[2]
+            ) < -35.0
+        )
+
+        // Combined HPF (500 Hz) + LPF (4 kHz) passes only 1.5 kHz and rejects both 100 Hz and 12 kHz.
+        let bpProcessor = SpatialIsolationProcessor(
+            parameters: SpatialParameters(
+                pan: 0.0,
+                width: 0.35,
+                mode: .isolate,
+                depth: 1.0,
+                hpfEnabled: true,
+                hpfFrequencyHz: 500.0,
+                lpfEnabled: true,
+                lpfFrequencyHz: 4_000.0
+            )
+        )
+        let bpPipeline = try StereoSTFTPipeline(spectralProcessor: bpProcessor)
+        let (bpL, bpR) = runPipeline(bpPipeline, left: inLeft, right: inRight, blockSize: 512)
+        #expect(
+            powerRatioDB(
+                stereoTonePower(left: bpL, right: bpR, frequencyHz: 100.0, range: steadyRange),
+                reference: basePowers[0]
+            ) < -45.0
+        )
+        #expect(
+            abs(
+                powerRatioDB(
+                    stereoTonePower(left: bpL, right: bpR, frequencyHz: 1_500.0, range: steadyRange),
+                    reference: basePowers[1]
+                )
+            ) < 0.5
+        )
+        #expect(
+            powerRatioDB(
+                stereoTonePower(left: bpL, right: bpR, frequencyHz: 12_000.0, range: steadyRange),
+                reference: basePowers[2]
+            ) < -35.0
+        )
+    }
+
+    @Test("Combines HPF/LPF band mask cleanly with isolate and cut modes on multi-pan multi-band scenes")
+    func combinedSpatialAndBandMaskInIsolateAndCutModes() throws {
+        let totalFrames = 24_576
+        let steadyRange = 4_096..<(totalFrames - 2_048)
+        let tones: [PannedTone] = [
+            PannedTone(label: "center-low", pan: 0.0, frequencyHz: 80.0, amplitude: 0.2),
+            PannedTone(label: "center-mid", pan: 0.0, frequencyHz: 1_000.0, amplitude: 0.2),
+            PannedTone(label: "center-high", pan: 0.0, frequencyHz: 10_000.0, amplitude: 0.2),
+            PannedTone(label: "left-mid", pan: -0.8, frequencyHz: 1_200.0, amplitude: 0.2),
+        ]
+        let (inLeft, inRight) = synthesizeStereoScene(tones: tones, frameCount: totalFrames)
+        let basePowers = tones.map {
+            stereoTonePower(left: inLeft, right: inRight, frequencyHz: $0.frequencyHz, range: steadyRange)
+        }
+
+        // Isolate center midband (HPF 300 Hz, LPF 3.5 kHz): retains only center 1 kHz.
+        let isoProcessor = SpatialIsolationProcessor(
+            parameters: SpatialParameters(
+                pan: 0.0,
+                width: 0.35,
+                mode: .isolate,
+                depth: 1.0,
+                hpfEnabled: true,
+                hpfFrequencyHz: 300.0,
+                lpfEnabled: true,
+                lpfFrequencyHz: 3_500.0
+            )
+        )
+        let isoPipeline = try StereoSTFTPipeline(spectralProcessor: isoProcessor)
+        let (isoL, isoR) = runPipeline(isoPipeline, left: inLeft, right: inRight, blockSize: 512)
+
+        #expect(
+            powerRatioDB(
+                stereoTonePower(left: isoL, right: isoR, frequencyHz: 80.0, range: steadyRange),
+                reference: basePowers[0]
+            ) < -40.0
+        )
+        #expect(
+            abs(
+                powerRatioDB(
+                    stereoTonePower(left: isoL, right: isoR, frequencyHz: 1_000.0, range: steadyRange),
+                    reference: basePowers[1]
+                )
+            ) < 0.5
+        )
+        #expect(
+            powerRatioDB(
+                stereoTonePower(left: isoL, right: isoR, frequencyHz: 10_000.0, range: steadyRange),
+                reference: basePowers[2]
+            ) < -35.0
+        )
+        #expect(
+            powerRatioDB(
+                stereoTonePower(left: isoL, right: isoR, frequencyHz: 1_200.0, range: steadyRange),
+                reference: basePowers[3]
+            ) < -30.0
+        )
+
+        // Cut center midband (HPF 300 Hz, LPF 3.5 kHz): removes center 1 kHz while keeping center 80 Hz,
+        // center 10 kHz, and left 1.2 kHz untouched.
+        let cutProcessor = SpatialIsolationProcessor(
+            parameters: SpatialParameters(
+                pan: 0.0,
+                width: 0.35,
+                mode: .cut,
+                depth: 1.0,
+                hpfEnabled: true,
+                hpfFrequencyHz: 300.0,
+                lpfEnabled: true,
+                lpfFrequencyHz: 3_500.0
+            )
+        )
+        let cutPipeline = try StereoSTFTPipeline(spectralProcessor: cutProcessor)
+        let (cutL, cutR) = runPipeline(cutPipeline, left: inLeft, right: inRight, blockSize: 512)
+
+        #expect(
+            abs(
+                powerRatioDB(
+                    stereoTonePower(left: cutL, right: cutR, frequencyHz: 80.0, range: steadyRange),
+                    reference: basePowers[0]
+                )
+            ) < 0.5
+        )
+        #expect(
+            powerRatioDB(
+                stereoTonePower(left: cutL, right: cutR, frequencyHz: 1_000.0, range: steadyRange),
+                reference: basePowers[1]
+            ) < -30.0
+        )
+        #expect(
+            abs(
+                powerRatioDB(
+                    stereoTonePower(left: cutL, right: cutR, frequencyHz: 10_000.0, range: steadyRange),
+                    reference: basePowers[2]
+                )
+            ) < 0.5
+        )
+        #expect(
+            abs(
+                powerRatioDB(
+                    stereoTonePower(left: cutL, right: cutR, frequencyHz: 1_200.0, range: steadyRange),
+                    reference: basePowers[3]
+                )
+            ) < 0.5
+        )
+    }
+
+    @Test("HPF and LPF respect depth scaling and bypass passthrough")
+    func bandFilterRespectsDepthAndBypass() throws {
+        let totalFrames = 16_384
+        let steadyRange = 4_096..<(totalFrames - 2_048)
+        let tones: [PannedTone] = [
+            PannedTone(label: "center-low", pan: 0.0, frequencyHz: 100.0, amplitude: 0.25),
+            PannedTone(label: "center-mid", pan: 0.0, frequencyHz: 1_000.0, amplitude: 0.25),
+        ]
+        let (inLeft, inRight) = synthesizeStereoScene(tones: tones, frameCount: totalFrames)
+        let baseLow = stereoTonePower(left: inLeft, right: inRight, frequencyHz: 100.0, range: steadyRange)
+
+        // Depth == 0.0 gives exact reconstruction even when HPF/LPF are enabled.
+        let dryProcessor = SpatialIsolationProcessor(
+            parameters: SpatialParameters(
+                pan: 0.0,
+                width: 0.35,
+                mode: .isolate,
+                depth: 0.0,
+                hpfEnabled: true,
+                hpfFrequencyHz: 600.0,
+                lpfEnabled: true,
+                lpfFrequencyHz: 2_000.0
+            )
+        )
+        let dryPipeline = try StereoSTFTPipeline(spectralProcessor: dryProcessor)
+        let (dryL, dryR) = runPipeline(dryPipeline, left: inLeft, right: inRight, blockSize: 512)
+        let compared = totalFrames - dryPipeline.latencySamples
+        #expect(
+            maxAbsoluteError(expected: inLeft, actual: dryL, delay: dryPipeline.latencySamples, count: compared) < 1e-5
+        )
+        #expect(
+            maxAbsoluteError(expected: inRight, actual: dryR, delay: dryPipeline.latencySamples, count: compared)
+                < 1e-5
+        )
+
+        // Depth == 0.5 attenuates stopband to ~-6.02 dB.
+        let halfProcessor = SpatialIsolationProcessor(
+            parameters: SpatialParameters(
+                pan: 0.0,
+                width: 0.35,
+                mode: .isolate,
+                depth: 0.5,
+                hpfEnabled: true,
+                hpfFrequencyHz: 600.0
+            )
+        )
+        let halfPipeline = try StereoSTFTPipeline(spectralProcessor: halfProcessor)
+        let (halfL, halfR) = runPipeline(halfPipeline, left: inLeft, right: inRight, blockSize: 512)
+        let halfLowDB = powerRatioDB(
+            stereoTonePower(left: halfL, right: halfR, frequencyHz: 100.0, range: steadyRange),
+            reference: baseLow
+        )
+        #expect(abs(halfLowDB - (-6.02)) < 0.5)
+
+        // Bypass == true ignores HPF/LPF and yields exact reconstruction.
+        let bypassProcessor = SpatialIsolationProcessor(
+            parameters: SpatialParameters(
+                pan: 0.0,
+                width: 0.35,
+                mode: .isolate,
+                depth: 1.0,
+                bypass: true,
+                hpfEnabled: true,
+                hpfFrequencyHz: 600.0,
+                lpfEnabled: true,
+                lpfFrequencyHz: 2_000.0
+            )
+        )
+        let bypassPipeline = try StereoSTFTPipeline(spectralProcessor: bypassProcessor)
+        let (bypL, bypR) = runPipeline(bypassPipeline, left: inLeft, right: inRight, blockSize: 512)
+        #expect(
+            maxAbsoluteError(expected: inLeft, actual: bypL, delay: bypassPipeline.latencySamples, count: compared)
+                < 1e-5
+        )
+        #expect(
+            maxAbsoluteError(expected: inRight, actual: bypR, delay: bypassPipeline.latencySamples, count: compared)
+                < 1e-5
+        )
+    }
+
+    @Test("Cutoff frequencies scale accurately across 44.1 kHz and 96 kHz sample rates")
+    func cutoffAccuracyAcrossSampleRates() throws {
+        for sampleRate in [44_100.0, 96_000.0] {
+            let totalFrames = 32_768
+            let steadyRange = 8_192..<(totalFrames - 4_096)
+            let cutoffHz: Float = 2_000.0
+            let tones: [PannedTone] = [
+                PannedTone(label: "below", pan: 0.0, frequencyHz: 500.0, amplitude: 0.25),
+                PannedTone(label: "at-cutoff", pan: 0.0, frequencyHz: Double(cutoffHz), amplitude: 0.25),
+                PannedTone(label: "above", pan: 0.0, frequencyHz: 8_000.0, amplitude: 0.25),
+            ]
+            let (inLeft, inRight) = synthesizeStereoScene(
+                tones: tones,
+                frameCount: totalFrames,
+                sampleRate: sampleRate
+            )
+            let baseBelow = stereoTonePower(
+                left: inLeft,
+                right: inRight,
+                frequencyHz: 500.0,
+                range: steadyRange,
+                sampleRate: sampleRate
+            )
+            let baseCutoff = stereoTonePower(
+                left: inLeft,
+                right: inRight,
+                frequencyHz: Double(cutoffHz),
+                range: steadyRange,
+                sampleRate: sampleRate
+            )
+            let baseAbove = stereoTonePower(
+                left: inLeft,
+                right: inRight,
+                frequencyHz: 8_000.0,
+                range: steadyRange,
+                sampleRate: sampleRate
+            )
+
+            let processor = SpatialIsolationProcessor(
+                parameters: SpatialParameters(
+                    pan: 0.0,
+                    width: 0.35,
+                    mode: .isolate,
+                    depth: 1.0,
+                    lpfEnabled: true,
+                    lpfFrequencyHz: cutoffHz
+                )
+            )
+            let pipeline = try StereoSTFTPipeline(sampleRate: sampleRate, spectralProcessor: processor)
+            let (outL, outR) = runPipeline(pipeline, left: inLeft, right: inRight, blockSize: 512)
+
+            let belowDB = powerRatioDB(
+                stereoTonePower(
+                    left: outL, right: outR, frequencyHz: 500.0, range: steadyRange, sampleRate: sampleRate),
+                reference: baseBelow
+            )
+            let cutoffDB = powerRatioDB(
+                stereoTonePower(
+                    left: outL,
+                    right: outR,
+                    frequencyHz: Double(cutoffHz),
+                    range: steadyRange,
+                    sampleRate: sampleRate
+                ),
+                reference: baseCutoff
+            )
+            let aboveDB = powerRatioDB(
+                stereoTonePower(
+                    left: outL,
+                    right: outR,
+                    frequencyHz: 8_000.0,
+                    range: steadyRange,
+                    sampleRate: sampleRate
+                ),
+                reference: baseAbove
+            )
+
+            #expect(abs(belowDB) < 0.5)
+            #expect(abs(cutoffDB - (-3.01)) < 0.75)
+            #expect(aboveDB < -45.0)
+        }
+    }
+
+    @Test("Live HPF/LPF toggle and cutoff sweeps smooth transitions without clicks and converge")
+    func liveBandFilterSmoothingAndConvergence() throws {
+        let totalFrames = 65_536
+        let tones: [PannedTone] = [
+            PannedTone(label: "low", pan: 0.0, frequencyHz: 120.0, amplitude: 0.3),
+            PannedTone(label: "high", pan: 0.0, frequencyHz: 2_400.0, amplitude: 0.3),
+        ]
+        let (inLeft, inRight) = synthesizeStereoScene(tones: tones, frameCount: totalFrames)
+        let baseLow = stereoTonePower(left: inLeft, right: inRight, frequencyHz: 120.0, range: 4_096..<14_336)
+
+        let processor = SpatialIsolationProcessor(
+            parameters: SpatialParameters(
+                pan: 0.0,
+                width: 0.35,
+                mode: .isolate,
+                depth: 1.0,
+                hpfEnabled: false,
+                hpfFrequencyHz: 80.0
+            ),
+            smoothingFactor: 0.25
+        )
+        let pipeline = try StereoSTFTPipeline(spectralProcessor: processor)
+
+        var outLeft = [Float](repeating: 0, count: totalFrames)
+        var outRight = [Float](repeating: 0, count: totalFrames)
+        var offset = 0
+        let blockSize = 512
+
+        while offset < totalFrames {
+            if offset == 16_384 {
+                processor.updateParameters { params in
+                    params.hpfEnabled = true
+                    params.hpfFrequencyHz = 600.0
+                }
+            } else if offset == 40_960 {
+                processor.updateParameters { params in
+                    params.hpfFrequencyHz = 3_500.0
+                }
+            }
+            let chunk = min(blockSize, totalFrames - offset)
+            inLeft.withUnsafeBufferPointer { inLPtr in
+                inRight.withUnsafeBufferPointer { inRPtr in
+                    outLeft.withUnsafeMutableBufferPointer { outLPtr in
+                        outRight.withUnsafeMutableBufferPointer { outRPtr in
+                            guard let inL = inLPtr.baseAddress,
+                                let inR = inRPtr.baseAddress,
+                                let outL = outLPtr.baseAddress,
+                                let outR = outRPtr.baseAddress
+                            else {
+                                return
+                            }
+                            pipeline.process(
+                                inputLeft: inL.advanced(by: offset),
+                                inputRight: inR.advanced(by: offset),
+                                outputLeft: outL.advanced(by: offset),
+                                outputRight: outR.advanced(by: offset),
+                                frameCount: chunk
+                            )
+                        }
+                    }
+                }
+            }
+            offset += chunk
+        }
+
+        for index in 0..<totalFrames {
+            #expect(outLeft[index].isFinite)
+            #expect(outRight[index].isFinite)
+            #expect(abs(outLeft[index]) <= 2.0)
+            #expect(abs(outRight[index]) <= 2.0)
+        }
+
+        // Phase 1 (HPF off): both 120 Hz and 2.4 kHz pass.
+        let p1LowDB = powerRatioDB(
+            stereoTonePower(left: outLeft, right: outRight, frequencyHz: 120.0, range: 4_096..<14_336),
+            reference: baseLow
+        )
+        #expect(abs(p1LowDB) < 0.5)
+
+        // Phase 2 (HPF 600 Hz, settled): 120 Hz is attenuated while 2.4 kHz passes.
+        let phase2Range = 32_768..<38_912
+        let baseLowP2 = stereoTonePower(left: inLeft, right: inRight, frequencyHz: 120.0, range: phase2Range)
+        let baseHighP2 = stereoTonePower(left: inLeft, right: inRight, frequencyHz: 2_400.0, range: phase2Range)
+        let p2LowDB = powerRatioDB(
+            stereoTonePower(left: outLeft, right: outRight, frequencyHz: 120.0, range: phase2Range),
+            reference: baseLowP2
+        )
+        let p2HighDB = powerRatioDB(
+            stereoTonePower(left: outLeft, right: outRight, frequencyHz: 2_400.0, range: phase2Range),
+            reference: baseHighP2
+        )
+        #expect(p2LowDB < -45.0)
+        #expect(abs(p2HighDB) < 0.5)
+
+        // Phase 3 (HPF swept to 3.5 kHz, settled): 2.4 kHz becomes attenuated as well.
+        let phase3Range = 55_296..<(totalFrames - 2_048)
+        let baseHighP3 = stereoTonePower(
+            left: inLeft,
+            right: inRight,
+            frequencyHz: 2_400.0,
+            range: phase3Range
+        )
+        let p3HighDB = powerRatioDB(
+            stereoTonePower(
+                left: outLeft,
+                right: outRight,
+                frequencyHz: 2_400.0,
+                range: phase3Range
+            ),
+            reference: baseHighP3
+        )
+        #expect(p3HighDB < -10.0)
+
+        // Compare step-change envelope jump on continuous 120 Hz tone when enabling HPF 600 Hz.
+        let lowSignal = (0..<24_576).map { index in
+            Float(0.7 * sin(2.0 * Double.pi * 120.0 * Double(index) / Self.sampleRate))
+        }
+        let smoothedJump = try measureHPFToggleMaxStepDelta(
+            signal: lowSignal,
+            smoothingFactor: 0.20,
+            switchFrame: 10_240
+        )
+        let instantJump = try measureHPFToggleMaxStepDelta(
+            signal: lowSignal,
+            smoothingFactor: 1.0,
+            switchFrame: 10_240
+        )
+        #expect(smoothedJump < instantJump)
+    }
+
+    @Test("Smooth 4th-order Butterworth roll-off substantially reduces time-domain ringing vs brick-wall cut")
+    func butterworthReducesRingingComparedToBrickWall() throws {
+        let totalFrames = 16_384
+        let impulseIndex = 8_192
+        var impulse = [Float](repeating: 0, count: totalFrames)
+        impulse[impulseIndex] = 1.0
+
+        // Measure smooth Butterworth LPF at 1 kHz.
+        let smoothProcessor = SpatialIsolationProcessor(
+            parameters: SpatialParameters(
+                pan: 0.0,
+                width: 0.35,
+                mode: .isolate,
+                depth: 1.0,
+                lpfEnabled: true,
+                lpfFrequencyHz: 1_000.0
+            )
+        )
+        let smoothPipeline = try StereoSTFTPipeline(spectralProcessor: smoothProcessor)
+        let (smoothOutL, _) = runPipeline(smoothPipeline, left: impulse, right: impulse, blockSize: 512)
+
+        // Measure brick-wall LPF at 1 kHz for comparison.
+        let brickPipeline = try StereoSTFTPipeline()
+        var brickOutL = [Float](repeating: 0, count: totalFrames)
+        var brickOutR = [Float](repeating: 0, count: totalFrames)
+        let binStep = brickPipeline.sampleRate / Double(brickPipeline.configuration.fftSize)
+        impulse.withUnsafeBufferPointer { inPtr in
+            brickOutL.withUnsafeMutableBufferPointer { outLPtr in
+                brickOutR.withUnsafeMutableBufferPointer { outRPtr in
+                    guard let inBase = inPtr.baseAddress,
+                        let outLBase = outLPtr.baseAddress,
+                        let outRBase = outRPtr.baseAddress
+                    else {
+                        return
+                    }
+                    brickPipeline.process(
+                        inputLeft: inBase,
+                        inputRight: inBase,
+                        outputLeft: outLBase,
+                        outputRight: outRBase,
+                        frameCount: totalFrames
+                    ) { spectrum in
+                        for bin in 0..<spectrum.binCount {
+                            if Double(bin) * binStep > 1_000.0 {
+                                spectrum.leftReal[bin] = 0
+                                spectrum.leftImag[bin] = 0
+                                spectrum.rightReal[bin] = 0
+                                spectrum.rightImag[bin] = 0
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let expectedCenter = impulseIndex + smoothPipeline.latencySamples
+        let ringStart = expectedCenter - 768
+        let ringEnd = expectedCenter + 768
+        let exclusionHalfWidth = 160
+
+        var smoothRingingEnergy = 0.0
+        var brickRingingEnergy = 0.0
+        for index in ringStart..<ringEnd where abs(index - expectedCenter) >= exclusionHalfWidth {
+            let sVal = Double(smoothOutL[index])
+            let bVal = Double(brickOutL[index])
+            smoothRingingEnergy += sVal * sVal
+            brickRingingEnergy += bVal * bVal
+        }
+
+        #expect(brickRingingEnergy > 0.0)
+        #expect(smoothRingingEnergy < brickRingingEnergy * 0.2)
+    }
+
     // MARK: - Signal Synthesis & Analysis Helpers
 
     private func synthesizeStereoScene(
         tones: [PannedTone],
-        frameCount: Int
+        frameCount: Int,
+        sampleRate: Double = SpatialIsolationProcessorTests.sampleRate
     ) -> (left: [Float], right: [Float]) {
         var left = [Float](repeating: 0, count: frameCount)
         var right = [Float](repeating: 0, count: frameCount)
@@ -557,7 +1214,7 @@ struct SpatialIsolationProcessorTests {
             let theta = Double(tone.pan + 1.0) * (Double.pi * 0.25)
             let leftGain = Double(tone.amplitude) * cos(theta)
             let rightGain = Double(tone.amplitude) * sin(theta)
-            let omega = 2.0 * Double.pi * tone.frequencyHz / Self.sampleRate
+            let omega = 2.0 * Double.pi * tone.frequencyHz / sampleRate
 
             for index in 0..<frameCount {
                 let sample = sin(omega * Double(index))
@@ -614,13 +1271,14 @@ struct SpatialIsolationProcessorTests {
     private func monoTonePower(
         samples: [Float],
         frequencyHz: Double,
-        range: Range<Int>
+        range: Range<Int>,
+        sampleRate: Double = SpatialIsolationProcessorTests.sampleRate
     ) -> Double {
         let count = range.count
         guard count > 0 else {
             return 0.0
         }
-        let omega = 2.0 * Double.pi * frequencyHz / Self.sampleRate
+        let omega = 2.0 * Double.pi * frequencyHz / sampleRate
         let twoPiOverN = 2.0 * Double.pi / Double(count)
 
         var realSum = 0.0
@@ -649,10 +1307,11 @@ struct SpatialIsolationProcessorTests {
         left: [Float],
         right: [Float],
         frequencyHz: Double,
-        range: Range<Int>
+        range: Range<Int>,
+        sampleRate: Double = SpatialIsolationProcessorTests.sampleRate
     ) -> Double {
-        monoTonePower(samples: left, frequencyHz: frequencyHz, range: range)
-            + monoTonePower(samples: right, frequencyHz: frequencyHz, range: range)
+        monoTonePower(samples: left, frequencyHz: frequencyHz, range: range, sampleRate: sampleRate)
+            + monoTonePower(samples: right, frequencyHz: frequencyHz, range: range, sampleRate: sampleRate)
     }
 
     private func powerRatioDB(_ power: Double, reference: Double) -> Double {
@@ -724,6 +1383,82 @@ struct SpatialIsolationProcessorTests {
         }
 
         // Compute RMS per 512-sample hop across the transition window and find peak hop-to-hop delta.
+        let windowStart = switchFrame
+        let windowEnd = min(totalFrames - blockSize, switchFrame + 8_192)
+        var previousRMS = 0.0
+        var maxDelta = 0.0
+        var pos = windowStart
+        var isFirst = true
+        while pos < windowEnd {
+            var sumSq = 0.0
+            for index in pos..<(pos + blockSize) {
+                let value = Double(outL[index])
+                sumSq += value * value
+            }
+            let rms = sqrt(sumSq / Double(blockSize))
+            if !isFirst {
+                maxDelta = max(maxDelta, abs(rms - previousRMS))
+            }
+            previousRMS = rms
+            isFirst = false
+            pos += blockSize
+        }
+        return maxDelta
+    }
+
+    /// Measures the peak hop-to-hop RMS envelope jump when toggling HPF on over a continuous tone.
+    private func measureHPFToggleMaxStepDelta(
+        signal: [Float],
+        smoothingFactor: Float,
+        switchFrame: Int
+    ) throws -> Double {
+        let processor = SpatialIsolationProcessor(
+            parameters: SpatialParameters(
+                pan: 0.0,
+                width: 0.35,
+                mode: .isolate,
+                depth: 1.0,
+                hpfEnabled: false,
+                hpfFrequencyHz: 600.0
+            ),
+            smoothingFactor: smoothingFactor
+        )
+        let pipeline = try StereoSTFTPipeline(spectralProcessor: processor)
+        let totalFrames = signal.count
+        var outL = [Float](repeating: 0, count: totalFrames)
+        var outR = [Float](repeating: 0, count: totalFrames)
+
+        var offset = 0
+        let blockSize = 512
+        while offset < totalFrames {
+            if offset == switchFrame {
+                processor.updateParameters { params in
+                    params.hpfEnabled = true
+                }
+            }
+            let chunk = min(blockSize, totalFrames - offset)
+            signal.withUnsafeBufferPointer { inPtr in
+                outL.withUnsafeMutableBufferPointer { outLPtr in
+                    outR.withUnsafeMutableBufferPointer { outRPtr in
+                        guard let inBase = inPtr.baseAddress,
+                            let outLBase = outLPtr.baseAddress,
+                            let outRBase = outRPtr.baseAddress
+                        else {
+                            return
+                        }
+                        pipeline.process(
+                            inputLeft: inBase.advanced(by: offset),
+                            inputRight: inBase.advanced(by: offset),
+                            outputLeft: outLBase.advanced(by: offset),
+                            outputRight: outRBase.advanced(by: offset),
+                            frameCount: chunk
+                        )
+                    }
+                }
+            }
+            offset += chunk
+        }
+
         let windowStart = switchFrame
         let windowEnd = min(totalFrames - blockSize, switchFrame + 8_192)
         var previousRMS = 0.0

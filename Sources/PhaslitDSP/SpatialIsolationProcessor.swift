@@ -11,11 +11,13 @@ import Foundation
 ///   from the center target (`pan == 0.0`), preventing side bleed into center isolation and
 ///   preserving stereo ambience during center cutting.
 ///
-/// A smooth Gaussian soft mask is computed from the spatial distance and combined with `mode`,
-/// `depth`, `monoMonitor`, and `bypass`. Parameters are polled wait-free at every STFT hop boundary
-/// and smoothed via a 1-pole filter to prevent zipper and click artifacts.
+/// A smooth Gaussian soft mask is computed from the spatial distance and combined with the
+/// optional zero-phase 4th-order Butterworth band mask (HPF / LPF), `mode`, `depth`, `monoMonitor`,
+/// and `bypass`. Parameters are polled wait-free at every STFT hop boundary and smoothed via a
+/// 1-pole filter to prevent zipper and click artifacts.
 public final class SpatialIsolationProcessor: StereoSpectralProcessor, @unchecked Sendable {
     public static let defaultSmoothingFactor: Float = 0.35
+    public static let filterOrder: Int = 4
 
     private static let snapEpsilon: Float = 1e-5
     private static let silenceEnergyFloor: Float = 1e-20
@@ -39,6 +41,10 @@ public final class SpatialIsolationProcessor: StereoSpectralProcessor, @unchecke
     private var smoothedModeMix: Float
     private var smoothedMonoMix: Float
     private var smoothedBypassMix: Float
+    private var smoothedHPFMix: Float
+    private var smoothedLPFMix: Float
+    private var smoothedLogHPFFrequency: Float
+    private var smoothedLogLPFFrequency: Float
 
     /// Creates a new spatial isolation processor.
     ///
@@ -72,6 +78,10 @@ public final class SpatialIsolationProcessor: StereoSpectralProcessor, @unchecke
         self.smoothedModeMix = initial.mode == .cut ? 1.0 : 0.0
         self.smoothedMonoMix = initial.monoMonitor ? 1.0 : 0.0
         self.smoothedBypassMix = initial.bypass ? 1.0 : 0.0
+        self.smoothedHPFMix = initial.hpfEnabled ? 1.0 : 0.0
+        self.smoothedLPFMix = initial.lpfEnabled ? 1.0 : 0.0
+        self.smoothedLogHPFFrequency = log(initial.hpfFrequencyHz)
+        self.smoothedLogLPFFrequency = log(initial.lpfFrequencyHz)
     }
 
     /// Returns the most recently published parameters (for UI / control inspection).
@@ -102,9 +112,73 @@ public final class SpatialIsolationProcessor: StereoSpectralProcessor, @unchecke
         smoothedModeMix = latest.mode == .cut ? 1.0 : 0.0
         smoothedMonoMix = latest.monoMonitor ? 1.0 : 0.0
         smoothedBypassMix = latest.bypass ? 1.0 : 0.0
+        smoothedHPFMix = latest.hpfEnabled ? 1.0 : 0.0
+        smoothedLPFMix = latest.lpfEnabled ? 1.0 : 0.0
+        smoothedLogHPFFrequency = log(latest.hpfFrequencyHz)
+        smoothedLogLPFFrequency = log(latest.lpfFrequencyHz)
     }
 
-    /// Applies spatial soft masking, mono monitoring, and bypass crossfading in place on one STFT frame.
+    /// Evaluates the zero-phase 4th-order Butterworth high-pass magnitude response (24 dB/oct).
+    @inline(__always)
+    public static func highPassGain(at frequencyHz: Float, cutoffHz: Float) -> Float {
+        guard frequencyHz.isFinite, cutoffHz.isFinite, frequencyHz > 0.0, cutoffHz > 0.0 else {
+            return 0.0
+        }
+        if frequencyHz >= cutoffHz {
+            let r = cutoffHz / frequencyHz
+            let r2 = r * r
+            let r4 = r2 * r2
+            let r8 = r4 * r4
+            return 1.0 / sqrt(1.0 + r8)
+        } else {
+            let r = frequencyHz / cutoffHz
+            let r2 = r * r
+            let r4 = r2 * r2
+            return r4 / sqrt(1.0 + r4 * r4)
+        }
+    }
+
+    /// Evaluates the zero-phase 4th-order Butterworth low-pass magnitude response (24 dB/oct).
+    @inline(__always)
+    public static func lowPassGain(at frequencyHz: Float, cutoffHz: Float) -> Float {
+        guard cutoffHz.isFinite, cutoffHz > 0.0 else {
+            return 0.0
+        }
+        guard frequencyHz.isFinite else {
+            return 0.0
+        }
+        if frequencyHz <= 0.0 {
+            return 1.0
+        }
+        if frequencyHz <= cutoffHz {
+            let r = frequencyHz / cutoffHz
+            let r2 = r * r
+            let r4 = r2 * r2
+            let r8 = r4 * r4
+            return 1.0 / sqrt(1.0 + r8)
+        } else {
+            let r = cutoffHz / frequencyHz
+            let r2 = r * r
+            let r4 = r2 * r2
+            return r4 / sqrt(1.0 + r4 * r4)
+        }
+    }
+
+    /// Evaluates the combined HPF / LPF passband gain for `parameters` at `frequencyHz`.
+    @inline(__always)
+    public static func bandMaskGain(at frequencyHz: Float, parameters: SpatialParameters) -> Float {
+        var gain: Float = 1.0
+        if parameters.hpfEnabled {
+            gain *= highPassGain(at: frequencyHz, cutoffHz: parameters.hpfFrequencyHz)
+        }
+        if parameters.lpfEnabled {
+            gain *= lowPassGain(at: frequencyHz, cutoffHz: parameters.lpfFrequencyHz)
+        }
+        return gain
+    }
+
+    /// Applies spatial soft masking, frequency band masking, mono monitoring, and bypass crossfading
+    /// in place on one STFT frame.
     ///
     /// Executes with zero heap allocations, zero locks, and zero ARC traffic.
     public func processSpectrum(_ spectrum: StereoSpectrumBuffers) {
@@ -132,6 +206,38 @@ public final class SpatialIsolationProcessor: StereoSpectralProcessor, @unchecke
             alpha: alpha
         )
 
+        let targetLogHPF = log(targetParameters.hpfFrequencyHz)
+        if smoothedHPFMix <= 0.0 {
+            smoothedLogHPFFrequency = targetLogHPF
+        } else {
+            smoothedLogHPFFrequency = Self.smooth(
+                current: smoothedLogHPFFrequency,
+                target: targetLogHPF,
+                alpha: alpha
+            )
+        }
+        smoothedHPFMix = Self.smooth(
+            current: smoothedHPFMix,
+            target: targetParameters.hpfEnabled ? 1.0 : 0.0,
+            alpha: alpha
+        )
+
+        let targetLogLPF = log(targetParameters.lpfFrequencyHz)
+        if smoothedLPFMix <= 0.0 {
+            smoothedLogLPFFrequency = targetLogLPF
+        } else {
+            smoothedLogLPFFrequency = Self.smooth(
+                current: smoothedLogLPFFrequency,
+                target: targetLogLPF,
+                alpha: alpha
+            )
+        }
+        smoothedLPFMix = Self.smooth(
+            current: smoothedLPFMix,
+            target: targetParameters.lpfEnabled ? 1.0 : 0.0,
+            alpha: alpha
+        )
+
         // Exact passthrough fast path once fully bypassed or completely dry.
         if smoothedBypassMix >= 1.0 {
             return
@@ -154,6 +260,20 @@ public final class SpatialIsolationProcessor: StereoSpectralProcessor, @unchecke
         let halfMonoMix = monoMix * 0.5
         let bypassMix = smoothedBypassMix
         let activeMix = 1.0 - bypassMix
+
+        let hpfMix = smoothedHPFMix
+        let lpfMix = smoothedLPFMix
+        let hpfCutoffHz: Float = hpfMix > 0.0 ? exp(smoothedLogHPFFrequency) : 0.0
+        let lpfCutoffHz: Float = lpfMix > 0.0 ? exp(smoothedLogLPFFrequency) : 0.0
+        let binFrequencyStepHz: Float
+        if (hpfMix > 0.0 || lpfMix > 0.0) && spectrum.fftSize > 0
+            && spectrum.sampleRate.isFinite && spectrum.sampleRate > 0.0
+        {
+            binFrequencyStepHz = Float(spectrum.sampleRate / Double(spectrum.fftSize))
+        } else {
+            binFrequencyStepHz = 0.0
+        }
+        let hasActiveBandFilter = (hpfMix > 0.0 || lpfMix > 0.0) && binFrequencyStepHz > 0.0
 
         let binCount = spectrum.binCount
         let leftReal = spectrum.leftReal
@@ -183,9 +303,27 @@ public final class SpatialIsolationProcessor: StereoSpectralProcessor, @unchecke
                 let orthMag = sqrt(orthRe * orthRe + orthIm * orthIm)
 
                 let panDistance = atan2(orthMag, projMag) * Self.angleToPanScale
-                let softMask = exp(negGaussianCoeff * panDistance * panDistance)
+                let spatialSoftMask = exp(negGaussianCoeff * panDistance * panDistance)
 
-                let attenuation = isolateWeight * (1.0 - softMask) + cutWeight * softMask
+                let bandMask: Float
+                if hasActiveBandFilter {
+                    let freqHz = Float(bin) * binFrequencyStepHz
+                    var combinedBand: Float = 1.0
+                    if hpfMix > 0.0 {
+                        let hpfRaw = Self.highPassGain(at: freqHz, cutoffHz: hpfCutoffHz)
+                        combinedBand *= 1.0 - hpfMix * (1.0 - hpfRaw)
+                    }
+                    if lpfMix > 0.0 {
+                        let lpfRaw = Self.lowPassGain(at: freqHz, cutoffHz: lpfCutoffHz)
+                        combinedBand *= 1.0 - lpfMix * (1.0 - lpfRaw)
+                    }
+                    bandMask = combinedBand
+                } else {
+                    bandMask = 1.0
+                }
+
+                let combinedMask = spatialSoftMask * bandMask
+                let attenuation = isolateWeight * (1.0 - combinedMask) + cutWeight * combinedMask
                 gain = 1.0 - depth * attenuation
             } else {
                 gain = 1.0
