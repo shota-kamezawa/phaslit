@@ -11,7 +11,7 @@ struct PhaslitApp: App {
         Window("Phaslit", id: "main") {
             ContentView(viewModel: appDelegate.viewModel)
         }
-        .defaultSize(width: 460, height: 760)
+        .defaultSize(width: 460, height: 800)
         .windowResizability(.contentMinSize)
     }
 }

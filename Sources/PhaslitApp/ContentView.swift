@@ -17,6 +17,7 @@ struct ContentView: View {
                 )
             }
             sourceSection
+            PresetBarView(viewModel: viewModel)
             spatialControlsSection
             frequencyFilterSection
             if let statusNotice = viewModel.statusNotice {

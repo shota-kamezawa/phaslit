@@ -657,6 +657,198 @@ struct PhaslitViewModelTests {
         #expect(!viewModel.isSpectrumRenderingActive)
         #expect(!spectrumBuffer.isConsumerActive)
     }
+
+    @Test("Persists parameters, source, visualization mode, and presets across app restarts")
+    func persistenceRestoresStateAcrossRestart() throws {
+        let suiteName = "dev.phaslit.tests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let settingsStore = UserDefaultsSettingsStore(userDefaults: defaults)
+        let musicLaunch1 = AudioProcess(
+            id: 10,
+            pid: 1_000,
+            bundleID: "com.apple.Music",
+            name: "Music",
+            isRunning: true,
+            isRunningOutput: true
+        )
+
+        let firstStore = SpatialParameterStore()
+        let firstViewModel = PhaslitViewModel(
+            engine: ProcessTapAudioEngine(backend: MockAudioBackend()),
+            parameterStore: firstStore,
+            settingsStore: settingsStore,
+            restorePersistedParameters: true,
+            processFetcher: { [musicLaunch1] },
+            observerStarter: { _ in {} }
+        )
+
+        firstViewModel.startObservingProcesses()
+        firstViewModel.selectSource(.process(musicLaunch1))
+        firstViewModel.visualizationMode = .curve1D
+        firstViewModel.pan = -0.4
+        firstViewModel.width = 0.55
+        firstViewModel.depth = 0.8
+        firstViewModel.mode = .cut
+        firstViewModel.monoMonitor = true
+        firstViewModel.hpfEnabled = true
+        firstViewModel.hpfFrequencyHz = 160.0
+        firstViewModel.lpfEnabled = true
+        firstViewModel.lpfFrequencyHz = 6_500.0
+
+        let savedPreset = try firstViewModel.saveCurrentAsPreset(name: "Practice Mix")
+        #expect(firstViewModel.selectedPresetID == savedPreset.id)
+
+        // Simulate app restart with a new PID / AudioObjectID for the same app bundle.
+        let musicLaunch2 = AudioProcess(
+            id: 99,
+            pid: 9_999,
+            bundleID: "com.apple.Music",
+            name: "Music",
+            isRunning: true,
+            isRunningOutput: true
+        )
+        let restartedStore = SpatialParameterStore()
+        let restartedViewModel = PhaslitViewModel(
+            engine: ProcessTapAudioEngine(backend: MockAudioBackend()),
+            parameterStore: restartedStore,
+            settingsStore: settingsStore,
+            restorePersistedParameters: true,
+            processFetcher: { [musicLaunch2] },
+            observerStarter: { _ in {} }
+        )
+
+        // Parameters, visualization mode, user presets, and selected preset are restored immediately.
+        #expect(restartedViewModel.parameters == firstViewModel.parameters)
+        #expect(restartedStore.tryLoadRealtime() == firstViewModel.parameters)
+        #expect(restartedViewModel.visualizationMode == .curve1D)
+        #expect(restartedViewModel.userPresets == [savedPreset])
+        #expect(restartedViewModel.selectedPresetID == savedPreset.id)
+
+        // Process selection is restored on initial process refresh by matching bundleID.
+        restartedViewModel.startObservingProcesses()
+        #expect(restartedViewModel.selectedSource == .process(musicLaunch2))
+
+        // If the persisted process is no longer running on another restart, falls back to systemAudio cleanly.
+        let fallbackViewModel = PhaslitViewModel(
+            engine: ProcessTapAudioEngine(backend: MockAudioBackend()),
+            parameterStore: SpatialParameterStore(),
+            settingsStore: settingsStore,
+            restorePersistedParameters: true,
+            processFetcher: { [] },
+            observerStarter: { _ in {} }
+        )
+        fallbackViewModel.startObservingProcesses()
+        #expect(fallbackViewModel.selectedSource == .systemAudio)
+    }
+
+    @Test("Preset apply, save, rename, overwrite, and delete synchronize with DSP store and UI state")
+    func presetLifecycleAndDSPIntegration() throws {
+        let settingsStore = InMemorySettingsStore()
+        let parameterStore = SpatialParameterStore()
+        let viewModel = PhaslitViewModel(
+            engine: ProcessTapAudioEngine(backend: MockAudioBackend()),
+            parameterStore: parameterStore,
+            settingsStore: settingsStore,
+            restorePersistedParameters: true,
+            processFetcher: { [] },
+            observerStarter: { _ in {} }
+        )
+
+        // Enable bypass before applying a preset to confirm bypass is preserved while audio params update.
+        viewModel.bypass = true
+        let vocalIsolate = try #require(viewModel.builtInPresets.first { $0.name == "Vocal Isolate" })
+        #expect(viewModel.applyPreset(id: vocalIsolate.id))
+        #expect(viewModel.selectedPresetID == vocalIsolate.id)
+        #expect(!viewModel.canModifySelectedPreset)
+        #expect(viewModel.bypass)
+        #expect(viewModel.parameters.matchesAudioSettings(of: vocalIsolate.parameters))
+        #expect(parameterStore.tryLoadRealtime() == viewModel.parameters)
+
+        // Toggling bypass keeps the active preset selected.
+        viewModel.toggleBypass()
+        #expect(!viewModel.bypass)
+        #expect(viewModel.selectedPresetID == vocalIsolate.id)
+        #expect(parameterStore.tryLoadRealtime()?.bypass == false)
+
+        // Manual parameter edit transitions selection back to custom (nil).
+        viewModel.pan = 0.72
+        #expect(viewModel.selectedPresetID == nil)
+
+        // Save current parameters as a user preset, rename it, overwrite it, and re-apply it.
+        let custom = try viewModel.saveCurrentAsPreset(name: "Right Lead")
+        #expect(viewModel.selectedPresetID == custom.id)
+        #expect(viewModel.canModifySelectedPreset)
+        #expect(viewModel.userPresets.count == 1)
+
+        let renamed = try viewModel.renameUserPreset(id: custom.id, to: "Right Lead Tight")
+        #expect(renamed.name == "Right Lead Tight")
+        #expect(viewModel.selectedPreset?.name == "Right Lead Tight")
+
+        // Switch to Flat built-in preset and verify DSP store reflects depth == 0.0.
+        let flat = try #require(viewModel.builtInPresets.first { $0.name == "Flat" })
+        #expect(viewModel.applyPreset(id: flat.id))
+        #expect(viewModel.depth == 0.0)
+        #expect(parameterStore.tryLoadRealtime()?.depth == 0.0)
+
+        // Re-apply user preset and verify real-time DSP store restores saved pan immediately.
+        #expect(viewModel.applyPreset(id: custom.id))
+        #expect(viewModel.pan == 0.72)
+        #expect(parameterStore.tryLoadRealtime()?.pan == 0.72)
+
+        // Overwrite user preset with modified width.
+        viewModel.width = 0.22
+        #expect(viewModel.selectedPresetID == nil)
+        let overwritten = try viewModel.overwriteUserPreset(id: custom.id)
+        #expect(overwritten.parameters.width == 0.22)
+        #expect(viewModel.selectedPresetID == custom.id)
+
+        // Deleting the selected user preset clears selectedPresetID while keeping current DSP parameters.
+        try viewModel.deleteUserPreset(id: custom.id)
+        #expect(viewModel.userPresets.isEmpty)
+        #expect(viewModel.selectedPresetID == nil)
+        #expect(viewModel.width == 0.22)
+        #expect(parameterStore.tryLoadRealtime()?.width == 0.22)
+
+        // Applying an unknown preset ID returns false without mutating state.
+        #expect(!viewModel.applyPreset(id: "unknown.preset"))
+    }
+
+    @Test("Convenience initializer restores persisted parameters and falls back safely on corrupted UserDefaults")
+    func convenienceInitRestoresAndRecoversFromCorruption() throws {
+        let suiteName = "dev.phaslit.tests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let settingsStore = UserDefaultsSettingsStore(userDefaults: defaults)
+        let saved = PersistedAppSettings(
+            parameters: SpatialParameters(
+                pan: 0.35,
+                width: 0.5,
+                mode: .cut,
+                depth: 0.75,
+                monoMonitor: true,
+                bypass: false,
+                hpfEnabled: true,
+                hpfFrequencyHz: 200.0
+            ),
+            visualizationMode: .curve1D
+        )
+        settingsStore.save(saved)
+
+        let restored = PhaslitViewModel(settingsStore: settingsStore)
+        #expect(restored.parameters == saved.parameters)
+        #expect(restored.parameterStore.tryLoadRealtime() == saved.parameters)
+        #expect(restored.visualizationMode == .curve1D)
+
+        // Corrupted payload falls back cleanly to default parameters without crashing.
+        defaults.set(Data("corrupted-bytes".utf8), forKey: UserDefaultsSettingsStore.defaultStorageKey)
+        let recovered = PhaslitViewModel(settingsStore: settingsStore)
+        #expect(recovered.parameters == SpatialParameters())
+        #expect(recovered.parameterStore.tryLoadRealtime() == SpatialParameters())
+        #expect(recovered.visualizationMode == .map2D)
+    }
 }
 
 // MARK: - Test Doubles
