@@ -1,0 +1,368 @@
+import AVFAudio
+import Foundation
+
+@testable import PhaslitAudio
+
+/// Thread-safe collector for asynchronous `AudioFilePlaybackEvent`s.
+final class AudioFileEventRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [AudioFilePlaybackEvent] = []
+
+    var events: [AudioFilePlaybackEvent] {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage
+    }
+
+    func record(_ event: AudioFilePlaybackEvent) {
+        lock.lock()
+        storage.append(event)
+        lock.unlock()
+    }
+
+    var finishedCount: Int {
+        events.filter {
+            if case .playbackFinished = $0 { return true }
+            return false
+        }.count
+    }
+}
+
+/// Generates temporary audio files for tests.
+enum TestAudioFile {
+    enum Container {
+        case wav
+        case aiff
+        case caf
+
+        var pathExtension: String {
+            switch self {
+            case .wav: return "wav"
+            case .aiff: return "aiff"
+            case .caf: return "caf"
+            }
+        }
+    }
+
+    /// Sine tone description for one channel. `nil` frequency yields silence.
+    struct Tone {
+        var frequencyHz: Double?
+        var amplitude: Float = 0.3
+        /// Optional second frequency that replaces `frequencyHz` after `switchAtSeconds`.
+        var secondFrequencyHz: Double?
+        var switchAtSeconds: Double = 0
+    }
+
+    static func makeDirectory() throws -> URL {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("phaslit-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    @discardableResult
+    static func write(
+        in directory: URL,
+        name: String = "tone",
+        container: Container = .wav,
+        sampleRate: Double = 48_000,
+        duration: Double = 1.0,
+        tones: [Tone],
+        channelLayoutTag: AudioChannelLayoutTag? = nil
+    ) throws -> URL {
+        let url = directory.appendingPathComponent("\(name).\(container.pathExtension)")
+        let channelCount = AVAudioChannelCount(tones.count)
+        var settings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatLinearPCM,
+            AVSampleRateKey: sampleRate,
+            AVNumberOfChannelsKey: Int(channelCount),
+            AVLinearPCMBitDepthKey: container == .aiff ? 16 : 32,
+            AVLinearPCMIsFloatKey: container != .aiff,
+            AVLinearPCMIsBigEndianKey: container == .aiff,
+            AVLinearPCMIsNonInterleaved: false,
+        ]
+
+        let processingFormat: AVAudioFormat
+        if let channelLayoutTag, let layout = AVAudioChannelLayout(layoutTag: channelLayoutTag) {
+            processingFormat = AVAudioFormat(
+                commonFormat: .pcmFormatFloat32,
+                sampleRate: sampleRate,
+                interleaved: false,
+                channelLayout: layout
+            )
+            settings[AVChannelLayoutKey] = Data(
+                bytes: layout.layout,
+                count: MemoryLayout<AudioChannelLayout>.size
+            )
+        } else if let format = AVAudioFormat(
+            commonFormat: .pcmFormatFloat32,
+            sampleRate: sampleRate,
+            channels: channelCount,
+            interleaved: false
+        ) {
+            processingFormat = format
+        } else {
+            throw AudioFilePlaybackError.invalidAudioFormat(description: "test format")
+        }
+
+        let frameCount = AVAudioFrameCount((duration * sampleRate).rounded())
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: processingFormat, frameCapacity: frameCount),
+            let channels = buffer.floatChannelData
+        else {
+            throw AudioFilePlaybackError.invalidAudioFormat(description: "test buffer")
+        }
+        buffer.frameLength = frameCount
+        for (channelIndex, tone) in tones.enumerated() {
+            for frame in 0..<Int(frameCount) {
+                let time = Double(frame) / sampleRate
+                var frequency = tone.frequencyHz
+                if let second = tone.secondFrequencyHz, time >= tone.switchAtSeconds {
+                    frequency = second
+                }
+                if let frequency {
+                    channels[channelIndex][frame] = tone.amplitude * Float(sin(2 * Double.pi * frequency * time))
+                } else {
+                    channels[channelIndex][frame] = 0
+                }
+            }
+        }
+
+        do {
+            let file = try AVAudioFile(
+                forWriting: url,
+                settings: settings,
+                commonFormat: .pcmFormatFloat32,
+                interleaved: false
+            )
+            try file.write(from: buffer)
+        }
+        return url
+    }
+}
+
+/// Single-frequency power estimators for DSP assertions.
+enum ToneAnalysis {
+    static func power(_ samples: [Float], sampleRate: Double, frequencyHz: Double, range: Range<Int>) -> Double {
+        var sinSum = 0.0
+        var cosSum = 0.0
+        for index in range {
+            let phase = 2 * Double.pi * frequencyHz * Double(index) / sampleRate
+            let value = Double(samples[index])
+            sinSum += value * sin(phase)
+            cosSum += value * cos(phase)
+        }
+        let count = Double(range.count)
+        let amplitude = 2 * (sinSum * sinSum + cosSum * cosSum).squareRoot() / count
+        return amplitude * amplitude
+    }
+
+    static func decibels(_ power: Double, reference: Double) -> Double {
+        10 * log10(max(power, 1e-20) / max(reference, 1e-20))
+    }
+
+    static func peak(_ samples: [Float], range: Range<Int>) -> Float {
+        samples[range].reduce(0) { max($0, abs($1)) }
+    }
+}
+
+/// Polls `condition` until it holds or `timeout` seconds elapse.
+func waitUntil(timeout: TimeInterval = 3.0, _ condition: () -> Bool) async -> Bool {
+    let deadline = Date().addingTimeInterval(timeout)
+    while Date() < deadline {
+        if condition() {
+            return true
+        }
+        try? await Task.sleep(nanoseconds: 10_000_000)
+    }
+    return condition()
+}
+
+/// Scriptable in-memory file playback backend for coordinator and view model tests.
+final class MockFilePlaybackBackend: AudioFilePlaybackBackend, @unchecked Sendable {
+    private let lock = NSLock()
+    private var currentState: AudioFilePlaybackState = .idle
+    private var position: TimeInterval = 0
+    private var handler: (@Sendable (AudioFilePlaybackEvent) -> Void)?
+
+    private(set) var loadCount = 0
+    private(set) var playCount = 0
+    private(set) var pauseCount = 0
+    private(set) var stopCount = 0
+    private(set) var releaseCount = 0
+    private(set) var unloadCount = 0
+    private(set) var seekTargets: [TimeInterval] = []
+    var nextLoadError: AudioFilePlaybackError?
+    var nextPlayError: AudioFilePlaybackError?
+    var metadataToLoad = MockFilePlaybackBackend.makeMetadata()
+
+    static func makeMetadata(
+        name: String = "sample.wav",
+        duration: TimeInterval = 10,
+        sampleRate: Double = 48_000,
+        channelCount: Int = 2
+    ) -> AudioFileMetadata {
+        AudioFileMetadata(
+            url: URL(fileURLWithPath: "/tmp/\(name)"),
+            fileName: name,
+            duration: duration,
+            sampleRate: sampleRate,
+            channelCount: channelCount,
+            frameCount: AVAudioFramePosition(duration * sampleRate),
+            formatLabel: URL(fileURLWithPath: name).pathExtension.uppercased()
+        )
+    }
+
+    var state: AudioFilePlaybackState {
+        lock.lock()
+        defer { lock.unlock() }
+        return currentState
+    }
+
+    var currentTime: TimeInterval {
+        lock.lock()
+        defer { lock.unlock() }
+        return position
+    }
+
+    var hasEventHandler: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return handler != nil
+    }
+
+    func setEventHandler(_ handler: (@Sendable (AudioFilePlaybackEvent) -> Void)?) {
+        lock.lock()
+        self.handler = handler
+        lock.unlock()
+    }
+
+    /// Simulates an asynchronous backend notification.
+    func emit(_ event: AudioFilePlaybackEvent) {
+        lock.lock()
+        let handler = handler
+        lock.unlock()
+        handler?(event)
+    }
+
+    func setPosition(_ time: TimeInterval) {
+        lock.lock()
+        position = time
+        lock.unlock()
+    }
+
+    func loadFile(at url: URL) throws -> AudioFileMetadata {
+        lock.lock()
+        loadCount += 1
+        if let error = nextLoadError {
+            nextLoadError = nil
+            lock.unlock()
+            throw error
+        }
+        var metadata = metadataToLoad
+        metadata = AudioFileMetadata(
+            url: url,
+            fileName: url.lastPathComponent,
+            duration: metadata.duration,
+            sampleRate: metadata.sampleRate,
+            channelCount: metadata.channelCount,
+            frameCount: metadata.frameCount,
+            formatLabel: AudioFileMetadata.formatLabel(for: url)
+        )
+        position = 0
+        currentState = .stopped(file: metadata)
+        let handler = handler
+        lock.unlock()
+        handler?(.stateChanged(.stopped(file: metadata)))
+        return metadata
+    }
+
+    func play() throws {
+        lock.lock()
+        playCount += 1
+        if let error = nextPlayError {
+            nextPlayError = nil
+            lock.unlock()
+            throw error
+        }
+        guard let file = currentState.loadedFile else {
+            lock.unlock()
+            throw AudioFilePlaybackError.noFileLoaded
+        }
+        currentState = .playing(file: file, outputDevice: nil)
+        let handler = handler
+        lock.unlock()
+        handler?(.stateChanged(.playing(file: file, outputDevice: nil)))
+    }
+
+    func pause() {
+        lock.lock()
+        pauseCount += 1
+        guard case .playing(let file, _) = currentState else {
+            lock.unlock()
+            return
+        }
+        currentState = .paused(file: file)
+        let handler = handler
+        lock.unlock()
+        handler?(.stateChanged(.paused(file: file)))
+    }
+
+    func stop() {
+        lock.lock()
+        stopCount += 1
+        guard let file = currentState.loadedFile else {
+            lock.unlock()
+            return
+        }
+        position = 0
+        currentState = .stopped(file: file)
+        let handler = handler
+        lock.unlock()
+        handler?(.stateChanged(.stopped(file: file)))
+    }
+
+    func seek(to time: TimeInterval) throws {
+        lock.lock()
+        guard let file = currentState.loadedFile else {
+            lock.unlock()
+            throw AudioFilePlaybackError.noFileLoaded
+        }
+        seekTargets.append(time)
+        position = min(max(time, 0), file.duration)
+        lock.unlock()
+    }
+
+    func releasePlaybackResources() {
+        lock.lock()
+        releaseCount += 1
+        guard let file = currentState.loadedFile else {
+            lock.unlock()
+            return
+        }
+        let wasStopped: Bool
+        if case .stopped = currentState {
+            wasStopped = true
+        } else {
+            wasStopped = false
+        }
+        currentState = .stopped(file: file)
+        let handler = handler
+        lock.unlock()
+        if !wasStopped {
+            handler?(.stateChanged(.stopped(file: file)))
+        }
+    }
+
+    func unloadFile() {
+        lock.lock()
+        unloadCount += 1
+        position = 0
+        let changed = currentState != .idle
+        currentState = .idle
+        let handler = handler
+        lock.unlock()
+        if changed {
+            handler?(.stateChanged(.idle))
+        }
+    }
+}

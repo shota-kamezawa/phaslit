@@ -12,12 +12,17 @@ import Testing
 struct MenuBarResidencyTests {
     @Test("MenuBarIconPresentation distinguishes all operational statuses with valid SF Symbols")
     func menuBarIconPresentationReflectsStatus() {
-        let statuses: [OperationalStatus] = [.stopped, .active, .bypassed, .reconfiguring]
+        let statuses: [OperationalStatus] = [.stopped, .active, .bypassed, .reconfiguring, .paused]
         let presentations = statuses.map { MenuBarIconPresentation(status: $0) }
 
         // Every operational status has a distinct symbol and accessibility label.
         #expect(Set(presentations.map(\.systemImageName)).count == statuses.count)
         #expect(Set(presentations.map(\.accessibilityLabel)).count == statuses.count)
+
+        let pausedPresentation = MenuBarIconPresentation(status: .paused)
+        #expect(pausedPresentation.systemImageName == "pause.circle")
+        #expect(pausedPresentation.accessibilityLabel == "Phaslit（一時停止）")
+        #expect(pausedPresentation.statusSummary == "一時停止")
 
         for presentation in presentations {
             #expect(

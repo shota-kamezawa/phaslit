@@ -131,6 +131,7 @@ struct PersistedAppSettings: Codable, Equatable, Sendable {
     var userPresets: [SpatialPreset]
     var menuBarResidentEnabled: Bool
     var hideDockIconWhenWindowClosed: Bool
+    var inputMode: AudioInputMode
 
     init(
         schemaVersion: Int = PersistedAppSettings.currentSchemaVersion,
@@ -140,7 +141,8 @@ struct PersistedAppSettings: Codable, Equatable, Sendable {
         selectedPresetID: String? = nil,
         userPresets: [SpatialPreset] = [],
         menuBarResidentEnabled: Bool = false,
-        hideDockIconWhenWindowClosed: Bool = false
+        hideDockIconWhenWindowClosed: Bool = false,
+        inputMode: AudioInputMode = .liveCapture
     ) {
         self.schemaVersion = schemaVersion
         self.parameters = parameters
@@ -156,6 +158,7 @@ struct PersistedAppSettings: Codable, Equatable, Sendable {
         }
         self.menuBarResidentEnabled = menuBarResidentEnabled
         self.hideDockIconWhenWindowClosed = hideDockIconWhenWindowClosed
+        self.inputMode = inputMode
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -167,6 +170,7 @@ struct PersistedAppSettings: Codable, Equatable, Sendable {
         case userPresets
         case menuBarResidentEnabled
         case hideDockIconWhenWindowClosed
+        case inputMode
     }
 
     private struct LossyPresetEntry: Decodable {
@@ -202,6 +206,14 @@ struct PersistedAppSettings: Codable, Equatable, Sendable {
             (try? container.decodeIfPresent(Bool.self, forKey: .menuBarResidentEnabled)) ?? false
         let decodedHideDockIconWhenWindowClosed =
             (try? container.decodeIfPresent(Bool.self, forKey: .hideDockIconWhenWindowClosed)) ?? false
+        let decodedInputMode: AudioInputMode
+        if let rawMode = try? container.decodeIfPresent(String.self, forKey: .inputMode),
+            let parsedMode = AudioInputMode(rawValue: rawMode)
+        {
+            decodedInputMode = parsedMode
+        } else {
+            decodedInputMode = .liveCapture
+        }
 
         self.init(
             schemaVersion: decodedSchemaVersion,
@@ -211,7 +223,8 @@ struct PersistedAppSettings: Codable, Equatable, Sendable {
             selectedPresetID: decodedSelectedPresetID,
             userPresets: decodedUserPresets,
             menuBarResidentEnabled: decodedMenuBarResidentEnabled,
-            hideDockIconWhenWindowClosed: decodedHideDockIconWhenWindowClosed
+            hideDockIconWhenWindowClosed: decodedHideDockIconWhenWindowClosed,
+            inputMode: decodedInputMode
         )
     }
 }

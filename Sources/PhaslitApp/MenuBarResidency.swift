@@ -25,6 +25,10 @@ struct MenuBarIconPresentation: Equatable, Sendable {
             self.systemImageName = "arrow.triangle.2.circlepath"
             self.accessibilityLabel = "Phaslit（再接続中…）"
             self.statusSummary = status.label
+        case .paused:
+            self.systemImageName = "pause.circle"
+            self.accessibilityLabel = "Phaslit（一時停止）"
+            self.statusSummary = status.label
         }
     }
 }

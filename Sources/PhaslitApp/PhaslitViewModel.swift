@@ -10,6 +10,7 @@ enum OperationalStatus: Equatable, Sendable {
     case active
     case bypassed
     case reconfiguring
+    case paused
 
     var label: String {
         switch self {
@@ -21,7 +22,49 @@ enum OperationalStatus: Equatable, Sendable {
             return "バイパス中"
         case .reconfiguring:
             return "再接続中…"
+        case .paused:
+            return "一時停止"
         }
+    }
+}
+
+/// Repeating main-run-loop timer that invalidates itself when released.
+final class PlaybackPositionTimer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var timer: Timer?
+
+    deinit {
+        stop()
+    }
+
+    var isActive: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return timer != nil
+    }
+
+    /// Schedules `handler` on the main run loop (including event-tracking modes) unless already running.
+    func start(interval: TimeInterval, handler: @escaping @MainActor () -> Void) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard timer == nil else {
+            return
+        }
+        let newTimer = Timer(timeInterval: interval, repeats: true) { _ in
+            MainActor.assumeIsolated {
+                handler()
+            }
+        }
+        RunLoop.main.add(newTimer, forMode: .common)
+        timer = newTimer
+    }
+
+    func stop() {
+        lock.lock()
+        let current = timer
+        timer = nil
+        lock.unlock()
+        current?.invalidate()
     }
 }
 
@@ -37,10 +80,15 @@ final class PhaslitViewModel {
     typealias URLOpener = @MainActor (URL) -> Bool
 
     private static let centerSnapTolerance: Float = 0.005
+    static let playbackPollingInterval: TimeInterval = 0.05
 
     private(set) var processes: [AudioProcess] = []
     private(set) var selectedSource: AudioCaptureSource = .systemAudio
     private(set) var engineState: AudioEngineState = .stopped
+    private(set) var inputMode: AudioInputMode = .liveCapture
+    private(set) var filePlaybackState: AudioFilePlaybackState = .idle
+    private(set) var playbackCurrentTime: TimeInterval = 0
+    private(set) var isSeeking: Bool = false
     private(set) var permissionStatus: AudioCapturePermissionStatus = .unknown
     private(set) var statusNotice: String?
     private(set) var errorMessage: String?
@@ -79,16 +127,18 @@ final class PhaslitViewModel {
     let spectrumBuffer: SpatialSpectrumBuffer
     let spectrumRenderCache: SpectrumRenderCache
     let presetUIState = PresetUIState()
+    let filePlaybackUIState = FilePlaybackUIState()
 
     @ObservationIgnored var onResidencySettingsChanged: (@MainActor () -> Void)?
 
-    private let engine: ProcessTapAudioEngine
+    private let coordinator: AudioInputCoordinator
     private let settingsStore: any SettingsPersisting
     private let processFetcher: ProcessListFetcher
     private let observerStarter: ProcessListObserverStarter
     private let permissionChecker: any AudioCapturePermissionChecking
     private let urlOpener: URLOpener
     private let suddenTerminationGuard: SuddenTerminationGuard
+    @ObservationIgnored private let positionTimer = PlaybackPositionTimer()
     private var stopObserver: (() -> Void)?
     private var persistedSelectedSource: PersistedAudioCaptureSource
     private var hasPendingSourceRestoration: Bool
@@ -108,8 +158,14 @@ final class PhaslitViewModel {
             parameterStore: store,
             spectrumBuffer: spectrumBuffer
         )
+        let fileEngine = AudioFilePlaybackEngine(
+            dspConfiguration: dspConfiguration,
+            parameterStore: store,
+            spectrumBuffer: spectrumBuffer
+        )
         self.init(
             engine: engine,
+            fileEngine: fileEngine,
             parameterStore: store,
             spectrumBuffer: spectrumBuffer,
             settingsStore: settingsStore,
@@ -119,6 +175,7 @@ final class PhaslitViewModel {
 
     init(
         engine: ProcessTapAudioEngine,
+        fileEngine: AudioFilePlaybackEngine? = nil,
         parameterStore: SpatialParameterStore,
         spectrumBuffer: SpatialSpectrumBuffer = SpatialSpectrumBuffer(),
         settingsStore: any SettingsPersisting = InMemorySettingsStore(),
@@ -139,7 +196,15 @@ final class PhaslitViewModel {
         }
         let library = SpatialPresetLibrary(userPresets: persisted.userPresets)
 
-        self.engine = engine
+        let resolvedFileEngine =
+            fileEngine
+            ?? AudioFilePlaybackEngine(parameterStore: parameterStore, spectrumBuffer: spectrumBuffer)
+        let coordinator = AudioInputCoordinator(liveEngine: engine, fileEngine: resolvedFileEngine)
+        coordinator.switchMode(to: persisted.inputMode)
+
+        self.coordinator = coordinator
+        self.inputMode = persisted.inputMode
+        self.filePlaybackState = resolvedFileEngine.state
         self.parameterStore = parameterStore
         self.spectrumBuffer = spectrumBuffer
         self.spectrumRenderCache = SpectrumRenderCache(configuration: spectrumBuffer.configuration)
@@ -174,20 +239,41 @@ final class PhaslitViewModel {
                 self?.handleEngineEvent(event)
             }
         }
+        resolvedFileEngine.setEventHandler { [weak self] event in
+            Task { @MainActor [weak self] in
+                self?.handleFileEvent(event)
+            }
+        }
+    }
+
+    private var engine: ProcessTapAudioEngine {
+        coordinator.liveEngine
+    }
+
+    private var fileEngine: AudioFilePlaybackEngine {
+        coordinator.fileEngine
     }
 
     // MARK: - Derived Status
 
     var isRunning: Bool {
-        engineState.isRunning
+        inputMode == .liveCapture ? engineState.isRunning : filePlaybackState.isPlaying
     }
 
     var isReconfiguring: Bool {
-        engineState.isReconfiguring
+        inputMode == .liveCapture && engineState.isReconfiguring
     }
 
     var isActive: Bool {
-        engineState.isActive
+        inputMode == .liveCapture ? engineState.isActive : filePlaybackState.isPlaying
+    }
+
+    var loadedAudioFile: AudioFileMetadata? {
+        filePlaybackState.loadedFile
+    }
+
+    var playbackDuration: TimeInterval {
+        loadedAudioFile?.duration ?? 0
     }
 
     var isSpectrumRenderingActive: Bool {
@@ -211,17 +297,29 @@ final class PhaslitViewModel {
     }
 
     var shouldShowPermissionGuidance: Bool {
-        permissionStatus == .denied
+        inputMode == .liveCapture && permissionStatus == .denied
     }
 
     var operationalStatus: OperationalStatus {
-        switch engineState {
-        case .stopped:
-            return .stopped
-        case .reconfiguring:
-            return .reconfiguring
-        case .running:
-            return parameters.bypass ? .bypassed : .active
+        switch inputMode {
+        case .liveCapture:
+            switch engineState {
+            case .stopped:
+                return .stopped
+            case .reconfiguring:
+                return .reconfiguring
+            case .running:
+                return parameters.bypass ? .bypassed : .active
+            }
+        case .filePlayback:
+            switch filePlaybackState {
+            case .idle, .stopped:
+                return .stopped
+            case .paused:
+                return .paused
+            case .playing:
+                return parameters.bypass ? .bypassed : .active
+            }
         }
     }
 
@@ -230,40 +328,57 @@ final class PhaslitViewModel {
     }
 
     var menuBarSourceSummary: String {
-        activeSourceName ?? selectedSource.displayName
+        switch inputMode {
+        case .liveCapture:
+            return activeSourceName ?? selectedSource.displayName
+        case .filePlayback:
+            return loadedAudioFile?.fileName ?? "ファイル未選択"
+        }
     }
 
     var menuBarPresetLabel: String {
         selectedPreset?.name ?? "カスタム"
     }
 
-    var activeOutputDeviceName: String? {
-        switch engineState {
-        case .stopped, .reconfiguring:
+    var activeOutputDevice: AudioOutputDevice? {
+        switch inputMode {
+        case .liveCapture:
+            switch engineState {
+            case .stopped, .reconfiguring:
+                return nil
+            case .running(_, let outputDevice):
+                return outputDevice
+            }
+        case .filePlayback:
+            if case .playing(_, let outputDevice) = filePlaybackState {
+                return outputDevice
+            }
             return nil
-        case .running(_, let outputDevice):
-            return outputDevice.name
         }
+    }
+
+    var activeOutputDeviceName: String? {
+        activeOutputDevice?.name
     }
 
     var activeOutputSampleRateText: String? {
-        switch engineState {
-        case .stopped, .reconfiguring:
+        guard let outputDevice = activeOutputDevice, outputDevice.sampleRate > 0 else {
             return nil
-        case .running(_, let outputDevice):
-            guard outputDevice.sampleRate > 0 else {
-                return nil
-            }
-            return Self.formatSampleRate(outputDevice.sampleRate)
         }
+        return Self.formatSampleRate(outputDevice.sampleRate)
     }
 
     var activeSourceName: String? {
-        switch engineState {
-        case .stopped:
-            return nil
-        case .running(let source, _), .reconfiguring(let source, _):
-            return source.displayName
+        switch inputMode {
+        case .liveCapture:
+            switch engineState {
+            case .stopped:
+                return nil
+            case .running(let source, _), .reconfiguring(let source, _):
+                return source.displayName
+            }
+        case .filePlayback:
+            return filePlaybackState.isPlaying ? loadedAudioFile?.fileName : nil
         }
     }
 
@@ -522,7 +637,7 @@ final class PhaslitViewModel {
 
             if hasPendingSourceRestoration {
                 hasPendingSourceRestoration = false
-                if !isActive, let restored = persistedSelectedSource.resolve(in: fetched) {
+                if !engineState.isActive, let restored = persistedSelectedSource.resolve(in: fetched) {
                     selectedSource = restored
                     return
                 }
@@ -531,7 +646,7 @@ final class PhaslitViewModel {
             if case .process(let selected) = selectedSource {
                 if let updated = fetched.first(where: { $0.id == selected.id }) {
                     selectedSource = .process(updated)
-                } else if !isActive {
+                } else if !engineState.isActive {
                     selectedSource = .systemAudio
                 }
             }
@@ -550,7 +665,7 @@ final class PhaslitViewModel {
             persistedSelectedSource = nextPersistedSource
             persistSettings()
         }
-        if isActive, previous != source {
+        if engineState.isActive, previous != source {
             start()
         }
     }
@@ -562,28 +677,162 @@ final class PhaslitViewModel {
         // Ensure the latest UI parameters are visible to the newly created session immediately.
         parameterStore.store(parameters)
         do {
-            _ = try engine.start(source: selectedSource)
+            _ = try coordinator.startLiveCapture(source: selectedSource)
             engineState = engine.state
             permissionStatus = .granted
         } catch {
             engineState = engine.state
             presentError(error)
         }
-        syncEngineSideEffects()
+        refreshInputState()
     }
 
     func stop() {
         statusNotice = nil
-        engine.stop()
+        coordinator.stopLiveCapture()
         engineState = engine.state
         syncEngineSideEffects()
     }
 
     func toggleCapture() {
-        if isActive {
+        if engineState.isActive {
             stop()
         } else {
             start()
+        }
+    }
+
+    // MARK: - Input Mode & File Playback
+
+    func selectInputMode(_ mode: AudioInputMode) {
+        guard mode != inputMode else {
+            return
+        }
+        errorMessage = nil
+        errorRecoverySuggestion = nil
+        statusNotice = nil
+        coordinator.switchMode(to: mode)
+        refreshInputState()
+    }
+
+    func loadAudioFile(at url: URL) {
+        errorMessage = nil
+        errorRecoverySuggestion = nil
+        statusNotice = nil
+        do {
+            try coordinator.loadAudioFile(at: url)
+            isSeeking = false
+        } catch {
+            presentError(error)
+        }
+        refreshInputState()
+    }
+
+    func playFile() {
+        errorMessage = nil
+        errorRecoverySuggestion = nil
+        statusNotice = nil
+        parameterStore.store(parameters)
+        do {
+            try coordinator.playFile()
+        } catch {
+            presentError(error)
+        }
+        refreshInputState()
+    }
+
+    func pauseFile() {
+        coordinator.pauseFile()
+        refreshInputState()
+    }
+
+    func stopFile() {
+        coordinator.stopFile()
+        isSeeking = false
+        refreshInputState()
+    }
+
+    func toggleFilePlayback() {
+        if filePlaybackState.isPlaying {
+            pauseFile()
+        } else {
+            playFile()
+        }
+    }
+
+    func beginSeeking() {
+        guard loadedAudioFile != nil else {
+            return
+        }
+        isSeeking = true
+    }
+
+    func updateSeekingPreview(_ time: TimeInterval) {
+        guard isSeeking else {
+            return
+        }
+        playbackCurrentTime = clampedPlaybackTime(time)
+    }
+
+    func endSeeking(at time: TimeInterval) {
+        isSeeking = false
+        seekFile(to: time)
+    }
+
+    func seekFile(to time: TimeInterval) {
+        guard loadedAudioFile != nil else {
+            return
+        }
+        do {
+            try coordinator.seekFile(to: clampedPlaybackTime(time))
+        } catch {
+            presentError(error)
+        }
+        refreshInputState()
+    }
+
+    /// Refreshes `playbackCurrentTime` from the engine while a file is playing and not being scrubbed.
+    func pollPlaybackPosition() {
+        guard inputMode == .filePlayback, filePlaybackState.isPlaying, !isSeeking else {
+            return
+        }
+        playbackCurrentTime = fileEngine.currentTime
+    }
+
+    var isPlaybackPositionTimerActive: Bool {
+        positionTimer.isActive
+    }
+
+    private func clampedPlaybackTime(_ time: TimeInterval) -> TimeInterval {
+        guard time.isFinite else {
+            return 0
+        }
+        return min(max(time, 0), playbackDuration)
+    }
+
+    /// Re-reads authoritative engine state after a user action or asynchronous event.
+    private func refreshInputState() {
+        let previousMode = inputMode
+        inputMode = coordinator.mode
+        engineState = engine.state
+        filePlaybackState = fileEngine.state
+        if !isSeeking {
+            playbackCurrentTime = filePlaybackState.loadedFile == nil ? 0 : fileEngine.currentTime
+        }
+        updatePositionTimer()
+        syncEngineSideEffects()
+        if inputMode != previousMode {
+            persistSettings()
+        }
+    }
+
+    private func updatePositionTimer() {
+        if inputMode == .filePlayback && filePlaybackState.isPlaying {
+            positionTimer.start(interval: Self.playbackPollingInterval) { [weak self] in
+                self?.pollPlaybackPosition()
+            }
+        } else {
+            positionTimer.stop()
         }
     }
 
@@ -598,10 +847,13 @@ final class PhaslitViewModel {
 
     /// Synchronously stops capture and observers during application termination so no tap remains muted.
     func shutdown() {
-        engine.setEventHandler(nil)
+        positionTimer.stop()
         stopObservingProcesses()
-        engine.stop()
+        coordinator.shutdown()
         engineState = .stopped
+        filePlaybackState = .idle
+        playbackCurrentTime = 0
+        isSeeking = false
         syncEngineSideEffects()
     }
 
@@ -637,7 +889,65 @@ final class PhaslitViewModel {
         syncEngineSideEffects()
     }
 
+    func handleFileEvent(_ event: AudioFilePlaybackEvent) {
+        switch event {
+        case .stateChanged, .playbackFinished:
+            break
+
+        case .outputDeviceReconfigured(let outputDevice):
+            errorMessage = nil
+            errorRecoverySuggestion = nil
+            statusNotice = Self.formatReconfiguredNotice(
+                reason: .defaultOutputDeviceChanged,
+                outputDevice: outputDevice
+            )
+
+        case .playbackError(let error):
+            statusNotice = nil
+            presentError(error)
+        }
+        if case .playbackFinished = event {
+            isSeeking = false
+        }
+        refreshInputState()
+    }
+
     // MARK: - Formatting Helpers
+
+    static func formatPlaybackTime(_ time: TimeInterval) -> String {
+        guard time.isFinite, time > 0 else {
+            return "0:00"
+        }
+        let totalSeconds = Int(time.rounded(.down))
+        let hours = totalSeconds / 3_600
+        let minutes = (totalSeconds % 3_600) / 60
+        let seconds = totalSeconds % 60
+        if hours > 0 {
+            return String(format: "%d:%02d:%02d", hours, minutes, seconds)
+        }
+        return String(format: "%d:%02d", minutes, seconds)
+    }
+
+    static func formatChannelSummary(channelCount: Int) -> String {
+        switch channelCount {
+        case 1:
+            return "モノラル → ステレオ"
+        case 2:
+            return "ステレオ"
+        default:
+            return "\(channelCount) ch → ステレオ"
+        }
+    }
+
+    static func formatFileSummary(_ file: AudioFileMetadata) -> String {
+        [
+            file.formatLabel,
+            formatSampleRate(file.sampleRate),
+            formatChannelSummary(channelCount: file.channelCount),
+        ]
+        .filter { !$0.isEmpty }
+        .joined(separator: " ・ ")
+    }
 
     static func formatPan(_ pan: Float) -> String {
         if abs(pan) < centerSnapTolerance {
@@ -744,7 +1054,7 @@ final class PhaslitViewModel {
 
     private func syncEngineSideEffects() {
         syncSpectrumConsumerState()
-        suddenTerminationGuard.setProtected(isActive)
+        suddenTerminationGuard.setProtected(engineState.isActive)
     }
 
     private func syncSpectrumConsumerState() {
@@ -777,7 +1087,8 @@ final class PhaslitViewModel {
             selectedPresetID: selectedPresetID,
             userPresets: presetLibrary.userPresets,
             menuBarResidentEnabled: isMenuBarResidentEnabled,
-            hideDockIconWhenWindowClosed: hideDockIconWhenWindowClosed
+            hideDockIconWhenWindowClosed: hideDockIconWhenWindowClosed,
+            inputMode: inputMode
         )
         settingsStore.save(snapshot)
     }

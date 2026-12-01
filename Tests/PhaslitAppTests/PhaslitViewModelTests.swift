@@ -853,6 +853,185 @@ struct PhaslitViewModelTests {
         #expect(recovered.parameterStore.tryLoadRealtime() == SpatialParameters())
         #expect(recovered.visualizationMode == .map2D)
     }
+
+    @Test("Input mode switching persists, tears down live capture, and hides permission guidance in file mode")
+    func inputModeSwitchingAndPermissionGuidance() {
+        let liveBackend = MockAudioBackend()
+        let fileBackend = MockViewModelFileBackend()
+        let settingsStore = InMemorySettingsStore()
+        let permissionChecker = MockPermissionChecker(status: .denied)
+        let store = SpatialParameterStore()
+
+        let viewModel = PhaslitViewModel(
+            engine: ProcessTapAudioEngine(backend: liveBackend),
+            fileEngine: AudioFilePlaybackEngine(backend: fileBackend),
+            parameterStore: store,
+            settingsStore: settingsStore,
+            processFetcher: { [] },
+            observerStarter: { _ in {} },
+            permissionChecker: permissionChecker
+        )
+
+        #expect(viewModel.inputMode == .liveCapture)
+        #expect(viewModel.shouldShowPermissionGuidance)
+
+        viewModel.start()
+        #expect(viewModel.isRunning)
+        #expect(liveBackend.createdSessions.count == 1)
+        #expect(liveBackend.createdSessions[0].teardownCount == 0)
+
+        // Switching to file mode tears down live capture, persists mode, and hides permission banner.
+        viewModel.selectInputMode(.filePlayback)
+        #expect(viewModel.inputMode == .filePlayback)
+        #expect(!viewModel.shouldShowPermissionGuidance)
+        #expect(liveBackend.createdSessions[0].teardownCount == 1)
+        #expect(settingsStore.load().inputMode == .filePlayback)
+        #expect(viewModel.menuBarSourceSummary == "ファイル未選択")
+
+        // Switching back to live capture restores permission guidance if still denied.
+        permissionChecker.status = .denied
+        viewModel.refreshPermissionStatus()
+        viewModel.selectInputMode(.liveCapture)
+        #expect(viewModel.inputMode == .liveCapture)
+        #expect(viewModel.shouldShowPermissionGuidance)
+        #expect(settingsStore.load().inputMode == .liveCapture)
+    }
+
+    @Test("File playback lifecycle updates operational status, spectrum rendering, timer, and scrubbing")
+    func filePlaybackLifecycleAndScrubbing() {
+        let liveBackend = MockAudioBackend()
+        let fileBackend = MockViewModelFileBackend()
+        let spectrumBuffer = SpatialSpectrumBuffer()
+        let store = SpatialParameterStore()
+
+        let viewModel = PhaslitViewModel(
+            engine: ProcessTapAudioEngine(backend: liveBackend),
+            fileEngine: AudioFilePlaybackEngine(backend: fileBackend),
+            parameterStore: store,
+            spectrumBuffer: spectrumBuffer,
+            processFetcher: { [] },
+            observerStarter: { _ in {} }
+        )
+        viewModel.setVisualizationAttached(true)
+
+        // Load a file while in live mode -> automatically switches to file playback.
+        let url = URL(fileURLWithPath: "/tmp/demo.wav")
+        viewModel.loadAudioFile(at: url)
+        #expect(viewModel.inputMode == .filePlayback)
+        #expect(viewModel.loadedAudioFile?.fileName == "demo.wav")
+        #expect(viewModel.playbackDuration == 120)
+        #expect(viewModel.operationalStatus == .stopped)
+        #expect(viewModel.menuBarSourceSummary == "demo.wav")
+        #expect(!viewModel.isPlaybackPositionTimerActive)
+
+        // Play starts position polling, activates spectrum consumer, and reports output device.
+        viewModel.playFile()
+        #expect(viewModel.filePlaybackState.isPlaying)
+        #expect(viewModel.isRunning)
+        #expect(viewModel.isActive)
+        #expect(viewModel.operationalStatus == .active)
+        #expect(viewModel.isSpectrumRenderingActive)
+        #expect(spectrumBuffer.isConsumerActive)
+        #expect(viewModel.isPlaybackPositionTimerActive)
+        #expect(viewModel.activeOutputDeviceName == "Studio Monitor")
+        #expect(viewModel.activeOutputSampleRateText == "48 kHz")
+
+        // Polling updates current time while playing, but does not fight user scrubbing.
+        fileBackend.setPosition(15.0)
+        viewModel.pollPlaybackPosition()
+        #expect(viewModel.playbackCurrentTime == 15.0)
+
+        viewModel.beginSeeking()
+        #expect(viewModel.isSeeking)
+        viewModel.updateSeekingPreview(42.5)
+        #expect(viewModel.playbackCurrentTime == 42.5)
+        fileBackend.setPosition(16.0)
+        viewModel.pollPlaybackPosition()
+        #expect(viewModel.playbackCurrentTime == 42.5)
+
+        viewModel.endSeeking(at: 42.5)
+        #expect(!viewModel.isSeeking)
+        #expect(fileBackend.seekTargets == [42.5])
+        #expect(viewModel.playbackCurrentTime == 42.5)
+
+        // Bypass while playing switches status to bypassed.
+        viewModel.toggleBypass()
+        #expect(viewModel.operationalStatus == .bypassed)
+        viewModel.toggleBypass()
+        #expect(viewModel.operationalStatus == .active)
+
+        // Pause transitions to paused status and invalidates the position timer.
+        viewModel.toggleFilePlayback()
+        #expect(viewModel.filePlaybackState.isPaused)
+        #expect(viewModel.operationalStatus == .paused)
+        #expect(viewModel.operationalStatus.label == "一時停止")
+        #expect(viewModel.menuBarIconPresentation == MenuBarIconPresentation(status: .paused))
+        #expect(!viewModel.isRunning)
+        #expect(!viewModel.isSpectrumRenderingActive)
+        #expect(!viewModel.isPlaybackPositionTimerActive)
+
+        // Resume and stop rewind position and keep file loaded.
+        viewModel.toggleFilePlayback()
+        #expect(viewModel.filePlaybackState.isPlaying)
+        #expect(viewModel.isPlaybackPositionTimerActive)
+
+        viewModel.stopFile()
+        #expect(viewModel.operationalStatus == .stopped)
+        #expect(viewModel.playbackCurrentTime == 0)
+        #expect(viewModel.loadedAudioFile != nil)
+        #expect(!viewModel.isPlaybackPositionTimerActive)
+
+        // Asynchronous playback error and device reconfiguration events surface notices/errors.
+        let device = AudioOutputDevice(id: 99, uid: "DAC", name: "USB DAC", sampleRate: 96_000)
+        viewModel.handleFileEvent(.outputDeviceReconfigured(outputDevice: device))
+        #expect(viewModel.statusNotice?.contains("USB DAC") == true)
+
+        viewModel.handleFileEvent(.playbackError(.playbackStartFailed(description: "device busy")))
+        #expect(viewModel.errorMessage != nil)
+        #expect(viewModel.errorRecoverySuggestion != nil)
+
+        // Shutdown stops timer, clears handlers, and unloads file.
+        viewModel.playFile()
+        #expect(viewModel.isPlaybackPositionTimerActive)
+        viewModel.shutdown()
+        #expect(!viewModel.isPlaybackPositionTimerActive)
+        #expect(viewModel.filePlaybackState == .idle)
+        #expect(viewModel.loadedAudioFile == nil)
+        #expect(viewModel.playbackCurrentTime == 0)
+        #expect(fileBackend.unloadCount == 1)
+    }
+
+    @Test("Playback time and file summary formatting helpers handle edge cases")
+    func playbackFormattingHelpers() {
+        #expect(PhaslitViewModel.formatPlaybackTime(-5) == "0:00")
+        #expect(PhaslitViewModel.formatPlaybackTime(.nan) == "0:00")
+        #expect(PhaslitViewModel.formatPlaybackTime(0) == "0:00")
+        #expect(PhaslitViewModel.formatPlaybackTime(9.9) == "0:09")
+        #expect(PhaslitViewModel.formatPlaybackTime(65) == "1:05")
+        #expect(PhaslitViewModel.formatPlaybackTime(3_661) == "1:01:01")
+
+        let mono = AudioFileMetadata(
+            url: URL(fileURLWithPath: "/tmp/voice.wav"),
+            fileName: "voice.wav",
+            duration: 10,
+            sampleRate: 44_100,
+            channelCount: 1,
+            frameCount: 441_000,
+            formatLabel: "WAV"
+        )
+        #expect(PhaslitViewModel.formatFileSummary(mono) == "WAV ・ 44.1 kHz ・ モノラル → ステレオ")
+
+        let stereo = AudioFileMetadata(
+            url: URL(fileURLWithPath: "/tmp/mix.flac"),
+            fileName: "mix.flac",
+            duration: 10,
+            sampleRate: 48_000,
+            channelCount: 2,
+            frameCount: 480_000,
+            formatLabel: "FLAC"
+        )
+        #expect(PhaslitViewModel.formatFileSummary(stereo) == "FLAC ・ 48 kHz ・ ステレオ")
+    }
 }
 
 // MARK: - Test Doubles
@@ -1027,5 +1206,123 @@ private final class MockAudioBackend: AudioPassthroughBackend, @unchecked Sendab
         let session = MockAudioSession(outputDevice: _outputDevice)
         _createdSessions.append(session)
         return session
+    }
+}
+
+private final class MockViewModelFileBackend: AudioFilePlaybackBackend, @unchecked Sendable {
+    private let lock = NSLock()
+    private var currentState: AudioFilePlaybackState = .idle
+    private var position: TimeInterval = 0
+    private var handler: (@Sendable (AudioFilePlaybackEvent) -> Void)?
+    private var _seekTargets: [TimeInterval] = []
+    private var _unloadCount = 0
+
+    let outputDevice = AudioOutputDevice(id: 88, uid: "StudioMonitor", name: "Studio Monitor", sampleRate: 48_000)
+
+    var state: AudioFilePlaybackState {
+        lock.lock()
+        defer { lock.unlock() }
+        return currentState
+    }
+
+    var currentTime: TimeInterval {
+        lock.lock()
+        defer { lock.unlock() }
+        return position
+    }
+
+    var seekTargets: [TimeInterval] {
+        lock.lock()
+        defer { lock.unlock() }
+        return _seekTargets
+    }
+
+    var unloadCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return _unloadCount
+    }
+
+    func setPosition(_ time: TimeInterval) {
+        lock.lock()
+        position = time
+        lock.unlock()
+    }
+
+    func setEventHandler(_ handler: (@Sendable (AudioFilePlaybackEvent) -> Void)?) {
+        lock.lock()
+        self.handler = handler
+        lock.unlock()
+    }
+
+    func loadFile(at url: URL) throws -> AudioFileMetadata {
+        let metadata = AudioFileMetadata(
+            url: url,
+            fileName: url.lastPathComponent,
+            duration: 120,
+            sampleRate: 48_000,
+            channelCount: 2,
+            frameCount: 5_760_000,
+            formatLabel: AudioFileMetadata.formatLabel(for: url)
+        )
+        lock.lock()
+        position = 0
+        currentState = .stopped(file: metadata)
+        lock.unlock()
+        return metadata
+    }
+
+    func play() throws {
+        lock.lock()
+        guard let file = currentState.loadedFile else {
+            lock.unlock()
+            throw AudioFilePlaybackError.noFileLoaded
+        }
+        currentState = .playing(file: file, outputDevice: outputDevice)
+        lock.unlock()
+    }
+
+    func pause() {
+        lock.lock()
+        if case .playing(let file, _) = currentState {
+            currentState = .paused(file: file)
+        }
+        lock.unlock()
+    }
+
+    func stop() {
+        lock.lock()
+        if let file = currentState.loadedFile {
+            position = 0
+            currentState = .stopped(file: file)
+        }
+        lock.unlock()
+    }
+
+    func seek(to time: TimeInterval) throws {
+        lock.lock()
+        guard let file = currentState.loadedFile else {
+            lock.unlock()
+            throw AudioFilePlaybackError.noFileLoaded
+        }
+        _seekTargets.append(time)
+        position = min(max(time, 0), file.duration)
+        lock.unlock()
+    }
+
+    func releasePlaybackResources() {
+        lock.lock()
+        if let file = currentState.loadedFile {
+            currentState = .stopped(file: file)
+        }
+        lock.unlock()
+    }
+
+    func unloadFile() {
+        lock.lock()
+        _unloadCount += 1
+        position = 0
+        currentState = .idle
+        lock.unlock()
     }
 }
