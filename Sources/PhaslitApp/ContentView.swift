@@ -32,6 +32,12 @@ struct ContentView: View {
         }
         .frame(minWidth: 420)
         .padding(16)
+        .background(
+            WindowVisibilityObserver { visible in
+                viewModel.setWindowVisible(visible)
+            }
+            .frame(width: 0, height: 0)
+        )
         .onAppear {
             viewModel.startObservingProcesses()
         }
@@ -198,11 +204,7 @@ struct ContentView: View {
                 .frame(width: 190)
             }
 
-            SpatialFieldMeterView(
-                parameters: viewModel.parameters,
-                isRunning: viewModel.isRunning,
-                onResetPan: { viewModel.resetPan() }
-            )
+            visualizationSection
 
             panControlRow
             widthControlRow
@@ -223,6 +225,46 @@ struct ContentView: View {
         }
         .padding(12)
         .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private var visualizationSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("スペクトル分布")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Picker("表示切替", selection: $viewModel.visualizationMode) {
+                    ForEach(SpatialVisualizationMode.allCases, id: \.self) { mode in
+                        Text(mode.label).tag(mode)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .controlSize(.small)
+                .frame(width: 150)
+            }
+
+            switch viewModel.visualizationMode {
+            case .map2D:
+                SpatialSpectrumMapView(
+                    spectrumBuffer: viewModel.spectrumBuffer,
+                    renderCache: viewModel.spectrumRenderCache,
+                    parameters: viewModel.parameters,
+                    operationalStatus: viewModel.operationalStatus,
+                    isRenderingActive: viewModel.isSpectrumRenderingActive,
+                    onPanChange: { viewModel.pan = $0 },
+                    onResetPan: { viewModel.resetPan() },
+                    onVisibilityAttachedChange: { viewModel.setVisualizationAttached($0) }
+                )
+            case .curve1D:
+                SpatialFieldMeterView(
+                    parameters: viewModel.parameters,
+                    isRunning: viewModel.isRunning,
+                    onResetPan: { viewModel.resetPan() }
+                )
+            }
+        }
     }
 
     private var panControlRow: some View {
