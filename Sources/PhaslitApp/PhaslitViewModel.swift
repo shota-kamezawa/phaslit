@@ -46,8 +46,17 @@ final class PhaslitViewModel {
     private(set) var errorMessage: String?
     private(set) var errorRecoverySuggestion: String?
     private(set) var parameters: SpatialParameters
+    var visualizationMode: SpatialVisualizationMode = .map2D {
+        didSet {
+            syncSpectrumConsumerState()
+        }
+    }
+    private(set) var isWindowVisible: Bool = true
+    private(set) var isVisualizationAttached: Bool = false
 
     let parameterStore: SpatialParameterStore
+    let spectrumBuffer: SpatialSpectrumBuffer
+    let spectrumRenderCache: SpectrumRenderCache
 
     private let engine: ProcessTapAudioEngine
     private let processFetcher: ProcessListFetcher
@@ -61,16 +70,19 @@ final class PhaslitViewModel {
         initialParameters: SpatialParameters = SpatialParameters()
     ) {
         let store = SpatialParameterStore(initial: initialParameters)
+        let spectrumBuffer = SpatialSpectrumBuffer()
         let engine = ProcessTapAudioEngine(
             dspConfiguration: dspConfiguration,
-            parameterStore: store
+            parameterStore: store,
+            spectrumBuffer: spectrumBuffer
         )
-        self.init(engine: engine, parameterStore: store)
+        self.init(engine: engine, parameterStore: store, spectrumBuffer: spectrumBuffer)
     }
 
     init(
         engine: ProcessTapAudioEngine,
         parameterStore: SpatialParameterStore,
+        spectrumBuffer: SpatialSpectrumBuffer = SpatialSpectrumBuffer(),
         processFetcher: @escaping ProcessListFetcher = { try AudioProcessCatalog.fetchProcesses() },
         observerStarter: @escaping ProcessListObserverStarter = PhaslitViewModel.defaultObserverStarter,
         permissionChecker: any AudioCapturePermissionChecking = CoreAudioCapturePermissionChecker(),
@@ -78,6 +90,8 @@ final class PhaslitViewModel {
     ) {
         self.engine = engine
         self.parameterStore = parameterStore
+        self.spectrumBuffer = spectrumBuffer
+        self.spectrumRenderCache = SpectrumRenderCache(configuration: spectrumBuffer.configuration)
         self.parameters = parameterStore.load()
         self.engineState = engine.state
         self.processFetcher = processFetcher
@@ -85,6 +99,7 @@ final class PhaslitViewModel {
         self.permissionChecker = permissionChecker
         self.urlOpener = urlOpener
         self.permissionStatus = permissionChecker.checkStatus()
+        syncSpectrumConsumerState()
 
         engine.setEventHandler { [weak self] event in
             Task { @MainActor [weak self] in
@@ -105,6 +120,26 @@ final class PhaslitViewModel {
 
     var isActive: Bool {
         engineState.isActive
+    }
+
+    var isSpectrumRenderingActive: Bool {
+        isRunning && visualizationMode == .map2D && isWindowVisible && isVisualizationAttached
+    }
+
+    func setWindowVisible(_ visible: Bool) {
+        guard isWindowVisible != visible else {
+            return
+        }
+        isWindowVisible = visible
+        syncSpectrumConsumerState()
+    }
+
+    func setVisualizationAttached(_ attached: Bool) {
+        guard isVisualizationAttached != attached else {
+            return
+        }
+        isVisualizationAttached = attached
+        syncSpectrumConsumerState()
     }
 
     var shouldShowPermissionGuidance: Bool {
@@ -369,12 +404,14 @@ final class PhaslitViewModel {
             engineState = engine.state
             presentError(error)
         }
+        syncSpectrumConsumerState()
     }
 
     func stop() {
         statusNotice = nil
         engine.stop()
         engineState = engine.state
+        syncSpectrumConsumerState()
     }
 
     func toggleCapture() {
@@ -400,6 +437,7 @@ final class PhaslitViewModel {
         stopObservingProcesses()
         engine.stop()
         engineState = .stopped
+        syncSpectrumConsumerState()
     }
 
     // MARK: - Engine Event Handling
@@ -431,6 +469,7 @@ final class PhaslitViewModel {
             statusNotice = "「\(process.name)」が終了したため、キャプチャを停止しました。"
             refreshProcesses()
         }
+        syncSpectrumConsumerState()
     }
 
     // MARK: - Formatting Helpers
@@ -536,6 +575,10 @@ final class PhaslitViewModel {
             errorMessage = error.localizedDescription
             errorRecoverySuggestion = (error as? any LocalizedError)?.recoverySuggestion
         }
+    }
+
+    private func syncSpectrumConsumerState() {
+        spectrumBuffer.setConsumerActive(isSpectrumRenderingActive)
     }
 
     private func updateParameters(_ transform: (inout SpatialParameters) -> Void) {

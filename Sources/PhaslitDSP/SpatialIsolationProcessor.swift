@@ -27,6 +27,9 @@ public final class SpatialIsolationProcessor: StereoSpectralProcessor, @unchecke
     /// Shared wait-free parameter store bridged between UI/control threads and the audio thread.
     public let parameterStore: SpatialParameterStore
 
+    /// Optional lock-free spectrum analyzer updated with the pre-mask input spectrum each hop.
+    public let spectrumAnalyzer: SpatialSpectrumAnalyzer?
+
     /// Per-hop 1-pole smoothing coefficient in `(0.0, 1.0]`.
     ///
     /// Smaller values smooth transitions over more STFT hops; `1.0` applies updates immediately
@@ -51,22 +54,27 @@ public final class SpatialIsolationProcessor: StereoSpectralProcessor, @unchecke
     /// - Parameters:
     ///   - parameters: Initial spatial processing parameters.
     ///   - smoothingFactor: Per-hop smoothing coefficient clamped to `[0.01, 1.0]`.
+    ///   - spectrumAnalyzer: Optional real-time spectrum analyzer updated on every STFT hop.
     public convenience init(
         parameters: SpatialParameters = SpatialParameters(),
-        smoothingFactor: Float = SpatialIsolationProcessor.defaultSmoothingFactor
+        smoothingFactor: Float = SpatialIsolationProcessor.defaultSmoothingFactor,
+        spectrumAnalyzer: SpatialSpectrumAnalyzer? = nil
     ) {
         self.init(
             parameterStore: SpatialParameterStore(initial: parameters),
-            smoothingFactor: smoothingFactor
+            smoothingFactor: smoothingFactor,
+            spectrumAnalyzer: spectrumAnalyzer
         )
     }
 
     /// Creates a new spatial isolation processor backed by an existing `SpatialParameterStore`.
     public init(
         parameterStore: SpatialParameterStore,
-        smoothingFactor: Float = SpatialIsolationProcessor.defaultSmoothingFactor
+        smoothingFactor: Float = SpatialIsolationProcessor.defaultSmoothingFactor,
+        spectrumAnalyzer: SpatialSpectrumAnalyzer? = nil
     ) {
         self.parameterStore = parameterStore
+        self.spectrumAnalyzer = spectrumAnalyzer
         let validAlpha = smoothingFactor.isFinite ? min(max(smoothingFactor, 0.01), 1.0) : Self.defaultSmoothingFactor
         self.smoothingFactor = validAlpha
 
@@ -116,6 +124,7 @@ public final class SpatialIsolationProcessor: StereoSpectralProcessor, @unchecke
         smoothedLPFMix = latest.lpfEnabled ? 1.0 : 0.0
         smoothedLogHPFFrequency = log(latest.hpfFrequencyHz)
         smoothedLogLPFFrequency = log(latest.lpfFrequencyHz)
+        spectrumAnalyzer?.reset()
     }
 
     /// Evaluates the zero-phase 4th-order Butterworth high-pass magnitude response (24 dB/oct).
@@ -185,6 +194,9 @@ public final class SpatialIsolationProcessor: StereoSpectralProcessor, @unchecke
         if let latest = parameterStore.tryLoadRealtime() {
             targetParameters = latest
         }
+
+        // Analyze the unmodified input spectrum so the 2D map reflects incoming audio even during bypass.
+        spectrumAnalyzer?.analyze(spectrum)
 
         let alpha = smoothingFactor
         smoothedPan = Self.smooth(current: smoothedPan, target: targetParameters.pan, alpha: alpha)

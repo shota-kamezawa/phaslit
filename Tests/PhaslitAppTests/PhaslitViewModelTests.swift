@@ -568,6 +568,95 @@ struct PhaslitViewModelTests {
         #expect(viewModel.lpfFrequencyHz == SpatialParameters.defaultLPFFrequencyHz)
         #expect(store.tryLoadRealtime() == viewModel.parameters)
     }
+
+    @Test("Spectrum rendering and consumer activity follow lifecycle, visualization mode, and window visibility")
+    func spectrumRenderingLifecycleAndVisibilityControl() async throws {
+        let store = SpatialParameterStore()
+        let spectrumBuffer = SpatialSpectrumBuffer()
+        let backend = MockAudioBackend()
+        let monitorFactory = MockViewModelMonitorFactory()
+        let engine = ProcessTapAudioEngine(
+            backend: backend,
+            monitorFactory: monitorFactory,
+            reconfigurationDebounceInterval: 0,
+            reconfigurationRetryDelay: 0,
+            maxReconfigurationRetries: 0,
+            currentOutputDeviceProvider: { nil }
+        )
+        let viewModel = PhaslitViewModel(
+            engine: engine,
+            parameterStore: store,
+            spectrumBuffer: spectrumBuffer,
+            processFetcher: { [] },
+            observerStarter: { _ in {} }
+        )
+
+        // Initially stopped and unattached -> inactive.
+        #expect(viewModel.visualizationMode == .map2D)
+        #expect(!viewModel.isSpectrumRenderingActive)
+        #expect(!spectrumBuffer.isConsumerActive)
+
+        // Attaching the 2D view while stopped still keeps rendering inactive.
+        viewModel.setVisualizationAttached(true)
+        #expect(!viewModel.isSpectrumRenderingActive)
+        #expect(!spectrumBuffer.isConsumerActive)
+
+        // Starting capture activates spectrum rendering and DSP analysis.
+        viewModel.start()
+        #expect(viewModel.isRunning)
+        #expect(viewModel.isSpectrumRenderingActive)
+        #expect(spectrumBuffer.isConsumerActive)
+
+        // Switching to 1D curve pauses 2D rendering & DSP spectrum analysis.
+        viewModel.visualizationMode = .curve1D
+        #expect(!viewModel.isSpectrumRenderingActive)
+        #expect(!spectrumBuffer.isConsumerActive)
+
+        // Switching back to 2D map resumes rendering & analysis.
+        viewModel.visualizationMode = .map2D
+        #expect(viewModel.isSpectrumRenderingActive)
+        #expect(spectrumBuffer.isConsumerActive)
+
+        // Hiding/minimizing the window pauses rendering & analysis; restoring resumes.
+        viewModel.setWindowVisible(false)
+        #expect(!viewModel.isSpectrumRenderingActive)
+        #expect(!spectrumBuffer.isConsumerActive)
+
+        viewModel.setWindowVisible(true)
+        #expect(viewModel.isSpectrumRenderingActive)
+        #expect(spectrumBuffer.isConsumerActive)
+
+        // Reconfiguring state disables active rendering until running again.
+        viewModel.handleEngineEvent(
+            .stateChanged(.reconfiguring(source: .systemAudio, reason: .defaultOutputDeviceChanged))
+        )
+        #expect(viewModel.isReconfiguring)
+        #expect(!viewModel.isSpectrumRenderingActive)
+        #expect(!spectrumBuffer.isConsumerActive)
+
+        backend.nextError = AudioCaptureError.outputDeviceUnavailable(name: "DAC")
+        monitorFactory.monitors[0].emit(.defaultOutputDeviceChanged)
+        for _ in 0..<50 where viewModel.isActive {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(!viewModel.isSpectrumRenderingActive)
+        #expect(!spectrumBuffer.isConsumerActive)
+
+        // Restarting reactivates, and stop / shutdown turn it off cleanly.
+        viewModel.start()
+        #expect(viewModel.isSpectrumRenderingActive)
+        #expect(spectrumBuffer.isConsumerActive)
+
+        viewModel.stop()
+        #expect(!viewModel.isSpectrumRenderingActive)
+        #expect(!spectrumBuffer.isConsumerActive)
+
+        viewModel.start()
+        #expect(viewModel.isSpectrumRenderingActive)
+        viewModel.shutdown()
+        #expect(!viewModel.isSpectrumRenderingActive)
+        #expect(!spectrumBuffer.isConsumerActive)
+    }
 }
 
 // MARK: - Test Doubles

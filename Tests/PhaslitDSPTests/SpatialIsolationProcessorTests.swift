@@ -1481,4 +1481,63 @@ struct SpatialIsolationProcessorTests {
         }
         return maxDelta
     }
+
+    @Test("Spectrum analyzer integration preserves bit-exact audio output and captures pre-mask input")
+    func spectrumAnalyzerIntegration() throws {
+        let totalFrames = 10_240
+        let centerTone = PannedTone(label: "center", pan: 0.0, frequencyHz: 1_000.0, amplitude: 0.45)
+        let (inLeft, inRight) = synthesizeStereoScene(tones: [centerTone], frameCount: totalFrames)
+
+        let config = SpatialSpectrumGridConfiguration()
+        guard let targetBand = config.bandIndex(forFrequencyHz: 1_000.0) else {
+            Issue.record("Expected valid band for 1_000 Hz")
+            return
+        }
+        let centerCol = config.panColumns / 2
+
+        let testParamsList: [SpatialParameters] = [
+            SpatialParameters(pan: 1.0, width: 0.25, mode: .isolate, depth: 1.0, bypass: false),
+            SpatialParameters(pan: 0.0, width: 0.35, mode: .cut, depth: 1.0, bypass: false),
+            SpatialParameters(pan: 0.0, width: 0.35, mode: .isolate, depth: 0.0, bypass: false),
+            SpatialParameters(pan: 0.0, width: 0.35, mode: .isolate, depth: 1.0, bypass: true),
+        ]
+
+        for params in testParamsList {
+            let baselineProcessor = SpatialIsolationProcessor(parameters: params)
+            let baselinePipeline = try StereoSTFTPipeline(
+                sampleRate: Self.sampleRate,
+                spectralProcessor: baselineProcessor
+            )
+            let baselineOut = runPipeline(baselinePipeline, left: inLeft, right: inRight, blockSize: 512)
+
+            let spectrumBuffer = SpatialSpectrumBuffer(configuration: config)
+            let analyzer = SpatialSpectrumAnalyzer(
+                sampleRate: Self.sampleRate,
+                buffer: spectrumBuffer,
+                attackFactor: 1.0,
+                releaseFactor: 1.0
+            )
+            let analyzerProcessor = SpatialIsolationProcessor(
+                parameters: params,
+                spectrumAnalyzer: analyzer
+            )
+            let analyzerPipeline = try StereoSTFTPipeline(
+                sampleRate: Self.sampleRate,
+                spectralProcessor: analyzerProcessor
+            )
+            let analyzerOut = runPipeline(analyzerPipeline, left: inLeft, right: inRight, blockSize: 512)
+
+            #expect(baselineOut.left == analyzerOut.left)
+            #expect(baselineOut.right == analyzerOut.right)
+
+            let snapshot = spectrumBuffer.latestSnapshot()
+            #expect(!snapshot.isSilent)
+            #expect(snapshot.value(panIndex: centerCol, bandIndex: targetBand) > 0.5)
+
+            // Resetting the pipeline/processor also clears the visualization snapshot to silence.
+            analyzerPipeline.reset()
+            let afterReset = spectrumBuffer.latestSnapshot()
+            #expect(afterReset.isSilent)
+        }
+    }
 }

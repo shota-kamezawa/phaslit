@@ -85,13 +85,15 @@ public final class ProcessTapAudioEngine: @unchecked Sendable {
     public convenience init(
         dspConfiguration: DSPConfiguration = DSPConfiguration(),
         parameterStore: SpatialParameterStore,
-        smoothingFactor: Float = SpatialIsolationProcessor.defaultSmoothingFactor
+        smoothingFactor: Float = SpatialIsolationProcessor.defaultSmoothingFactor,
+        spectrumBuffer: SpatialSpectrumBuffer? = nil
     ) {
         self.init(
             backend: CoreAudioPassthroughBackend(
                 dspConfiguration: dspConfiguration,
                 parameterStore: parameterStore,
-                smoothingFactor: smoothingFactor
+                smoothingFactor: smoothingFactor,
+                spectrumBuffer: spectrumBuffer
             )
         )
     }
@@ -515,34 +517,45 @@ private let passthroughIOProc: AudioDeviceIOProc = {
 /// Live Core Audio Process Tap + Aggregate Device backend.
 public final class CoreAudioPassthroughBackend: AudioPassthroughBackend {
     public let dspConfiguration: DSPConfiguration
-    private let spectralProcessorFactory: @Sendable () -> (any StereoSpectralProcessor)?
+    private let spectralProcessorFactory: @Sendable (Double) -> (any StereoSpectralProcessor)?
 
     public init(
         dspConfiguration: DSPConfiguration = DSPConfiguration(),
         spectralProcessor: (any StereoSpectralProcessor)? = nil
     ) {
         self.dspConfiguration = dspConfiguration
-        self.spectralProcessorFactory = { spectralProcessor }
+        self.spectralProcessorFactory = { _ in spectralProcessor }
     }
 
     /// Creates a backend that constructs a fresh `SpatialIsolationProcessor` bound to
-    /// `parameterStore` for each capture session.
+    /// `parameterStore` and optional `spectrumBuffer` for each capture session.
     public init(
         dspConfiguration: DSPConfiguration = DSPConfiguration(),
         parameterStore: SpatialParameterStore,
-        smoothingFactor: Float = SpatialIsolationProcessor.defaultSmoothingFactor
+        smoothingFactor: Float = SpatialIsolationProcessor.defaultSmoothingFactor,
+        spectrumBuffer: SpatialSpectrumBuffer? = nil
     ) {
         self.dspConfiguration = dspConfiguration
-        self.spectralProcessorFactory = {
-            SpatialIsolationProcessor(
+        self.spectralProcessorFactory = { sampleRate in
+            let analyzer = spectrumBuffer.map {
+                SpatialSpectrumAnalyzer(
+                    fftSize: dspConfiguration.fftSize,
+                    sampleRate: sampleRate,
+                    buffer: $0
+                )
+            }
+            return SpatialIsolationProcessor(
                 parameterStore: parameterStore,
-                smoothingFactor: smoothingFactor
+                smoothingFactor: smoothingFactor,
+                spectrumAnalyzer: analyzer
             )
         }
     }
 
-    func makeSpectralProcessor() -> (any StereoSpectralProcessor)? {
-        spectralProcessorFactory()
+    func makeSpectralProcessor(sampleRate: Double = StereoSTFTPipeline.defaultSampleRate)
+        -> (any StereoSpectralProcessor)?
+    {
+        spectralProcessorFactory(sampleRate)
     }
 
     public func startSession(for source: AudioCaptureSource) throws -> any AudioPassthroughSession {
@@ -646,7 +659,7 @@ public final class CoreAudioPassthroughBackend: AudioPassthroughBackend {
             let pipeline = try StereoSTFTPipeline(
                 configuration: dspConfiguration,
                 sampleRate: resolvedSampleRate,
-                spectralProcessor: makeSpectralProcessor()
+                spectralProcessor: makeSpectralProcessor(sampleRate: resolvedSampleRate)
             )
             let scratch = StereoRenderScratch(capacity: max(4096, dspConfiguration.fftSize * 2))
 

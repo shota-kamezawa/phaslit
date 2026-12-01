@@ -78,3 +78,46 @@ bool phaslit_atomic_param_try_load(
     *w5 = r5;
     return true;
 }
+
+void phaslit_triple_buffer_init(PhaslitTripleBufferState *tb) {
+    atomic_init(&tb->state, 1U);
+    atomic_init(&tb->active, true);
+    tb->write_index = 0U;
+    tb->read_index = 2U;
+}
+
+uint32_t phaslit_triple_buffer_write_index(const PhaslitTripleBufferState *tb) {
+    return tb->write_index;
+}
+
+uint32_t phaslit_triple_buffer_publish(PhaslitTripleBufferState *tb) {
+    uint32_t next_state = (tb->write_index & 0x3U) | 0x4U;
+    uint32_t prev = atomic_exchange_explicit(&tb->state, next_state, memory_order_acq_rel);
+    tb->write_index = prev & 0x3U;
+    return tb->write_index;
+}
+
+bool phaslit_triple_buffer_try_consume(PhaslitTripleBufferState *tb, uint32_t *out_read_index) {
+    uint32_t cur = atomic_load_explicit(&tb->state, memory_order_relaxed);
+    if ((cur & 0x4U) == 0U) {
+        *out_read_index = tb->read_index;
+        return false;
+    }
+
+    uint32_t prev = atomic_exchange_explicit(&tb->state, tb->read_index & 0x3U, memory_order_acq_rel);
+    tb->read_index = prev & 0x3U;
+    *out_read_index = tb->read_index;
+    return true;
+}
+
+uint32_t phaslit_triple_buffer_read_index(const PhaslitTripleBufferState *tb) {
+    return tb->read_index;
+}
+
+void phaslit_triple_buffer_set_active(PhaslitTripleBufferState *tb, bool active) {
+    atomic_store_explicit(&tb->active, active, memory_order_release);
+}
+
+bool phaslit_triple_buffer_is_active(PhaslitTripleBufferState *tb) {
+    return atomic_load_explicit(&tb->active, memory_order_acquire);
+}

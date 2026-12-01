@@ -51,6 +51,35 @@ bool phaslit_atomic_param_try_load(
     uint32_t *w5
 );
 
+/// Wait-free, lock-free SPSC triple-buffer coordination state backed by C11 atomics.
+///
+/// Bit layout of `state`:
+/// - bits 0..1: index (0, 1, or 2) of the shared middle buffer slot
+/// - bit 2 (`0x4`): dirty flag indicating an unconsumed frame is waiting in the middle slot
+///
+/// `write_index` is owned exclusively by the real-time producer thread.
+/// `read_index` is owned exclusively by the UI consumer thread.
+typedef struct {
+    _Atomic uint32_t state;
+    _Atomic bool active;
+    uint32_t write_index;
+    uint32_t read_index;
+} PhaslitTripleBufferState;
+
+void phaslit_triple_buffer_init(PhaslitTripleBufferState *tb);
+
+uint32_t phaslit_triple_buffer_write_index(const PhaslitTripleBufferState *tb);
+
+uint32_t phaslit_triple_buffer_publish(PhaslitTripleBufferState *tb);
+
+bool phaslit_triple_buffer_try_consume(PhaslitTripleBufferState *tb, uint32_t *out_read_index);
+
+uint32_t phaslit_triple_buffer_read_index(const PhaslitTripleBufferState *tb);
+
+void phaslit_triple_buffer_set_active(PhaslitTripleBufferState *tb, bool active);
+
+bool phaslit_triple_buffer_is_active(PhaslitTripleBufferState *tb);
+
 #ifdef __cplusplus
 }
 #endif
