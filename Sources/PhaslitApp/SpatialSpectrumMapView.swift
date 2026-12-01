@@ -4,7 +4,7 @@ import PhaslitDSP
 import SwiftUI
 
 /// Visualization display mode inside the spatial control section.
-enum SpatialVisualizationMode: String, Sendable, Equatable, CaseIterable {
+enum SpatialVisualizationMode: String, Sendable, Equatable, CaseIterable, Codable {
     case map2D
     case curve1D
 

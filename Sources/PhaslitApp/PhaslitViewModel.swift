@@ -46,9 +46,14 @@ final class PhaslitViewModel {
     private(set) var errorMessage: String?
     private(set) var errorRecoverySuggestion: String?
     private(set) var parameters: SpatialParameters
+    private(set) var presetLibrary: SpatialPresetLibrary
+    private(set) var selectedPresetID: String?
     var visualizationMode: SpatialVisualizationMode = .map2D {
         didSet {
             syncSpectrumConsumerState()
+            if !isInitializing && visualizationMode != oldValue {
+                persistSettings()
+            }
         }
     }
     private(set) var isWindowVisible: Bool = true
@@ -57,48 +62,88 @@ final class PhaslitViewModel {
     let parameterStore: SpatialParameterStore
     let spectrumBuffer: SpatialSpectrumBuffer
     let spectrumRenderCache: SpectrumRenderCache
+    let presetUIState = PresetUIState()
 
     private let engine: ProcessTapAudioEngine
+    private let settingsStore: any SettingsPersisting
     private let processFetcher: ProcessListFetcher
     private let observerStarter: ProcessListObserverStarter
     private let permissionChecker: any AudioCapturePermissionChecking
     private let urlOpener: URLOpener
     private var stopObserver: (() -> Void)?
+    private var persistedSelectedSource: PersistedAudioCaptureSource
+    private var hasPendingSourceRestoration: Bool
+    private var isInitializing: Bool = true
 
     convenience init(
         dspConfiguration: DSPConfiguration = DSPConfiguration(),
-        initialParameters: SpatialParameters = SpatialParameters()
+        initialParameters: SpatialParameters? = nil,
+        settingsStore: any SettingsPersisting = UserDefaultsSettingsStore()
     ) {
-        let store = SpatialParameterStore(initial: initialParameters)
+        let persisted = settingsStore.load()
+        let resolvedInitial = initialParameters ?? persisted.parameters
+        let store = SpatialParameterStore(initial: resolvedInitial)
         let spectrumBuffer = SpatialSpectrumBuffer()
         let engine = ProcessTapAudioEngine(
             dspConfiguration: dspConfiguration,
             parameterStore: store,
             spectrumBuffer: spectrumBuffer
         )
-        self.init(engine: engine, parameterStore: store, spectrumBuffer: spectrumBuffer)
+        self.init(
+            engine: engine,
+            parameterStore: store,
+            spectrumBuffer: spectrumBuffer,
+            settingsStore: settingsStore,
+            restorePersistedParameters: initialParameters == nil
+        )
     }
 
     init(
         engine: ProcessTapAudioEngine,
         parameterStore: SpatialParameterStore,
         spectrumBuffer: SpatialSpectrumBuffer = SpatialSpectrumBuffer(),
+        settingsStore: any SettingsPersisting = InMemorySettingsStore(),
+        restorePersistedParameters: Bool = false,
         processFetcher: @escaping ProcessListFetcher = { try AudioProcessCatalog.fetchProcesses() },
         observerStarter: @escaping ProcessListObserverStarter = PhaslitViewModel.defaultObserverStarter,
         permissionChecker: any AudioCapturePermissionChecking = CoreAudioCapturePermissionChecker(),
         urlOpener: @escaping URLOpener = { NSWorkspace.shared.open($0) }
     ) {
+        let persisted = settingsStore.load()
+        let resolvedParameters: SpatialParameters
+        if restorePersistedParameters {
+            resolvedParameters = persisted.parameters
+            parameterStore.store(resolvedParameters)
+        } else {
+            resolvedParameters = parameterStore.load()
+        }
+        let library = SpatialPresetLibrary(userPresets: persisted.userPresets)
+
         self.engine = engine
         self.parameterStore = parameterStore
         self.spectrumBuffer = spectrumBuffer
         self.spectrumRenderCache = SpectrumRenderCache(configuration: spectrumBuffer.configuration)
-        self.parameters = parameterStore.load()
+        self.settingsStore = settingsStore
+        self.parameters = resolvedParameters
+        self.presetLibrary = library
+        if let persistedPresetID = persisted.selectedPresetID,
+            let matchedPreset = library.preset(withID: persistedPresetID),
+            matchedPreset.parameters.matchesAudioSettings(of: resolvedParameters)
+        {
+            self.selectedPresetID = persistedPresetID
+        } else {
+            self.selectedPresetID = nil
+        }
+        self.visualizationMode = persisted.visualizationMode
+        self.persistedSelectedSource = persisted.selectedSource
+        self.hasPendingSourceRestoration = persisted.selectedSource != .systemAudio
         self.engineState = engine.state
         self.processFetcher = processFetcher
         self.observerStarter = observerStarter
         self.permissionChecker = permissionChecker
         self.urlOpener = urlOpener
         self.permissionStatus = permissionChecker.checkStatus()
+        self.isInitializing = false
         syncSpectrumConsumerState()
 
         engine.setEventHandler { [weak self] event in
@@ -309,6 +354,77 @@ final class PhaslitViewModel {
         bypass.toggle()
     }
 
+    // MARK: - Presets
+
+    var builtInPresets: [SpatialPreset] {
+        presetLibrary.builtInPresets
+    }
+
+    var userPresets: [SpatialPreset] {
+        presetLibrary.userPresets
+    }
+
+    var allPresets: [SpatialPreset] {
+        presetLibrary.allPresets
+    }
+
+    var selectedPreset: SpatialPreset? {
+        guard let selectedPresetID else {
+            return nil
+        }
+        return presetLibrary.preset(withID: selectedPresetID)
+    }
+
+    var canModifySelectedPreset: Bool {
+        selectedPreset?.isBuiltIn == false
+    }
+
+    @discardableResult
+    func applyPreset(id: String) -> Bool {
+        guard let preset = presetLibrary.preset(withID: id) else {
+            return false
+        }
+        let next = parameters.applyingPresetParameters(preset.parameters)
+        parameters = next
+        parameterStore.store(next)
+        selectedPresetID = preset.id
+        persistSettings()
+        return true
+    }
+
+    @discardableResult
+    func saveCurrentAsPreset(name: String) throws(PresetValidationError) -> SpatialPreset {
+        let created = try presetLibrary.addUserPreset(name: name, parameters: parameters)
+        selectedPresetID = created.id
+        persistSettings()
+        return created
+    }
+
+    @discardableResult
+    func overwriteUserPreset(id: String) throws(PresetValidationError) -> SpatialPreset {
+        let updated = try presetLibrary.updateUserPresetParameters(id: id, parameters: parameters)
+        selectedPresetID = updated.id
+        persistSettings()
+        return updated
+    }
+
+    @discardableResult
+    func renameUserPreset(id: String, to newName: String) throws(PresetValidationError) -> SpatialPreset {
+        let renamed = try presetLibrary.renameUserPreset(id: id, to: newName)
+        persistSettings()
+        return renamed
+    }
+
+    @discardableResult
+    func deleteUserPreset(id: String) throws(PresetValidationError) -> SpatialPreset {
+        let deleted = try presetLibrary.deleteUserPreset(id: id)
+        if selectedPresetID == deleted.id {
+            selectedPresetID = nil
+        }
+        persistSettings()
+        return deleted
+    }
+
     // MARK: - Permission & App Lifecycle
 
     func refreshPermissionStatus() {
@@ -369,6 +485,14 @@ final class PhaslitViewModel {
             let fetched = try processFetcher()
             processes = fetched
 
+            if hasPendingSourceRestoration {
+                hasPendingSourceRestoration = false
+                if !isActive, let restored = persistedSelectedSource.resolve(in: fetched) {
+                    selectedSource = restored
+                    return
+                }
+            }
+
             if case .process(let selected) = selectedSource {
                 if let updated = fetched.first(where: { $0.id == selected.id }) {
                     selectedSource = .process(updated)
@@ -385,6 +509,12 @@ final class PhaslitViewModel {
     func selectSource(_ source: AudioCaptureSource) {
         let previous = selectedSource
         selectedSource = source
+        hasPendingSourceRestoration = false
+        let nextPersistedSource = PersistedAudioCaptureSource(source: source)
+        if persistedSelectedSource != nextPersistedSource {
+            persistedSelectedSource = nextPersistedSource
+            persistSettings()
+        }
         if isActive, previous != source {
             start()
         }
@@ -589,6 +719,25 @@ final class PhaslitViewModel {
         }
         parameters = next
         parameterStore.store(next)
+        if let activeID = selectedPresetID,
+            let activePreset = presetLibrary.preset(withID: activeID),
+            !activePreset.parameters.matchesAudioSettings(of: next)
+        {
+            selectedPresetID = nil
+        }
+        persistSettings()
+    }
+
+    private func persistSettings() {
+        let snapshot = PersistedAppSettings(
+            schemaVersion: PersistedAppSettings.currentSchemaVersion,
+            parameters: parameters,
+            selectedSource: persistedSelectedSource,
+            visualizationMode: visualizationMode,
+            selectedPresetID: selectedPresetID,
+            userPresets: presetLibrary.userPresets
+        )
+        settingsStore.save(snapshot)
     }
 
     private static func defaultObserverStarter(

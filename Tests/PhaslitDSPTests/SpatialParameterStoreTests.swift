@@ -218,4 +218,118 @@ struct SpatialParameterStoreTests {
         #expect(result.tornCount == 0)
         #expect(store.tryLoadRealtime() == profileB)
     }
+
+    @Test("Codable round-trip preserves all SpatialParameters fields accurately")
+    func codableRoundTrip() throws {
+        let original = SpatialParameters(
+            pan: -0.45,
+            width: 0.6,
+            mode: .cut,
+            depth: 0.85,
+            monoMonitor: true,
+            bypass: true,
+            hpfEnabled: true,
+            hpfFrequencyHz: 180.0,
+            lpfEnabled: true,
+            lpfFrequencyHz: 7_500.0
+        )
+
+        let data = try JSONEncoder().encode(original)
+        let decoded = try JSONDecoder().decode(SpatialParameters.self, from: data)
+        #expect(decoded == original)
+    }
+
+    @Test("Codable decoding sanitizes out-of-range, missing, invalid-type, and unknown-mode values safely")
+    func codableDecodingSanitizesCorruptedPayloads() throws {
+        let outOfRangeJSON = Data(
+            """
+            {
+                "pan": 4.2,
+                "width": -3.0,
+                "mode": "unknown-mode",
+                "depth": 2.5,
+                "monoMonitor": true,
+                "bypass": false,
+                "hpfEnabled": true,
+                "hpfFrequencyHz": 5.0,
+                "lpfEnabled": true,
+                "lpfFrequencyHz": 99000.0
+            }
+            """.utf8
+        )
+        let sanitized = try JSONDecoder().decode(SpatialParameters.self, from: outOfRangeJSON)
+        #expect(sanitized.pan == SpatialParameters.panRange.upperBound)
+        #expect(sanitized.width == SpatialParameters.widthRange.lowerBound)
+        #expect(sanitized.mode == .isolate)
+        #expect(sanitized.depth == SpatialParameters.depthRange.upperBound)
+        #expect(sanitized.monoMonitor)
+        #expect(!sanitized.bypass)
+        #expect(sanitized.hpfEnabled)
+        #expect(sanitized.hpfFrequencyHz == SpatialParameters.frequencyRange.lowerBound)
+        #expect(sanitized.lpfEnabled)
+        #expect(sanitized.lpfFrequencyHz == SpatialParameters.frequencyRange.upperBound)
+
+        let partialAndCorruptTypesJSON = Data(
+            """
+            {
+                "pan": "corrupted",
+                "width": 1e308,
+                "depth": 0.4,
+                "monoMonitor": "yes",
+                "hpfFrequencyHz": null
+            }
+            """.utf8
+        )
+        let recovered = try JSONDecoder().decode(SpatialParameters.self, from: partialAndCorruptTypesJSON)
+        #expect(recovered.pan == SpatialParameters.defaultPan)
+        #expect(recovered.width == SpatialParameters.defaultWidth)
+        #expect(recovered.mode == .isolate)
+        #expect(recovered.depth == 0.4)
+        #expect(!recovered.monoMonitor)
+        #expect(!recovered.bypass)
+        #expect(!recovered.hpfEnabled)
+        #expect(recovered.hpfFrequencyHz == SpatialParameters.defaultHPFFrequencyHz)
+        #expect(!recovered.lpfEnabled)
+        #expect(recovered.lpfFrequencyHz == SpatialParameters.defaultLPFFrequencyHz)
+    }
+
+    @Test("Preset normalization, application, and audio-setting matching ignore bypass cleanly")
+    func presetHelpersPreserveBypass() {
+        let active = SpatialParameters(
+            pan: 0.0,
+            width: 0.3,
+            mode: .isolate,
+            depth: 1.0,
+            monoMonitor: false,
+            bypass: true,
+            hpfEnabled: true,
+            hpfFrequencyHz: 150.0,
+            lpfEnabled: false,
+            lpfFrequencyHz: 12_000.0
+        )
+        let normalized = active.normalizedForPreset
+        #expect(!normalized.bypass)
+        #expect(active.matchesAudioSettings(of: normalized))
+
+        let presetParams = SpatialParameters(
+            pan: -0.65,
+            width: 0.4,
+            mode: .cut,
+            depth: 0.9,
+            monoMonitor: true,
+            bypass: false,
+            hpfEnabled: true,
+            hpfFrequencyHz: 200.0,
+            lpfEnabled: true,
+            lpfFrequencyHz: 5_000.0
+        )
+        let applied = active.applyingPresetParameters(presetParams)
+        #expect(applied.bypass)
+        #expect(applied.pan == -0.65)
+        #expect(applied.mode == .cut)
+        #expect(applied.monoMonitor)
+        #expect(applied.lpfEnabled)
+        #expect(applied.matchesAudioSettings(of: presetParams))
+        #expect(!active.matchesAudioSettings(of: presetParams))
+    }
 }
