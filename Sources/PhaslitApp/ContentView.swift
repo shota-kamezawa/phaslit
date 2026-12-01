@@ -2,6 +2,7 @@ import AppKit
 import PhaslitAudio
 import PhaslitDSP
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct ContentView: View {
     @Bindable var viewModel: PhaslitViewModel
@@ -22,7 +23,13 @@ struct ContentView: View {
                     onRetry: { viewModel.retryAfterPermissionGrant() }
                 )
             }
-            sourceSection
+            inputModeSection
+            switch viewModel.inputMode {
+            case .liveCapture:
+                sourceSection
+            case .filePlayback:
+                FilePlaybackSectionView(viewModel: viewModel)
+            }
             PresetBarView(viewModel: viewModel)
             spatialControlsSection
             frequencyFilterSection
@@ -40,6 +47,9 @@ struct ContentView: View {
         }
         .frame(minWidth: 420)
         .padding(16)
+        .onDrop(of: [.fileURL], isTargeted: fileDropTargetedBinding) { providers in
+            handleFileDrop(providers)
+        }
         .background(
             WindowVisibilityObserver(
                 onVisibilityChange: { visible in
@@ -107,6 +117,8 @@ struct ContentView: View {
             return .orange
         case .reconfiguring:
             return .blue
+        case .paused:
+            return .yellow
         }
     }
 
@@ -120,7 +132,50 @@ struct ContentView: View {
             return .orange.opacity(0.18)
         case .reconfiguring:
             return .blue.opacity(0.16)
+        case .paused:
+            return .yellow.opacity(0.18)
         }
+    }
+
+    // MARK: - Input Mode
+
+    private var inputModeSection: some View {
+        Picker("入力", selection: inputModeBinding) {
+            Text("ライブ入力").tag(AudioInputMode.liveCapture)
+            Text("ファイル再生").tag(AudioInputMode.filePlayback)
+        }
+        .labelsHidden()
+        .pickerStyle(.segmented)
+    }
+
+    private var inputModeBinding: Binding<AudioInputMode> {
+        Binding(
+            get: { viewModel.inputMode },
+            set: { viewModel.selectInputMode($0) }
+        )
+    }
+
+    private var fileDropTargetedBinding: Binding<Bool> {
+        Binding(
+            get: { viewModel.filePlaybackUIState.isDropTargeted },
+            set: { viewModel.filePlaybackUIState.isDropTargeted = $0 }
+        )
+    }
+
+    private func handleFileDrop(_ providers: [NSItemProvider]) -> Bool {
+        guard let provider = providers.first(where: { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) })
+        else {
+            return false
+        }
+        _ = provider.loadObject(ofClass: URL.self) { url, _ in
+            guard let url else {
+                return
+            }
+            Task { @MainActor in
+                viewModel.loadAudioFile(at: url)
+            }
+        }
+        return true
     }
 
     // MARK: - Audio Source Selection
@@ -515,19 +570,54 @@ struct ContentView: View {
         HStack(spacing: 10) {
             bypassButton
             Spacer()
-            Button {
-                viewModel.toggleCapture()
-            } label: {
-                Label(
-                    viewModel.isActive ? "停止" : "開始",
-                    systemImage: viewModel.isActive ? "stop.fill" : "play.fill"
-                )
-                .frame(minWidth: 132)
+            switch viewModel.inputMode {
+            case .liveCapture:
+                liveCaptureButton
+            case .filePlayback:
+                filePlaybackButtons
             }
-            .buttonStyle(.borderedProminent)
-            .tint(viewModel.isActive ? .red : .accentColor)
-            .controlSize(.large)
         }
+    }
+
+    private var liveCaptureButton: some View {
+        Button {
+            viewModel.toggleCapture()
+        } label: {
+            Label(
+                viewModel.isActive ? "停止" : "開始",
+                systemImage: viewModel.isActive ? "stop.fill" : "play.fill"
+            )
+            .frame(minWidth: 132)
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(viewModel.isActive ? .red : .accentColor)
+        .controlSize(.large)
+    }
+
+    @ViewBuilder
+    private var filePlaybackButtons: some View {
+        let hasFile = viewModel.loadedAudioFile != nil
+        Button {
+            viewModel.stopFile()
+        } label: {
+            Label("停止", systemImage: "stop.fill")
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.large)
+        .disabled(!hasFile)
+
+        Button {
+            viewModel.toggleFilePlayback()
+        } label: {
+            Label(
+                viewModel.filePlaybackState.isPlaying ? "一時停止" : "再生",
+                systemImage: viewModel.filePlaybackState.isPlaying ? "pause.fill" : "play.fill"
+            )
+            .frame(minWidth: 100)
+        }
+        .buttonStyle(.borderedProminent)
+        .controlSize(.large)
+        .disabled(!hasFile)
     }
 
     @ViewBuilder

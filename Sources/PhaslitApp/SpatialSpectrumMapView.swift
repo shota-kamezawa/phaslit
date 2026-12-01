@@ -528,6 +528,8 @@ struct SpatialSpectrumMapView: View {
             message = "停止中 — 開始するとリアルタイム分布を表示"
         case .reconfiguring:
             message = "再接続中…"
+        case .paused:
+            message = "一時停止中"
         case .active, .bypassed:
             message = snapshot.isSilent ? "無音" : nil
         }
