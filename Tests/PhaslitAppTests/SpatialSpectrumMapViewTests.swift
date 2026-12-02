@@ -489,6 +489,14 @@ private final class SpectrumTestFileBackend: AudioFilePlaybackBackend, @unchecke
         0
     }
 
+    var playbackRate: Float {
+        AudioFilePlaybackSpeed.defaultRate
+    }
+
+    var loopRange: AudioFileLoopRange? {
+        nil
+    }
+
     func setEventHandler(_ handler: (@Sendable (AudioFilePlaybackEvent) -> Void)?) {
         lock.lock()
         eventHandler = handler
@@ -530,6 +538,10 @@ private final class SpectrumTestFileBackend: AudioFilePlaybackBackend, @unchecke
     }
 
     func seek(to time: TimeInterval) throws {}
+
+    func setPlaybackRate(_ rate: Float) {}
+
+    func setLoopRange(_ range: AudioFileLoopRange?) throws {}
 
     func releasePlaybackResources() {
         stop()

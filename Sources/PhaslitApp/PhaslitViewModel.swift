@@ -81,6 +81,7 @@ final class PhaslitViewModel {
 
     private static let centerSnapTolerance: Float = 0.005
     static let playbackPollingInterval: TimeInterval = 0.05
+    static let loopNudgeStep: TimeInterval = 0.1
 
     private(set) var processes: [AudioProcess] = []
     private(set) var selectedSource: AudioCaptureSource = .systemAudio
@@ -89,6 +90,8 @@ final class PhaslitViewModel {
     private(set) var filePlaybackState: AudioFilePlaybackState = .idle
     private(set) var playbackCurrentTime: TimeInterval = 0
     private(set) var isSeeking: Bool = false
+    private(set) var filePlaybackRate: Float = AudioFilePlaybackSpeed.defaultRate
+    private(set) var loopState = AudioFileLoopState()
     private(set) var permissionStatus: AudioCapturePermissionStatus = .unknown
     private(set) var statusNotice: String?
     private(set) var errorMessage: String?
@@ -205,6 +208,7 @@ final class PhaslitViewModel {
         self.coordinator = coordinator
         self.inputMode = persisted.inputMode
         self.filePlaybackState = resolvedFileEngine.state
+        self.filePlaybackRate = resolvedFileEngine.playbackRate
         self.parameterStore = parameterStore
         self.spectrumBuffer = spectrumBuffer
         self.spectrumRenderCache = SpectrumRenderCache(configuration: spectrumBuffer.configuration)
@@ -274,6 +278,49 @@ final class PhaslitViewModel {
 
     var playbackDuration: TimeInterval {
         loadedAudioFile?.duration ?? 0
+    }
+
+    var playbackRate: Float {
+        get { filePlaybackRate }
+        set { setPlaybackRate(newValue) }
+    }
+
+    var isPlaybackRateDefault: Bool {
+        AudioFilePlaybackSpeed.isDefault(filePlaybackRate)
+    }
+
+    var formattedPlaybackRate: String {
+        Self.formatPlaybackRate(filePlaybackRate)
+    }
+
+    var loopPointA: TimeInterval? {
+        loopState.pointA
+    }
+
+    var loopPointB: TimeInterval? {
+        loopState.pointB
+    }
+
+    var isLoopEnabled: Bool {
+        loopState.isEnabled
+    }
+
+    var configuredLoopRange: AudioFileLoopRange? {
+        guard loadedAudioFile != nil else {
+            return nil
+        }
+        return loopState.configuredRange(fileDuration: playbackDuration)
+    }
+
+    var activeLoopRange: AudioFileLoopRange? {
+        guard loadedAudioFile != nil else {
+            return nil
+        }
+        return loopState.activeRange(fileDuration: playbackDuration)
+    }
+
+    var canToggleLoop: Bool {
+        loadedAudioFile != nil && (loopState.isEnabled || configuredLoopRange != nil)
     }
 
     var isSpectrumRenderingActive: Bool {
@@ -722,6 +769,7 @@ final class PhaslitViewModel {
         do {
             try coordinator.loadAudioFile(at: url)
             isSeeking = false
+            loopState.clear()
         } catch {
             presentError(error)
         }
@@ -791,6 +839,127 @@ final class PhaslitViewModel {
         refreshInputState()
     }
 
+    // MARK: - Playback Speed & A-B Loop
+
+    func setPlaybackRate(_ rate: Float) {
+        let clamped = AudioFilePlaybackSpeed.clamped(rate)
+        coordinator.setFilePlaybackRate(clamped)
+        filePlaybackRate = fileEngine.playbackRate
+    }
+
+    func resetPlaybackRate() {
+        setPlaybackRate(AudioFilePlaybackSpeed.defaultRate)
+    }
+
+    func stepPlaybackRate(by delta: Float) {
+        setPlaybackRate(AudioFilePlaybackSpeed.stepped(filePlaybackRate, by: delta))
+    }
+
+    func setLoopPointA(at time: TimeInterval? = nil) {
+        guard let file = loadedAudioFile else {
+            return
+        }
+        errorMessage = nil
+        errorRecoverySuggestion = nil
+        var next = loopState
+        do {
+            try next.setPointA(time ?? playbackCurrentTime, fileDuration: file.duration)
+            try applyLoopState(next, fileDuration: file.duration)
+        } catch {
+            presentError(error)
+        }
+    }
+
+    func setLoopPointB(at time: TimeInterval? = nil) {
+        guard let file = loadedAudioFile else {
+            return
+        }
+        errorMessage = nil
+        errorRecoverySuggestion = nil
+        var next = loopState
+        do {
+            try next.setPointB(time ?? playbackCurrentTime, fileDuration: file.duration)
+            try applyLoopState(next, fileDuration: file.duration)
+        } catch {
+            presentError(error)
+        }
+    }
+
+    func nudgeLoopPointA(by delta: TimeInterval) {
+        guard let file = loadedAudioFile, loopState.pointA != nil else {
+            return
+        }
+        errorMessage = nil
+        errorRecoverySuggestion = nil
+        var next = loopState
+        do {
+            try next.nudgePointA(by: delta, fileDuration: file.duration)
+            try applyLoopState(next, fileDuration: file.duration)
+        } catch {
+            presentError(error)
+        }
+    }
+
+    func nudgeLoopPointB(by delta: TimeInterval) {
+        guard let file = loadedAudioFile, loopState.pointB != nil else {
+            return
+        }
+        errorMessage = nil
+        errorRecoverySuggestion = nil
+        var next = loopState
+        do {
+            try next.nudgePointB(by: delta, fileDuration: file.duration)
+            try applyLoopState(next, fileDuration: file.duration)
+        } catch {
+            presentError(error)
+        }
+    }
+
+    func setLoopEnabled(_ enabled: Bool) {
+        guard let file = loadedAudioFile else {
+            return
+        }
+        errorMessage = nil
+        errorRecoverySuggestion = nil
+        var next = loopState
+        do {
+            try next.setEnabled(enabled, fileDuration: file.duration)
+            try applyLoopState(next, fileDuration: file.duration)
+        } catch {
+            presentError(error)
+        }
+    }
+
+    func toggleLoopEnabled() {
+        setLoopEnabled(!loopState.isEnabled)
+    }
+
+    func clearLoopPoints() {
+        errorMessage = nil
+        errorRecoverySuggestion = nil
+        var next = loopState
+        next.clear()
+        do {
+            try applyLoopState(next, fileDuration: playbackDuration)
+        } catch {
+            presentError(error)
+        }
+    }
+
+    func jumpToLoopPointA() {
+        guard let pointA = loopState.pointA else {
+            return
+        }
+        seekFile(to: pointA)
+    }
+
+    private func applyLoopState(_ next: AudioFileLoopState, fileDuration: TimeInterval) throws {
+        let range = loadedAudioFile == nil ? nil : next.activeRange(fileDuration: fileDuration)
+        try coordinator.setFileLoopRange(range)
+        loopState = next
+        refreshInputState()
+    }
+
     /// Refreshes `playbackCurrentTime` from the engine while a file is playing and not being scrubbed.
     func pollPlaybackPosition() {
         guard inputMode == .filePlayback, filePlaybackState.isPlaying, !isSeeking else {
@@ -816,6 +985,10 @@ final class PhaslitViewModel {
         inputMode = coordinator.mode
         engineState = engine.state
         filePlaybackState = fileEngine.state
+        filePlaybackRate = fileEngine.playbackRate
+        if filePlaybackState.loadedFile == nil {
+            loopState.clear()
+        }
         if !isSeeking {
             playbackCurrentTime = filePlaybackState.loadedFile == nil ? 0 : fileEngine.currentTime
         }
@@ -854,6 +1027,7 @@ final class PhaslitViewModel {
         filePlaybackState = .idle
         playbackCurrentTime = 0
         isSeeking = false
+        loopState.clear()
         syncEngineSideEffects()
     }
 
@@ -926,6 +1100,26 @@ final class PhaslitViewModel {
             return String(format: "%d:%02d:%02d", hours, minutes, seconds)
         }
         return String(format: "%d:%02d", minutes, seconds)
+    }
+
+    static func formatPrecisePlaybackTime(_ time: TimeInterval) -> String {
+        guard time.isFinite, time > 0 else {
+            return "0:00.0"
+        }
+        let totalTenths = Int((time * 10.0).rounded())
+        let tenths = totalTenths % 10
+        let totalSeconds = totalTenths / 10
+        let hours = totalSeconds / 3_600
+        let minutes = (totalSeconds % 3_600) / 60
+        let seconds = totalSeconds % 60
+        if hours > 0 {
+            return String(format: "%d:%02d:%02d.%d", hours, minutes, seconds, tenths)
+        }
+        return String(format: "%d:%02d.%d", minutes, seconds, tenths)
+    }
+
+    static func formatPlaybackRate(_ rate: Float) -> String {
+        String(format: "%.2fx", AudioFilePlaybackSpeed.clamped(rate))
     }
 
     static func formatChannelSummary(channelCount: Int) -> String {

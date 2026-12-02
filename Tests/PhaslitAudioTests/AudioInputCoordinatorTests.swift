@@ -137,6 +137,16 @@ struct AudioInputCoordinatorTests {
         #expect(fileBackend.seekTargets == [4.5])
         #expect(coordinator.fileEngine.currentTime == 4.5)
 
+        coordinator.setFilePlaybackRate(0.75)
+        #expect(coordinator.fileEngine.playbackRate == 0.75)
+        #expect(fileBackend.recordedRates == [0.75])
+
+        let loopRange = try AudioFileLoopRange(start: 1.0, end: 5.0, fileDuration: metadata.duration)
+        try coordinator.setFileLoopRange(loopRange)
+        #expect(coordinator.fileEngine.loopRange == loopRange)
+        try coordinator.setFileLoopRange(nil)
+        #expect(coordinator.fileEngine.loopRange == nil)
+
         coordinator.stopFile()
         #expect(coordinator.fileEngine.state == .stopped(file: metadata))
         #expect(coordinator.fileEngine.currentTime == 0)

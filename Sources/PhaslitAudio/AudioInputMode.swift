@@ -92,6 +92,14 @@ public final class AudioInputCoordinator: @unchecked Sendable {
         try fileEngine.seek(to: time)
     }
 
+    public func setFilePlaybackRate(_ rate: Float) {
+        fileEngine.setPlaybackRate(rate)
+    }
+
+    public func setFileLoopRange(_ range: AudioFileLoopRange?) throws {
+        try fileEngine.setLoopRange(range)
+    }
+
     public func unloadFile() {
         fileEngine.unloadFile()
     }
