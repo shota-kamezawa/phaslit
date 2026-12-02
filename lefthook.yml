@@ -1,6 +1,8 @@
 pre-commit:
   parallel: true
   commands:
+    compliance:
+      run: ./scripts/check-compliance.sh --staged
     gitleaks:
       run: mise x -- gitleaks git --pre-commit --staged --redact --verbose
     jactionlint:
