@@ -1,3 +1,4 @@
+import PhaslitAudio
 import SwiftUI
 
 /// Menu bar icon label reflecting capture and bypass state via SF Symbols.
@@ -52,13 +53,33 @@ struct MenuBarMenuContentView: View {
 
     @ViewBuilder
     private var captureControlSection: some View {
-        Button {
-            viewModel.toggleCapture()
-        } label: {
-            Label(
-                viewModel.isActive ? "停止" : "開始",
-                systemImage: viewModel.isActive ? "stop.fill" : "play.fill"
-            )
+        switch viewModel.inputMode {
+        case .liveCapture:
+            Button {
+                viewModel.toggleCapture()
+            } label: {
+                Label(
+                    viewModel.isActive ? "停止" : "開始",
+                    systemImage: viewModel.isActive ? "stop.fill" : "play.fill"
+                )
+            }
+        case .filePlayback:
+            Button {
+                viewModel.toggleFilePlayback()
+            } label: {
+                Label(
+                    viewModel.filePlaybackState.isPlaying ? "一時停止" : "再生",
+                    systemImage: viewModel.filePlaybackState.isPlaying ? "pause.fill" : "play.fill"
+                )
+            }
+            .disabled(viewModel.loadedAudioFile == nil)
+
+            Button {
+                viewModel.stopFile()
+            } label: {
+                Label("停止", systemImage: "stop.fill")
+            }
+            .disabled(viewModel.loadedAudioFile == nil)
         }
 
         Toggle(isOn: $viewModel.bypass) {
