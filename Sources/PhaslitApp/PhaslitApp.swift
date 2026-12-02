@@ -24,7 +24,10 @@ struct PhaslitApp: App {
                 }
             )
         }
-        .defaultSize(width: 460, height: 720)
+        .defaultSize(
+            width: MainWindowLayoutMetrics.defaultWidth,
+            height: MainWindowLayoutMetrics.defaultHeight
+        )
         .windowResizability(.contentMinSize)
 
         MenuBarExtra {

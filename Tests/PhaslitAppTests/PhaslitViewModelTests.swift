@@ -514,6 +514,8 @@ struct PhaslitViewModelTests {
         )
 
         #expect(viewModel.isFilterDefault)
+        #expect(!viewModel.isFrequencyFilterActive)
+        #expect(viewModel.frequencyFilterSummary == "OFF")
         #expect(viewModel.formattedHPFFrequency == "80 Hz")
         #expect(viewModel.formattedLPFFrequency == "12.0 kHz")
 
@@ -553,15 +555,27 @@ struct PhaslitViewModelTests {
         #expect(PhaslitViewModel.formatFrequency(20_000.0) == "20.0 kHz")
         #expect(PhaslitViewModel.formatFrequency(.nan) == "20 Hz")
 
-        // Enabling filters updates store and marks isFilterDefault false; resetFilters restores everything atomically.
+        // Enabling filters updates store, summary, and marks isFilterDefault false; resetFilters restores atomically.
         viewModel.hpfEnabled = true
+        #expect(viewModel.isFrequencyFilterActive)
+        #expect(viewModel.frequencyFilterSummary == "HPF \(viewModel.formattedHPFFrequency)")
         viewModel.lpfEnabled = true
+        #expect(
+            viewModel.frequencyFilterSummary
+                == "HPF \(viewModel.formattedHPFFrequency) / LPF \(viewModel.formattedLPFFrequency)"
+        )
+        viewModel.hpfEnabled = false
+        #expect(viewModel.isFrequencyFilterActive)
+        #expect(viewModel.frequencyFilterSummary == "LPF \(viewModel.formattedLPFFrequency)")
+        viewModel.hpfEnabled = true
         #expect(!viewModel.isFilterDefault)
         #expect(store.tryLoadRealtime()?.hpfEnabled == true)
         #expect(store.tryLoadRealtime()?.lpfEnabled == true)
 
         viewModel.resetFilters()
         #expect(viewModel.isFilterDefault)
+        #expect(!viewModel.isFrequencyFilterActive)
+        #expect(viewModel.frequencyFilterSummary == "OFF")
         #expect(!viewModel.hpfEnabled)
         #expect(!viewModel.lpfEnabled)
         #expect(viewModel.hpfFrequencyHz == SpatialParameters.defaultHPFFrequencyHz)
@@ -689,6 +703,7 @@ struct PhaslitViewModelTests {
         firstViewModel.visualizationMode = .curve1D
         firstViewModel.isMenuBarResidentEnabled = true
         firstViewModel.hideDockIconWhenWindowClosed = true
+        firstViewModel.isFrequencyFilterExpanded = false
         firstViewModel.pan = -0.4
         firstViewModel.width = 0.55
         firstViewModel.depth = 0.8
@@ -727,6 +742,7 @@ struct PhaslitViewModelTests {
         #expect(restartedViewModel.visualizationMode == .curve1D)
         #expect(restartedViewModel.isMenuBarResidentEnabled)
         #expect(restartedViewModel.hideDockIconWhenWindowClosed)
+        #expect(!restartedViewModel.isFrequencyFilterExpanded)
         #expect(restartedViewModel.userPresets == [savedPreset])
         #expect(restartedViewModel.selectedPresetID == savedPreset.id)
 

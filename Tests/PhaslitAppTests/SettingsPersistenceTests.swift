@@ -44,7 +44,8 @@ struct SettingsPersistenceTests {
             userPresets: [userPreset],
             menuBarResidentEnabled: true,
             hideDockIconWhenWindowClosed: true,
-            inputMode: .filePlayback
+            inputMode: .filePlayback,
+            isFrequencyFilterExpanded: false
         )
 
         store.save(expected)
@@ -54,6 +55,7 @@ struct SettingsPersistenceTests {
         #expect(loaded.menuBarResidentEnabled)
         #expect(loaded.hideDockIconWhenWindowClosed)
         #expect(loaded.inputMode == .filePlayback)
+        #expect(!loaded.isFrequencyFilterExpanded)
     }
 
     @Test("UserDefaultsSettingsStore falls back safely on empty, invalid, and partially corrupted payloads")
@@ -97,6 +99,7 @@ struct SettingsPersistenceTests {
                 "menuBarResidentEnabled": "not-a-bool",
                 "hideDockIconWhenWindowClosed": 123,
                 "inputMode": "unknownMode",
+                "isFrequencyFilterExpanded": "yes",
                 "userPresets": [
                     {
                         "id": "user.valid",
@@ -147,6 +150,7 @@ struct SettingsPersistenceTests {
         #expect(!loaded.menuBarResidentEnabled)
         #expect(!loaded.hideDockIconWhenWindowClosed)
         #expect(loaded.inputMode == .liveCapture)
+        #expect(loaded.isFrequencyFilterExpanded)
 
         #expect(loaded.userPresets.count == 1)
         let keptPreset = try #require(loaded.userPresets.first)
@@ -196,6 +200,7 @@ struct SettingsPersistenceTests {
         #expect(!loaded.menuBarResidentEnabled)
         #expect(!loaded.hideDockIconWhenWindowClosed)
         #expect(loaded.inputMode == .liveCapture)
+        #expect(loaded.isFrequencyFilterExpanded)
     }
 
     @Test("PersistedAudioCaptureSource resolves by bundleID, prioritizes active output, and falls back to name")

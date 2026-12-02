@@ -179,6 +179,8 @@ struct SpatialSpectrumMapView: View {
     let onPanChange: (Float) -> Void
     let onResetPan: () -> Void
     let onVisibilityAttachedChange: (Bool) -> Void
+    var minPlotHeight: CGFloat = MainWindowLayoutMetrics.spectrumMapMinHeight
+    var expandsVertically: Bool = false
 
     private static let leftAxisWidth: CGFloat = 30
     private static let rightPadding: CGFloat = 8
@@ -249,7 +251,11 @@ struct SpatialSpectrumMapView: View {
                     onResetPan()
                 }
             }
-            .frame(height: 176)
+            .frame(
+                minHeight: minPlotHeight,
+                idealHeight: MainWindowLayoutMetrics.spectrumMapCompactHeight,
+                maxHeight: expandsVertically ? .infinity : minPlotHeight
+            )
             .help("ドラッグで Pan を調整・ダブルクリックで中央（0.00）にリセット")
 
             HStack {
