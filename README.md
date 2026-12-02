@@ -32,6 +32,10 @@ ditto -x -k Phaslit-vX.Y.Z-macos-arm64.zip /Applications
 > xattr -dr com.apple.quarantine /Applications/Phaslit.app
 > ```
 
+### v0.3.0 以前からのアップデート時の注意
+
+Bundle Identifier を `dev.phaslit.app` から `io.github.shota-kamezawa.phaslit` へ変更しているため、アップデート後は macOS のシステム設定「プライバシーとセキュリティ」＞「画面収録とシステムオーディオ録音」で Phaslit の権限を再許可してください。保存済みのパラメータ設定やユーザープリセットは初回起動時に旧ドメインから自動で移行されます。
+
 ## 開発環境セットアップ
 
 ```bash

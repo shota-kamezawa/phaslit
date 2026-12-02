@@ -12,7 +12,7 @@ public enum AggregateDeviceConfiguration {
     ///   - tapUID: UID of the Core Audio Process Tap providing the input stream.
     public static func makeDescription(
         name: String = "Phaslit Aggregate Device",
-        uid: String = "dev.phaslit.aggregate.\(UUID().uuidString)",
+        uid: String = "io.github.shota-kamezawa.phaslit.aggregate.\(UUID().uuidString)",
         outputDeviceUID: String,
         tapUID: String
     ) -> [String: Any] {

@@ -152,7 +152,7 @@ public final class AudioProcessListObserver: @unchecked Sendable {
     private var isObserving = false
 
     public init(
-        queue: DispatchQueue = DispatchQueue(label: "dev.phaslit.process-list-observer"),
+        queue: DispatchQueue = DispatchQueue(label: "io.github.shota-kamezawa.phaslit.process-list-observer"),
         onChange: @escaping @Sendable () -> Void
     ) {
         self.queue = queue

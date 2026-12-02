@@ -32,7 +32,7 @@ public final class ProcessTapAudioEngine: @unchecked Sendable {
     private let reconfigurationDebounceInterval: TimeInterval
     private let reconfigurationRetryDelay: TimeInterval
     private let maxReconfigurationRetries: Int
-    private let reconfigurationQueue = DispatchQueue(label: "dev.phaslit.audio-reconfiguration")
+    private let reconfigurationQueue = DispatchQueue(label: "io.github.shota-kamezawa.phaslit.audio-reconfiguration")
 
     private let lock = NSLock()
     private var activeSession: (any AudioPassthroughSession)?

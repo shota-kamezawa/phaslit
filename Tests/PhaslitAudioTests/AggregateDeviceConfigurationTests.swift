@@ -8,13 +8,13 @@ struct AggregateDeviceConfigurationTests {
     func makeDescriptionContainsRequiredKeys() {
         let description = AggregateDeviceConfiguration.makeDescription(
             name: "Test Aggregate",
-            uid: "dev.phaslit.test.agg",
+            uid: "io.github.shota-kamezawa.phaslit.test.agg",
             outputDeviceUID: "BuiltInSpeakerDevice",
             tapUID: "tap-uuid-1234"
         )
 
         #expect(description[kAudioAggregateDeviceNameKey] as? String == "Test Aggregate")
-        #expect(description[kAudioAggregateDeviceUIDKey] as? String == "dev.phaslit.test.agg")
+        #expect(description[kAudioAggregateDeviceUIDKey] as? String == "io.github.shota-kamezawa.phaslit.test.agg")
         #expect(description[kAudioAggregateDeviceMainSubDeviceKey] as? String == "BuiltInSpeakerDevice")
         #expect(description[kAudioAggregateDeviceClockDeviceKey] as? String == "BuiltInSpeakerDevice")
         #expect(description[kAudioAggregateDeviceIsPrivateKey] as? Bool == true)
@@ -29,5 +29,15 @@ struct AggregateDeviceConfigurationTests {
         #expect(taps?.count == 1)
         #expect(taps?.first?[kAudioSubTapUIDKey] as? String == "tap-uuid-1234")
         #expect(taps?.first?[kAudioSubTapDriftCompensationKey] as? Bool == true)
+    }
+
+    @Test("Default aggregate device UID uses io.github.shota-kamezawa.phaslit prefix")
+    func defaultUIDUsesExpectedPrefix() throws {
+        let description = AggregateDeviceConfiguration.makeDescription(
+            outputDeviceUID: "BuiltInSpeakerDevice",
+            tapUID: "tap-uuid-5678"
+        )
+        let uid = try #require(description[kAudioAggregateDeviceUIDKey] as? String)
+        #expect(uid.hasPrefix("io.github.shota-kamezawa.phaslit.aggregate."))
     }
 }

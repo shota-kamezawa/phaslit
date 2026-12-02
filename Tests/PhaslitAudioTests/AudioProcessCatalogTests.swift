@@ -10,7 +10,7 @@ struct AudioProcessCatalogTests {
             RawAudioProcessDescriptor(
                 objectID: 10,
                 pid: 100,
-                bundleID: "dev.phaslit.app",
+                bundleID: "io.github.shota-kamezawa.phaslit",
                 localizedAppName: "Phaslit",
                 processName: "Phaslit",
                 isRegularApp: true,

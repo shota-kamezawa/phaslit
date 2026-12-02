@@ -243,44 +243,101 @@ protocol SettingsPersisting: Sendable {
 }
 
 /// `UserDefaults`-backed JSON store with safe fallback to defaults on missing or corrupted data.
+///
+/// When the primary storage key does not exist yet, performs a one-way fallback read from the legacy
+/// `dev.phaslit.app` preferences domain / key and migrates valid settings into the new key.
 final class UserDefaultsSettingsStore: SettingsPersisting, @unchecked Sendable {
-    static let defaultStorageKey = "dev.phaslit.app.settings.v1"
+    static let defaultStorageKey = "io.github.shota-kamezawa.phaslit.settings.v1"
+    /// Legacy bundle domain used up to v0.3.0 (referenced solely for one-way settings migration).
+    static let legacyDomainName = "dev.phaslit.app"
+    /// Legacy storage key used up to v0.3.0 (referenced solely for one-way settings migration).
+    static let legacyStorageKey = "dev.phaslit.app.settings.v1"
 
     private let userDefaults: UserDefaults
     private let storageKey: String
+    private let legacyUserDefaults: UserDefaults?
+    private let legacyStorageKey: String?
     private let lock = NSLock()
 
     init(
         userDefaults: UserDefaults = .standard,
-        storageKey: String = UserDefaultsSettingsStore.defaultStorageKey
+        storageKey: String = UserDefaultsSettingsStore.defaultStorageKey,
+        legacyUserDefaults: UserDefaults? = nil,
+        legacyStorageKey: String? = UserDefaultsSettingsStore.legacyStorageKey
     ) {
         self.userDefaults = userDefaults
         self.storageKey = storageKey
+        if let legacyUserDefaults {
+            self.legacyUserDefaults = legacyUserDefaults
+        } else if userDefaults === UserDefaults.standard,
+            Bundle.main.bundleIdentifier != Self.legacyDomainName
+        {
+            self.legacyUserDefaults = UserDefaults(suiteName: Self.legacyDomainName)
+        } else {
+            self.legacyUserDefaults = nil
+        }
+        self.legacyStorageKey = legacyStorageKey
     }
 
     func load() -> PersistedAppSettings {
         lock.lock()
-        let data = userDefaults.data(forKey: storageKey)
+        let hasPrimaryEntry = userDefaults.object(forKey: storageKey) != nil
+        let primaryData = hasPrimaryEntry ? userDefaults.data(forKey: storageKey) : nil
+        let sameDomainLegacyData: Data?
+        let legacyDomainData: Data?
+        if !hasPrimaryEntry, let legacyStorageKey, !legacyStorageKey.isEmpty {
+            sameDomainLegacyData =
+                (legacyStorageKey != storageKey) ? userDefaults.data(forKey: legacyStorageKey) : nil
+            legacyDomainData =
+                (legacyUserDefaults !== userDefaults) ? legacyUserDefaults?.data(forKey: legacyStorageKey) : nil
+        } else {
+            sameDomainLegacyData = nil
+            legacyDomainData = nil
+        }
         lock.unlock()
 
-        guard let data, !data.isEmpty else {
-            return PersistedAppSettings()
+        if hasPrimaryEntry {
+            return decodeSettings(from: primaryData) ?? PersistedAppSettings()
         }
-        do {
-            return try JSONDecoder().decode(PersistedAppSettings.self, from: data)
-        } catch {
-            return PersistedAppSettings()
+
+        if let migrated = decodeSettings(from: sameDomainLegacyData) ?? decodeSettings(from: legacyDomainData) {
+            persistMigratedSettingsIfPrimaryMissing(migrated)
+            return migrated
         }
+
+        return PersistedAppSettings()
     }
 
     func save(_ settings: PersistedAppSettings) {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        guard let data = try? encoder.encode(settings) else {
+        guard let data = encodeSettings(settings) else {
             return
         }
         lock.lock()
         userDefaults.set(data, forKey: storageKey)
+        lock.unlock()
+    }
+
+    private func decodeSettings(from data: Data?) -> PersistedAppSettings? {
+        guard let data, !data.isEmpty else {
+            return nil
+        }
+        return try? JSONDecoder().decode(PersistedAppSettings.self, from: data)
+    }
+
+    private func encodeSettings(_ settings: PersistedAppSettings) -> Data? {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return try? encoder.encode(settings)
+    }
+
+    private func persistMigratedSettingsIfPrimaryMissing(_ settings: PersistedAppSettings) {
+        guard let data = encodeSettings(settings) else {
+            return
+        }
+        lock.lock()
+        if userDefaults.object(forKey: storageKey) == nil {
+            userDefaults.set(data, forKey: storageKey)
+        }
         lock.unlock()
     }
 }

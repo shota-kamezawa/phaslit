@@ -270,7 +270,7 @@ public final class AVAudioFilePlaybackBackend: AudioFilePlaybackBackend, @unchec
     private let manualRendering: ManualRenderingConfiguration?
     private let outputDeviceProvider: @Sendable () -> AudioOutputDevice?
     private let maxBufferedLoopDuration: TimeInterval
-    private let completionQueue = DispatchQueue(label: "dev.phaslit.audio-file-playback")
+    private let completionQueue = DispatchQueue(label: "io.github.shota-kamezawa.phaslit.audio-file-playback")
 
     private let lock = NSLock()
     private var file: AVAudioFile?
