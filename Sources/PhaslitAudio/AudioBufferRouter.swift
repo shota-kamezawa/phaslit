@@ -134,29 +134,32 @@ public final class StereoRenderScratch: @unchecked Sendable {
 public enum AudioBufferRouter {
     /// Routes audio samples from the Process Tap portion of `input` through `pipeline` into the
     /// first stereo pair (or mono channel) of `output`, zero-filling unused channels and trailing frames.
+    ///
+    /// - Returns: The number of frames routed during this callback (`0` if buffers were empty or invalid).
+    @discardableResult
     public static func routeWithPipeline(
         input: UnsafePointer<AudioBufferList>?,
         output: UnsafeMutablePointer<AudioBufferList>?,
         layout: PassthroughLayout,
         pipeline: StereoSTFTPipeline,
         scratch: StereoRenderScratch
-    ) {
+    ) -> Int {
         guard let output else {
-            return
+            return 0
         }
 
         let outputBuffers = UnsafeMutableAudioBufferListPointer(output)
         zeroOutputBuffers(outputBuffers)
 
         guard let input, outputBuffers.count > 0 else {
-            return
+            return 0
         }
 
         let inputBuffers = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
         guard layout.inputBufferOffset >= 0,
             layout.inputBufferOffset + layout.inputBufferCount <= inputBuffers.count
         else {
-            return
+            return 0
         }
 
         let floatSize = MemoryLayout<Float>.size
@@ -172,7 +175,7 @@ public enum AudioBufferRouter {
         )
         let totalFrames = min(inFrames, outFrames)
         guard totalFrames > 0 else {
-            return
+            return 0
         }
 
         var frameOffset = 0
@@ -205,6 +208,7 @@ public enum AudioBufferRouter {
             )
             frameOffset += chunk
         }
+        return totalFrames
     }
 
     /// Copies audio samples from the Process Tap portion of `input` into the first stereo pair

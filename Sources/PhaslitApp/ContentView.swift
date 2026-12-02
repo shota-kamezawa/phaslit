@@ -349,12 +349,15 @@ struct ContentView: View {
             } else if let sourceName = viewModel.activeSourceName,
                 let outputDeviceName = viewModel.activeOutputDeviceName
             {
-                HStack(spacing: 12) {
+                HStack(spacing: 8) {
                     Label(sourceName, systemImage: "waveform")
                         .lineLimit(1)
-                    Spacer(minLength: 8)
+                    Spacer(minLength: 4)
                     Label(outputDeviceSummary(name: outputDeviceName), systemImage: "speaker.wave.2")
                         .lineLimit(1)
+                    if let latencyMetrics = viewModel.latencyMetrics {
+                        LatencyBadgeView(metrics: latencyMetrics, uiState: viewModel.latencyUIState)
+                    }
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -481,10 +484,32 @@ struct ContentView: View {
                 }
             }
             .toggleStyle(.switch)
+
+            processingLatencyRow
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private var processingLatencyRow: some View {
+        HStack(alignment: .center, spacing: 8) {
+            Text("FFT サイズ")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 4)
+            Picker("FFT サイズ", selection: $viewModel.selectedFFTPreset) {
+                ForEach(DSPFFTPreset.allCases, id: \.self) { preset in
+                    Text(PhaslitViewModel.formatFFTPresetLabel(preset))
+                        .tag(preset)
+                }
+            }
+            .labelsHidden()
+            .pickerStyle(.segmented)
+            .controlSize(.small)
+            .frame(width: 204)
+        }
+        .help(viewModel.fftPresetHelpText)
     }
 
     private var panControlRow: some View {

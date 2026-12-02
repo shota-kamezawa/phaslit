@@ -81,6 +81,7 @@ final class PhaslitViewModel {
 
     private static let centerSnapTolerance: Float = 0.005
     static let playbackPollingInterval: TimeInterval = 0.05
+    static let latencyPollingInterval: TimeInterval = 0.25
     static let loopNudgeStep: TimeInterval = 0.1
 
     private(set) var processes: [AudioProcess] = []
@@ -99,6 +100,8 @@ final class PhaslitViewModel {
     private(set) var parameters: SpatialParameters
     private(set) var presetLibrary: SpatialPresetLibrary
     private(set) var selectedPresetID: String?
+    private(set) var fftPreset: DSPFFTPreset
+    private(set) var latencyMetrics: AudioLatencyMetrics?
     var visualizationMode: SpatialVisualizationMode = .map2D {
         didSet {
             syncSpectrumConsumerState()
@@ -138,6 +141,7 @@ final class PhaslitViewModel {
     let spectrumRenderCache: SpectrumRenderCache
     let presetUIState = PresetUIState()
     let filePlaybackUIState = FilePlaybackUIState()
+    let latencyUIState = LatencyBadgeUIState()
 
     @ObservationIgnored var onResidencySettingsChanged: (@MainActor () -> Void)?
 
@@ -149,27 +153,29 @@ final class PhaslitViewModel {
     private let urlOpener: URLOpener
     private let suddenTerminationGuard: SuddenTerminationGuard
     @ObservationIgnored private let positionTimer = PlaybackPositionTimer()
+    @ObservationIgnored private let latencyTimer = PlaybackPositionTimer()
     private var stopObserver: (() -> Void)?
     private var persistedSelectedSource: PersistedAudioCaptureSource
     private var hasPendingSourceRestoration: Bool
     private var isInitializing: Bool = true
 
     convenience init(
-        dspConfiguration: DSPConfiguration = DSPConfiguration(),
+        dspConfiguration: DSPConfiguration? = nil,
         initialParameters: SpatialParameters? = nil,
         settingsStore: any SettingsPersisting = UserDefaultsSettingsStore()
     ) {
         let persisted = settingsStore.load()
+        let resolvedDSPConfiguration = dspConfiguration ?? persisted.fftPreset.configuration
         let resolvedInitial = initialParameters ?? persisted.parameters
         let store = SpatialParameterStore(initial: resolvedInitial)
         let spectrumBuffer = SpatialSpectrumBuffer()
         let engine = ProcessTapAudioEngine(
-            dspConfiguration: dspConfiguration,
+            dspConfiguration: resolvedDSPConfiguration,
             parameterStore: store,
             spectrumBuffer: spectrumBuffer
         )
         let fileEngine = AudioFilePlaybackEngine(
-            dspConfiguration: dspConfiguration,
+            dspConfiguration: resolvedDSPConfiguration,
             parameterStore: store,
             spectrumBuffer: spectrumBuffer
         )
@@ -206,11 +212,25 @@ final class PhaslitViewModel {
         }
         let library = SpatialPresetLibrary(userPresets: persisted.userPresets)
 
+        let resolvedFFTPreset: DSPFFTPreset
+        if restorePersistedParameters {
+            resolvedFFTPreset = persisted.fftPreset
+        } else {
+            resolvedFFTPreset = engine.dspConfiguration.preset ?? persisted.fftPreset
+        }
+
         let resolvedFileEngine =
             fileEngine
-            ?? AudioFilePlaybackEngine(parameterStore: parameterStore, spectrumBuffer: spectrumBuffer)
+            ?? AudioFilePlaybackEngine(
+                dspConfiguration: resolvedFFTPreset.configuration,
+                parameterStore: parameterStore,
+                spectrumBuffer: spectrumBuffer
+            )
         let coordinator = AudioInputCoordinator(liveEngine: engine, fileEngine: resolvedFileEngine)
         coordinator.switchMode(to: persisted.inputMode)
+        if restorePersistedParameters {
+            try? coordinator.updateDSPConfiguration(resolvedFFTPreset.configuration)
+        }
 
         self.coordinator = coordinator
         self.inputMode = persisted.inputMode
@@ -222,6 +242,8 @@ final class PhaslitViewModel {
         self.settingsStore = settingsStore
         self.parameters = resolvedParameters
         self.presetLibrary = library
+        self.fftPreset = resolvedFFTPreset
+        self.latencyMetrics = coordinator.currentLatencyMetrics
         if let persistedPresetID = persisted.selectedPresetID,
             let matchedPreset = library.preset(withID: persistedPresetID),
             matchedPreset.parameters.matchesAudioSettings(of: resolvedParameters)
@@ -244,6 +266,7 @@ final class PhaslitViewModel {
         self.suddenTerminationGuard = SuddenTerminationGuard(controller: suddenTerminationController)
         self.permissionStatus = permissionChecker.checkStatus()
         self.isInitializing = false
+        updateLatencyTimer()
         syncEngineSideEffects()
 
         engine.setEventHandler { [weak self] event in
@@ -421,6 +444,32 @@ final class PhaslitViewModel {
             return nil
         }
         return Self.formatSampleRate(outputDevice.sampleRate)
+    }
+
+    var selectedFFTPreset: DSPFFTPreset {
+        get { fftPreset }
+        set { selectFFTPreset(newValue) }
+    }
+
+    var compactLatencyText: String? {
+        latencyMetrics.map { Self.formatCompactLatency($0) }
+    }
+
+    var latencyBreakdownText: String? {
+        latencyMetrics.map { Self.formatLatencyBreakdown($0) }
+    }
+
+    var fftPresetHelpText: String {
+        let sampleRate =
+            activeOutputDevice?.sampleRate
+            ?? loadedAudioFile?.sampleRate
+            ?? StereoSTFTPipeline.defaultSampleRate
+        let resolvedRate = sampleRate > 0 ? sampleRate : StereoSTFTPipeline.defaultSampleRate
+        return Self.formatFFTPresetHelp(preset: fftPreset, sampleRate: resolvedRate)
+    }
+
+    var isLatencyTimerActive: Bool {
+        latencyTimer.isActive
     }
 
     var activeSourceName: String? {
@@ -763,7 +812,7 @@ final class PhaslitViewModel {
         statusNotice = nil
         coordinator.stopLiveCapture()
         engineState = engine.state
-        syncEngineSideEffects()
+        refreshInputState()
     }
 
     func toggleCapture() {
@@ -772,6 +821,23 @@ final class PhaslitViewModel {
         } else {
             start()
         }
+    }
+
+    /// Switches the STFT FFT / hop size preset, reinitializing any active engine safely and persisting the choice.
+    func selectFFTPreset(_ preset: DSPFFTPreset) {
+        guard preset != fftPreset else {
+            return
+        }
+        errorMessage = nil
+        errorRecoverySuggestion = nil
+        do {
+            try coordinator.updateDSPConfiguration(preset.configuration)
+            fftPreset = preset
+            persistSettings()
+        } catch {
+            presentError(error)
+        }
+        refreshInputState()
     }
 
     // MARK: - Input Mode & File Playback
@@ -870,6 +936,7 @@ final class PhaslitViewModel {
         let clamped = AudioFilePlaybackSpeed.clamped(rate)
         coordinator.setFilePlaybackRate(clamped)
         filePlaybackRate = fileEngine.playbackRate
+        pollLatencyMetrics()
     }
 
     func resetPlaybackRate() {
@@ -1004,6 +1071,14 @@ final class PhaslitViewModel {
         return min(max(time, 0), playbackDuration)
     }
 
+    /// Refreshes `latencyMetrics` from the active engine.
+    func pollLatencyMetrics() {
+        let next = coordinator.currentLatencyMetrics
+        if latencyMetrics != next {
+            latencyMetrics = next
+        }
+    }
+
     /// Re-reads authoritative engine state after a user action or asynchronous event.
     private func refreshInputState() {
         let previousMode = inputMode
@@ -1017,7 +1092,9 @@ final class PhaslitViewModel {
         if !isSeeking {
             playbackCurrentTime = filePlaybackState.loadedFile == nil ? 0 : fileEngine.currentTime
         }
+        pollLatencyMetrics()
         updatePositionTimer()
+        updateLatencyTimer()
         syncEngineSideEffects()
         if inputMode != previousMode {
             persistSettings()
@@ -1034,6 +1111,16 @@ final class PhaslitViewModel {
         }
     }
 
+    private func updateLatencyTimer() {
+        if isRunning {
+            latencyTimer.start(interval: Self.latencyPollingInterval) { [weak self] in
+                self?.pollLatencyMetrics()
+            }
+        } else {
+            latencyTimer.stop()
+        }
+    }
+
     func dismissError() {
         errorMessage = nil
         errorRecoverySuggestion = nil
@@ -1046,11 +1133,13 @@ final class PhaslitViewModel {
     /// Synchronously stops capture and observers during application termination so no tap remains muted.
     func shutdown() {
         positionTimer.stop()
+        latencyTimer.stop()
         stopObservingProcesses()
         coordinator.shutdown()
         engineState = .stopped
         filePlaybackState = .idle
         playbackCurrentTime = 0
+        latencyMetrics = nil
         isSeeking = false
         loopState.clear()
         syncEngineSideEffects()
@@ -1085,6 +1174,8 @@ final class PhaslitViewModel {
             statusNotice = "「\(process.name)」が終了したため、キャプチャを停止しました。"
             refreshProcesses()
         }
+        pollLatencyMetrics()
+        updateLatencyTimer()
         syncEngineSideEffects()
     }
 
@@ -1233,6 +1324,83 @@ final class PhaslitViewModel {
         return String(format: "%.1f kHz", kHz)
     }
 
+    static func formatLatencyMilliseconds(_ seconds: TimeInterval) -> String {
+        let clamped = (seconds.isFinite && seconds > 0) ? seconds : 0
+        return String(format: "%.1f ms", clamped * 1_000.0)
+    }
+
+    static func formatCompactLatency(_ metrics: AudioLatencyMetrics) -> String {
+        let roundedMs = Int((max(0, metrics.primaryLatencySeconds) * 1_000.0).rounded())
+        switch metrics {
+        case .liveCapture:
+            return "+\(roundedMs) ms"
+        case .filePlayback:
+            return "出力遅延 \(roundedMs) ms"
+        }
+    }
+
+    static func formatLatencyBreakdown(_ metrics: AudioLatencyMetrics) -> String {
+        switch metrics {
+        case .liveCapture(let live):
+            let totalMs = formatLatencyMilliseconds(live.totalAddedLatencySeconds)
+            let dspMs = formatLatencyMilliseconds(live.dspLatencySeconds)
+            let ioMs = formatLatencyMilliseconds(live.audioIOBufferLatencySeconds)
+            let outputMs = formatLatencyMilliseconds(live.outputDeviceLatencySeconds)
+            let sourceKind = live.isMeasured ? "実測" : "推定"
+            let ioDetail: String
+            if live.ioBufferFrameSize > 0 {
+                ioDetail = "（\(sourceKind) / \(live.ioBufferFrameSize) frames）"
+            } else {
+                ioDetail = "（\(sourceKind)）"
+            }
+            return [
+                "Phaslit 付加レイテンシー: +\(totalMs)",
+                "・DSP (STFT \(live.fftSize)): \(dspMs)",
+                "・Audio I/O バッファ: \(ioMs)\(ioDetail)",
+                "・出力デバイス遅延（参考）: \(outputMs)",
+            ].joined(separator: "\n")
+
+        case .filePlayback(let file):
+            let totalMs = formatLatencyMilliseconds(file.totalOutputLatencySeconds)
+            let dspMs = formatLatencyMilliseconds(file.dspLatencySeconds)
+            let timePitchMs = formatLatencyMilliseconds(file.timePitchLatencySeconds)
+            let timePitchDetail = file.isTimePitchActive ? "" : "（バイパス中）"
+            let outputMs = formatLatencyMilliseconds(file.outputPresentationLatencySeconds)
+            return [
+                "ファイル再生 出力レイテンシー: \(totalMs)",
+                "・DSP (STFT \(file.fftSize)): \(dspMs)",
+                "・速度変換 (TimePitch): \(timePitchMs)\(timePitchDetail)",
+                "・出力デバイス提示遅延: \(outputMs)",
+            ].joined(separator: "\n")
+        }
+    }
+
+    static func formatFFTPresetLabel(_ preset: DSPFFTPreset) -> String {
+        switch preset {
+        case .standard:
+            return "標準 (2048)"
+        case .lowLatency:
+            return "低遅延 (1024)"
+        }
+    }
+
+    static func formatFFTPresetHelp(preset: DSPFFTPreset, sampleRate: Double) -> String {
+        let validRate = (sampleRate.isFinite && sampleRate > 0) ? sampleRate : StereoSTFTPipeline.defaultSampleRate
+        let rateLabel = formatSampleRate(validRate)
+        let standardMs = formatLatencyMilliseconds(DSPFFTPreset.standard.latencySeconds(at: validRate))
+        let lowLatencyMs = formatLatencyMilliseconds(DSPFFTPreset.lowLatency.latencySeconds(at: validRate))
+        let currentSummary =
+            preset == .standard
+            ? "現在: 標準（周波数分解能重視）"
+            : "現在: 低遅延（リアルタイム応答重視）"
+        return [
+            "STFT FFT サイズ切替（75% オーバーラップ維持）",
+            "・標準 (2048 / Hop 512): DSP 遅延 \(standardMs) @ \(rateLabel)",
+            "・低遅延 (1024 / Hop 256): DSP 遅延 \(lowLatencyMs) @ \(rateLabel)",
+            currentSummary,
+        ].joined(separator: "\n")
+    }
+
     static func formatReconfiguredNotice(
         reason: AudioReconfigurationReason,
         outputDevice: AudioOutputDevice
@@ -1253,6 +1421,8 @@ final class PhaslitViewModel {
             return "サンプルレート変更に合わせて「\(outputDevice.name)」\(rateSuffix)で再初期化しました。"
         case .streamConfigurationChanged:
             return "オーディオ構成の変化に合わせて「\(outputDevice.name)」\(rateSuffix)で再初期化しました。"
+        case .dspConfigurationChanged:
+            return "FFT サイズ変更に合わせて「\(outputDevice.name)」\(rateSuffix)で再初期化しました。"
         }
     }
 
@@ -1308,7 +1478,8 @@ final class PhaslitViewModel {
             menuBarResidentEnabled: isMenuBarResidentEnabled,
             hideDockIconWhenWindowClosed: hideDockIconWhenWindowClosed,
             inputMode: inputMode,
-            isFrequencyFilterExpanded: isFrequencyFilterExpanded
+            isFrequencyFilterExpanded: isFrequencyFilterExpanded,
+            fftPreset: fftPreset
         )
         settingsStore.save(snapshot)
     }

@@ -44,6 +44,10 @@ struct MenuBarMenuContentView: View {
             }
         }
 
+        if let compactLatency = viewModel.compactLatencyText {
+            Text("遅延: \(compactLatency)")
+        }
+
         if viewModel.shouldShowPermissionGuidance {
             Text("音声キャプチャ権限が必要です")
         } else if let errorMessage = viewModel.errorMessage {

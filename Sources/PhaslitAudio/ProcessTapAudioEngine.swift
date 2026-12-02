@@ -1,3 +1,4 @@
+import CPhaslitAtomics
 import CoreAudio
 import Foundation
 import PhaslitDSP
@@ -6,14 +7,34 @@ import PhaslitDSP
 public protocol AudioPassthroughSession: AnyObject, Sendable {
     /// Output device currently receiving the passthrough audio.
     var outputDevice: AudioOutputDevice { get }
+    /// Live latency metrics for this session, or `nil` when unavailable.
+    var latencyMetrics: LiveCaptureLatencyMetrics? { get }
     /// Stops audio I/O and releases all underlying resources (IOProc, Aggregate Device, Process Tap).
     /// Must be safe to call multiple times (idempotent).
     func teardown()
 }
 
+extension AudioPassthroughSession {
+    public var latencyMetrics: LiveCaptureLatencyMetrics? {
+        nil
+    }
+}
+
 /// Backend responsible for creating Core Audio Process Tap passthrough sessions.
 public protocol AudioPassthroughBackend: Sendable {
+    /// Active STFT / DSP configuration used for newly created sessions.
+    var dspConfiguration: DSPConfiguration { get }
+    /// Updates the STFT / DSP configuration used for subsequent sessions.
+    func updateDSPConfiguration(_ configuration: DSPConfiguration)
     func startSession(for source: AudioCaptureSource) throws -> any AudioPassthroughSession
+}
+
+extension AudioPassthroughBackend {
+    public var dspConfiguration: DSPConfiguration {
+        DSPConfiguration()
+    }
+
+    public func updateDSPConfiguration(_ configuration: DSPConfiguration) {}
 }
 
 /// Manages the lifecycle of Core Audio Process Tap passthrough playback.
@@ -115,6 +136,56 @@ public final class ProcessTapAudioEngine: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return currentState
+    }
+
+    /// Active STFT / DSP configuration used by this engine.
+    public var dspConfiguration: DSPConfiguration {
+        backend.dspConfiguration
+    }
+
+    /// Latest latency metrics for the active capture session, or `nil` when not running.
+    public var latencyMetrics: LiveCaptureLatencyMetrics? {
+        lock.lock()
+        let session = activeSession
+        let isRunning = currentState.isRunning
+        lock.unlock()
+        guard isRunning else {
+            return nil
+        }
+        return session?.latencyMetrics
+    }
+
+    /// Updates the STFT / DSP configuration (such as FFT / hop size) and safely reinitializes
+    /// the active capture session when running or reconfiguring.
+    public func updateDSPConfiguration(_ configuration: DSPConfiguration) throws {
+        guard configuration.supportsPerfectReconstruction else {
+            throw AudioCaptureError.unsupportedAudioFormat(
+                description:
+                    "Invalid DSP configuration (fftSize: \(configuration.fftSize), hopSize: \(configuration.hopSize))"
+            )
+        }
+        let previous = backend.dspConfiguration
+        guard configuration != previous else {
+            return
+        }
+
+        lock.lock()
+        let sourceToRestart = activeSource
+        let wasActive = currentState.isActive
+        lock.unlock()
+
+        backend.updateDSPConfiguration(configuration)
+
+        guard wasActive, let source = sourceToRestart else {
+            return
+        }
+
+        do {
+            _ = try start(source: source)
+        } catch {
+            backend.updateDSPConfiguration(previous)
+            throw error
+        }
     }
 
     /// Starts audio passthrough for the specified source.
@@ -493,38 +564,61 @@ public final class ProcessTapAudioEngine: @unchecked Sendable {
 /// completes in `CoreAudioPassthroughSession.teardown()` or setup rollback.
 private struct PassthroughRenderContext {
     let layout: PassthroughLayout
+    let sampleRate: Double
     let pipeline: Unmanaged<StereoSTFTPipeline>
     let scratch: Unmanaged<StereoRenderScratch>
+    let latencySnapshot: UnsafeMutablePointer<PhaslitAtomicLatencySnapshot>
 }
 
 /// C-compatible Core Audio IOProc callback executing on the real-time audio thread.
 private let passthroughIOProc: AudioDeviceIOProc = {
-    _, _, inInputData, _, outOutputData, _, inClientData in
+    _, _, inInputData, inInputTime, outOutputData, inOutputTime, inClientData in
     guard let inClientData else {
         return noErr
     }
     let context = inClientData.assumingMemoryBound(to: PassthroughRenderContext.self)
-    AudioBufferRouter.routeWithPipeline(
+    let routedFrames = AudioBufferRouter.routeWithPipeline(
         input: inInputData,
         output: outOutputData,
         layout: context.pointee.layout,
         pipeline: context.pointee.pipeline.takeUnretainedValue(),
         scratch: context.pointee.scratch.takeUnretainedValue()
     )
+    let inFlags = inInputTime.pointee.mFlags
+    let outFlags = inOutputTime.pointee.mFlags
+    if inFlags.contains(.sampleTimeValid) && outFlags.contains(.sampleTimeValid) {
+        let deltaFrames = inOutputTime.pointee.mSampleTime - inInputTime.pointee.mSampleTime
+        if deltaFrames.isFinite && deltaFrames >= 0 {
+            phaslit_atomic_latency_store(
+                context.pointee.latencySnapshot,
+                deltaFrames,
+                context.pointee.sampleRate,
+                UInt32(max(0, routedFrames)),
+                true
+            )
+        }
+    }
     return noErr
 }
 
 /// Live Core Audio Process Tap + Aggregate Device backend.
-public final class CoreAudioPassthroughBackend: AudioPassthroughBackend {
-    public let dspConfiguration: DSPConfiguration
-    private let spectralProcessorFactory: @Sendable (Double) -> (any StereoSpectralProcessor)?
+public final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unchecked Sendable {
+    private let configLock = NSLock()
+    private var currentDSPConfiguration: DSPConfiguration
+    private let spectralProcessorFactory: @Sendable (DSPConfiguration, Double) -> (any StereoSpectralProcessor)?
+
+    public var dspConfiguration: DSPConfiguration {
+        configLock.lock()
+        defer { configLock.unlock() }
+        return currentDSPConfiguration
+    }
 
     public init(
         dspConfiguration: DSPConfiguration = DSPConfiguration(),
         spectralProcessor: (any StereoSpectralProcessor)? = nil
     ) {
-        self.dspConfiguration = dspConfiguration
-        self.spectralProcessorFactory = { _ in spectralProcessor }
+        self.currentDSPConfiguration = dspConfiguration
+        self.spectralProcessorFactory = { _, _ in spectralProcessor }
     }
 
     /// Creates a backend that constructs a fresh `SpatialIsolationProcessor` bound to
@@ -535,11 +629,11 @@ public final class CoreAudioPassthroughBackend: AudioPassthroughBackend {
         smoothingFactor: Float = SpatialIsolationProcessor.defaultSmoothingFactor,
         spectrumBuffer: SpatialSpectrumBuffer? = nil
     ) {
-        self.dspConfiguration = dspConfiguration
-        self.spectralProcessorFactory = { sampleRate in
+        self.currentDSPConfiguration = dspConfiguration
+        self.spectralProcessorFactory = { configuration, sampleRate in
             let analyzer = spectrumBuffer.map {
                 SpatialSpectrumAnalyzer(
-                    fftSize: dspConfiguration.fftSize,
+                    fftSize: configuration.fftSize,
                     sampleRate: sampleRate,
                     buffer: $0
                 )
@@ -548,18 +642,26 @@ public final class CoreAudioPassthroughBackend: AudioPassthroughBackend {
                 parameterStore: parameterStore,
                 smoothingFactor: smoothingFactor,
                 spectrumAnalyzer: analyzer,
-                fftSize: dspConfiguration.fftSize
+                fftSize: configuration.fftSize
             )
         }
     }
 
-    func makeSpectralProcessor(sampleRate: Double = StereoSTFTPipeline.defaultSampleRate)
-        -> (any StereoSpectralProcessor)?
-    {
-        spectralProcessorFactory(sampleRate)
+    public func updateDSPConfiguration(_ configuration: DSPConfiguration) {
+        configLock.lock()
+        currentDSPConfiguration = configuration
+        configLock.unlock()
+    }
+
+    func makeSpectralProcessor(
+        sampleRate: Double = StereoSTFTPipeline.defaultSampleRate
+    ) -> (any StereoSpectralProcessor)? {
+        spectralProcessorFactory(dspConfiguration, sampleRate)
     }
 
     public func startSession(for source: AudioCaptureSource) throws -> any AudioPassthroughSession {
+        let activeDSPConfig = dspConfiguration
+
         // Query default output device first (also ensures a HAL client connection exists for self-PID lookup).
         let baseOutputDevice = try CoreAudioHAL.defaultOutputDevice()
         guard CoreAudioHAL.isDeviceAlive(baseOutputDevice.id) else {
@@ -585,6 +687,7 @@ public final class CoreAudioPassthroughBackend: AudioPassthroughBackend {
         var aggregateDeviceID = AudioDeviceID(kAudioObjectUnknown)
         var ioProcID: AudioDeviceIOProcID?
         var renderContext: UnsafeMutablePointer<PassthroughRenderContext>?
+        let latencySnapshotBox = AtomicLatencySnapshotBox()
         var didStartIO = false
 
         func rollback() {
@@ -657,19 +760,26 @@ public final class CoreAudioPassthroughBackend: AudioPassthroughBackend {
             let resolvedSampleRate =
                 outputFormat.mSampleRate > 0 ? outputFormat.mSampleRate : baseOutputDevice.sampleRate
 
-            let pipeline = try StereoSTFTPipeline(
-                configuration: dspConfiguration,
-                sampleRate: resolvedSampleRate,
-                spectralProcessor: makeSpectralProcessor(sampleRate: resolvedSampleRate)
+            let halLatencyInfo = CoreAudioHAL.deviceLatencyInfo(
+                for: aggregateDeviceID,
+                fallbackSampleRate: resolvedSampleRate
             )
-            let scratch = StereoRenderScratch(capacity: max(4096, dspConfiguration.fftSize * 2))
+
+            let pipeline = try StereoSTFTPipeline(
+                configuration: activeDSPConfig,
+                sampleRate: resolvedSampleRate,
+                spectralProcessor: spectralProcessorFactory(activeDSPConfig, resolvedSampleRate)
+            )
+            let scratch = StereoRenderScratch(capacity: max(4096, activeDSPConfig.fftSize * 2))
 
             let allocatedContext = UnsafeMutablePointer<PassthroughRenderContext>.allocate(capacity: 1)
             allocatedContext.initialize(
                 to: PassthroughRenderContext(
                     layout: layout,
+                    sampleRate: resolvedSampleRate,
                     pipeline: Unmanaged.passRetained(pipeline),
-                    scratch: Unmanaged.passRetained(scratch)
+                    scratch: Unmanaged.passRetained(scratch),
+                    latencySnapshot: latencySnapshotBox.pointer
                 )
             )
             renderContext = allocatedContext
@@ -701,6 +811,9 @@ public final class CoreAudioPassthroughBackend: AudioPassthroughBackend {
 
             return CoreAudioPassthroughSession(
                 outputDevice: activeOutputDevice,
+                dspConfiguration: activeDSPConfig,
+                halLatencyInfo: halLatencyInfo,
+                latencySnapshotBox: latencySnapshotBox,
                 tapID: tapID,
                 aggregateDeviceID: aggregateDeviceID,
                 ioProcID: createdIOProcID,
@@ -794,6 +907,9 @@ public final class CoreAudioPassthroughBackend: AudioPassthroughBackend {
 /// Owns live Core Audio handles for an active passthrough session and tears them down deterministically.
 private final class CoreAudioPassthroughSession: AudioPassthroughSession, @unchecked Sendable {
     let outputDevice: AudioOutputDevice
+    private let dspConfiguration: DSPConfiguration
+    private let halLatencyInfo: CoreAudioDeviceLatencyInfo
+    private let latencySnapshotBox: AtomicLatencySnapshotBox
 
     private let lock = NSLock()
     private var tapID: AudioObjectID
@@ -804,16 +920,38 @@ private final class CoreAudioPassthroughSession: AudioPassthroughSession, @unche
 
     init(
         outputDevice: AudioOutputDevice,
+        dspConfiguration: DSPConfiguration,
+        halLatencyInfo: CoreAudioDeviceLatencyInfo,
+        latencySnapshotBox: AtomicLatencySnapshotBox,
         tapID: AudioObjectID,
         aggregateDeviceID: AudioDeviceID,
         ioProcID: AudioDeviceIOProcID,
         renderContext: UnsafeMutablePointer<PassthroughRenderContext>
     ) {
         self.outputDevice = outputDevice
+        self.dspConfiguration = dspConfiguration
+        self.halLatencyInfo = halLatencyInfo
+        self.latencySnapshotBox = latencySnapshotBox
         self.tapID = tapID
         self.aggregateDeviceID = aggregateDeviceID
         self.ioProcID = ioProcID
         self.renderContext = renderContext
+    }
+
+    var latencyMetrics: LiveCaptureLatencyMetrics? {
+        lock.lock()
+        let active = !isTornDown
+        lock.unlock()
+        guard active else {
+            return nil
+        }
+        let measured = latencySnapshotBox.tryLoad()
+        return AudioLatencyCalculator.liveCaptureMetrics(
+            fftSize: dspConfiguration.fftSize,
+            sampleRate: outputDevice.sampleRate,
+            halInfo: halLatencyInfo,
+            measuredSnapshot: measured
+        )
     }
 
     deinit {

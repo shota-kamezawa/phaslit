@@ -1,5 +1,6 @@
 import AVFAudio
 import Foundation
+import PhaslitDSP
 
 /// Metadata describing a successfully opened local audio file.
 public struct AudioFileMetadata: Equatable, Sendable {
@@ -479,6 +480,10 @@ public protocol AudioFilePlaybackBackend: AnyObject, Sendable {
     var playbackRate: Float { get }
     /// Active A-B loop interval, or `nil` when looping is disabled.
     var loopRange: AudioFileLoopRange? { get }
+    /// Active STFT / DSP configuration used by the playback graph.
+    var dspConfiguration: DSPConfiguration { get }
+    /// Current output pipeline latency metrics, or `nil` when playback is inactive.
+    var latencyMetrics: FilePlaybackLatencyMetrics? { get }
 
     func setEventHandler(_ handler: (@Sendable (AudioFilePlaybackEvent) -> Void)?)
     /// Validates and loads `url`. A failure leaves any previously loaded file untouched.
@@ -492,8 +497,22 @@ public protocol AudioFilePlaybackBackend: AnyObject, Sendable {
     func setPlaybackRate(_ rate: Float)
     /// Applies or clears (`nil`) the active A-B loop interval.
     func setLoopRange(_ range: AudioFileLoopRange?) throws
+    /// Updates the STFT / DSP configuration and reinitializes the audio graph safely if active.
+    func updateDSPConfiguration(_ configuration: DSPConfiguration) throws
     /// Stops playback and releases audio I/O resources while keeping the loaded file metadata.
     func releasePlaybackResources()
     /// Stops everything and releases the file and engine, returning to `.idle`.
     func unloadFile()
+}
+
+extension AudioFilePlaybackBackend {
+    public var dspConfiguration: DSPConfiguration {
+        DSPConfiguration()
+    }
+
+    public var latencyMetrics: FilePlaybackLatencyMetrics? {
+        nil
+    }
+
+    public func updateDSPConfiguration(_ configuration: DSPConfiguration) throws {}
 }

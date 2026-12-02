@@ -469,6 +469,54 @@ struct ProcessTapAudioEngineTests {
         #expect(backend.createdSessions.count == 1)
         #expect(engine.state == .stopped)
     }
+
+    @Test("Switching DSPConfiguration reinitializes active capture session and updates latency metrics")
+    func updateDSPConfigurationReinitializesActiveSession() throws {
+        let outputDevice = AudioOutputDevice(id: 42, uid: "BuiltInSpeaker", name: "Speakers", sampleRate: 48_000)
+        let backend = MockPassthroughBackend(outputDevice: outputDevice)
+        let engine = ProcessTapAudioEngine(backend: backend)
+
+        #expect(engine.dspConfiguration == .standard)
+        #expect(engine.latencyMetrics == nil)
+
+        // Updating while stopped updates configuration without starting a session.
+        try engine.updateDSPConfiguration(.lowLatency)
+        #expect(engine.dspConfiguration == .lowLatency)
+        #expect(backend.createdSessions.isEmpty)
+
+        // Start session with low-latency preset (FFT 1024).
+        try engine.start(source: .systemAudio)
+        #expect(backend.createdSessions.count == 1)
+        let lowMetrics = try #require(engine.latencyMetrics)
+        #expect(lowMetrics.fftSize == 1024)
+
+        // Switch back to standard preset (FFT 2048) while running -> previous session torn down,
+        // new session started cleanly, and latency increases by ~21.33 ms.
+        try engine.updateDSPConfiguration(.standard)
+        #expect(backend.createdSessions.count == 2)
+        #expect(backend.createdSessions[0].teardownCount == 1)
+        #expect(backend.createdSessions[1].teardownCount == 0)
+        #expect(engine.state == .running(source: .systemAudio, outputDevice: outputDevice))
+        let stdMetrics = try #require(engine.latencyMetrics)
+        #expect(stdMetrics.fftSize == 2048)
+        let deltaMs = (stdMetrics.totalAddedLatencySeconds - lowMetrics.totalAddedLatencySeconds) * 1_000.0
+        #expect(abs(deltaMs - 21.333_333) < 1e-3)
+
+        // Failed restart rolls back backend configuration.
+        backend.nextError = AudioCaptureError.ioStartFailed(status: -1)
+        #expect(throws: AudioCaptureError.ioStartFailed(status: -1)) {
+            try engine.updateDSPConfiguration(.lowLatency)
+        }
+        #expect(engine.dspConfiguration == .standard)
+        #expect(engine.state == .stopped)
+        #expect(engine.latencyMetrics == nil)
+
+        // Invalid DSP configuration is rejected without altering current configuration.
+        #expect(throws: AudioCaptureError.self) {
+            try engine.updateDSPConfiguration(DSPConfiguration(fftSize: 1000, hopSize: 256))
+        }
+        #expect(engine.dspConfiguration == .standard)
+    }
 }
 
 // MARK: - Mocks
@@ -563,6 +611,7 @@ private final class MockSessionMonitorFactory: AudioSessionMonitorFactory, @unch
 
 private final class MockPassthroughSession: AudioPassthroughSession, @unchecked Sendable {
     let outputDevice: AudioOutputDevice
+    let latencyMetrics: LiveCaptureLatencyMetrics?
     private let lock = NSLock()
     private var _teardownCount = 0
 
@@ -572,8 +621,18 @@ private final class MockPassthroughSession: AudioPassthroughSession, @unchecked 
         return _teardownCount
     }
 
-    init(outputDevice: AudioOutputDevice) {
+    init(outputDevice: AudioOutputDevice, dspConfiguration: DSPConfiguration = .standard) {
         self.outputDevice = outputDevice
+        let rate = outputDevice.sampleRate > 0 ? outputDevice.sampleRate : 48_000.0
+        self.latencyMetrics = LiveCaptureLatencyMetrics(
+            dspLatencySeconds: dspConfiguration.latencySeconds(at: rate),
+            audioIOBufferLatencySeconds: 1096.0 / rate,
+            outputDeviceLatencySeconds: 494.0 / rate,
+            sampleRate: rate,
+            fftSize: dspConfiguration.fftSize,
+            ioBufferFrameSize: 512,
+            isMeasured: true
+        )
     }
 
     func teardown() {
@@ -586,10 +645,23 @@ private final class MockPassthroughSession: AudioPassthroughSession, @unchecked 
 private final class MockPassthroughBackend: AudioPassthroughBackend, @unchecked Sendable {
     private let lock = NSLock()
     private var _outputDevice: AudioOutputDevice
+    private var _dspConfiguration: DSPConfiguration = .standard
     private var _createdSessions: [MockPassthroughSession] = []
     private var _nextError: (any Error)?
     private var _queuedErrors: [AudioCaptureError] = []
     private var _startAttemptCount = 0
+
+    var dspConfiguration: DSPConfiguration {
+        lock.lock()
+        defer { lock.unlock() }
+        return _dspConfiguration
+    }
+
+    func updateDSPConfiguration(_ configuration: DSPConfiguration) {
+        lock.lock()
+        _dspConfiguration = configuration
+        lock.unlock()
+    }
 
     var outputDevice: AudioOutputDevice {
         get {
@@ -657,7 +729,10 @@ private final class MockPassthroughBackend: AudioPassthroughBackend, @unchecked 
             _nextError = nil
             throw error
         }
-        let session = MockPassthroughSession(outputDevice: _outputDevice)
+        let session = MockPassthroughSession(
+            outputDevice: _outputDevice,
+            dspConfiguration: _dspConfiguration
+        )
         _createdSessions.append(session)
         return session
     }

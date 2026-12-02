@@ -394,6 +394,18 @@ private final class LayoutTestLiveSession: AudioPassthroughSession, @unchecked S
         sampleRate: 48_000
     )
 
+    var latencyMetrics: LiveCaptureLatencyMetrics? {
+        LiveCaptureLatencyMetrics(
+            dspLatencySeconds: 2048.0 / 48_000.0,
+            audioIOBufferLatencySeconds: 1096.0 / 48_000.0,
+            outputDeviceLatencySeconds: 494.0 / 48_000.0,
+            sampleRate: 48_000.0,
+            fftSize: 2048,
+            ioBufferFrameSize: 512,
+            isMeasured: true
+        )
+    }
+
     func teardown() {}
 }
 
@@ -430,6 +442,25 @@ private final class LayoutTestFileBackend: AudioFilePlaybackBackend, @unchecked 
         lock.lock()
         defer { lock.unlock() }
         return currentLoopRange
+    }
+
+    var latencyMetrics: FilePlaybackLatencyMetrics? {
+        lock.lock()
+        let playing = currentState.isPlaying
+        let rate = currentRate
+        lock.unlock()
+        guard playing else {
+            return nil
+        }
+        let bypassed = AudioFilePlaybackSpeed.isDefault(rate)
+        return AudioLatencyCalculator.filePlaybackMetrics(
+            fftSize: 2048,
+            sampleRate: 48_000.0,
+            dspLatencySeconds: 2048.0 / 48_000.0,
+            timePitchLatencySeconds: bypassed ? 0.0 : 0.09,
+            isTimePitchBypassed: bypassed,
+            outputPresentationLatencySeconds: 0.005
+        )
     }
 
     func setEventHandler(_ handler: (@Sendable (AudioFilePlaybackEvent) -> Void)?) {

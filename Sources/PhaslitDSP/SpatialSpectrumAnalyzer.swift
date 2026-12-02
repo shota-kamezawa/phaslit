@@ -13,6 +13,8 @@ public final class SpatialSpectrumAnalyzer: @unchecked Sendable {
 
     private static let silenceEnergyFloor: Float = 1e-20
     private static let powerSnapFloor: Float = 1e-12
+    private static let referenceHopDuration: Double =
+        Double(DSPConfiguration.defaultHopSize) / StereoSTFTPipeline.defaultSampleRate
 
     private struct BandMapping {
         let startBin: Int
@@ -38,6 +40,10 @@ public final class SpatialSpectrumAnalyzer: @unchecked Sendable {
     private let framePowerGrid: UnsafeMutablePointer<Float>
     private let smoothedPowerGrid: UnsafeMutablePointer<Float>
     private var wasConsumerActive: Bool = false
+    private var cachedSmoothingHopSize: Int = 0
+    private var cachedSmoothingSampleRate: Double = 0.0
+    private var cachedEffectiveAttackFactor: Float
+    private var cachedEffectiveReleaseFactor: Float
 
     public init(
         fftSize: Int = DSPConfiguration.defaultFFTSize,
@@ -61,10 +67,14 @@ public final class SpatialSpectrumAnalyzer: @unchecked Sendable {
         self.cellCount = cellCount
         self.precomputedFFTSize = validFFTSize
         self.sampleRate = validSampleRate
-        self.attackFactor =
+        let resolvedAttack =
             attackFactor.isFinite ? min(max(attackFactor, 0.01), 1.0) : Self.defaultAttackFactor
-        self.releaseFactor =
+        let resolvedRelease =
             releaseFactor.isFinite ? min(max(releaseFactor, 0.01), 1.0) : Self.defaultReleaseFactor
+        self.attackFactor = resolvedAttack
+        self.releaseFactor = resolvedRelease
+        self.cachedEffectiveAttackFactor = resolvedAttack
+        self.cachedEffectiveReleaseFactor = resolvedRelease
 
         let maxBinCount = validFFTSize / 2 + 1
         self.covarianceEstimator = StereoCovarianceEstimator(maxBinCount: maxBinCount)
@@ -209,8 +219,10 @@ public final class SpatialSpectrumAnalyzer: @unchecked Sendable {
         }
 
         let config = configuration
-        let attack = attackFactor
-        let release = releaseFactor
+        let (attack, release) = resolveEffectiveSmoothingFactors(
+            hopSize: spectrum.hopSize,
+            sampleRate: spectrum.sampleRate
+        )
         let sampleRate = spectrum.sampleRate
 
         buffer.writeRealtime { cells in
@@ -252,6 +264,43 @@ public final class SpatialSpectrumAnalyzer: @unchecked Sendable {
             }
             return (sampleRate: currentSampleRate, peakNormalizedLevel: 0.0)
         }
+    }
+
+    @inline(__always)
+    private func resolveEffectiveSmoothingFactors(
+        hopSize: Int,
+        sampleRate: Double
+    ) -> (attack: Float, release: Float) {
+        if hopSize == cachedSmoothingHopSize && sampleRate == cachedSmoothingSampleRate {
+            return (cachedEffectiveAttackFactor, cachedEffectiveReleaseFactor)
+        }
+        cachedSmoothingHopSize = hopSize
+        cachedSmoothingSampleRate = sampleRate
+
+        guard hopSize > 0, sampleRate.isFinite, sampleRate > 0.0 else {
+            cachedEffectiveAttackFactor = attackFactor
+            cachedEffectiveReleaseFactor = releaseFactor
+            return (cachedEffectiveAttackFactor, cachedEffectiveReleaseFactor)
+        }
+
+        let hopDuration = Double(hopSize) / sampleRate
+        let ratio = hopDuration / Self.referenceHopDuration
+        cachedEffectiveAttackFactor = Self.scaledSmoothingFactor(base: attackFactor, hopRatio: ratio)
+        cachedEffectiveReleaseFactor = Self.scaledSmoothingFactor(base: releaseFactor, hopRatio: ratio)
+        return (cachedEffectiveAttackFactor, cachedEffectiveReleaseFactor)
+    }
+
+    @inline(__always)
+    private static func scaledSmoothingFactor(base: Float, hopRatio: Double) -> Float {
+        if base >= 1.0 || abs(hopRatio - 1.0) < 1e-6 {
+            return base
+        }
+        guard hopRatio.isFinite, hopRatio > 0.0 else {
+            return base
+        }
+        let clampedBase = min(max(Double(base), 0.01), 0.999_999)
+        let scaled = 1.0 - pow(1.0 - clampedBase, hopRatio)
+        return Float(min(max(scaled, 0.005), 1.0))
     }
 
     @inline(__always)

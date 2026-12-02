@@ -1,5 +1,6 @@
 import CoreAudio
 import Foundation
+import PhaslitDSP
 import Testing
 
 @testable import PhaslitAudio
@@ -192,12 +193,51 @@ struct AudioInputCoordinatorTests {
         #expect(liveBackend.createdSessions[0].teardownCount == 1)
         #expect(fileBackend.unloadCount >= 2)
     }
+
+    @Test("updateDSPConfiguration propagates to both engines and currentLatencyMetrics tracks active mode")
+    func updateDSPConfigurationAndCurrentLatencyMetrics() throws {
+        let liveBackend = MockCoordinatorLiveBackend()
+        let fileBackend = MockFilePlaybackBackend()
+        let coordinator = AudioInputCoordinator(
+            liveEngine: ProcessTapAudioEngine(backend: liveBackend),
+            fileEngine: AudioFilePlaybackEngine(backend: fileBackend)
+        )
+
+        #expect(coordinator.dspConfiguration == .standard)
+        #expect(coordinator.currentLatencyMetrics == nil)
+
+        _ = try coordinator.startLiveCapture(source: .systemAudio)
+        if case .liveCapture(let liveMetrics) = coordinator.currentLatencyMetrics {
+            #expect(liveMetrics.fftSize == 2048)
+        } else {
+            Issue.record("Expected liveCapture latency metrics while live capture is running")
+        }
+
+        try coordinator.updateDSPConfiguration(.lowLatency)
+        #expect(coordinator.liveEngine.dspConfiguration == .lowLatency)
+        #expect(coordinator.fileEngine.dspConfiguration == .lowLatency)
+        #expect(liveBackend.createdSessions.count == 2)
+        if case .liveCapture(let liveMetrics) = coordinator.currentLatencyMetrics {
+            #expect(liveMetrics.fftSize == 1024)
+        } else {
+            Issue.record("Expected updated liveCapture latency metrics after FFT switch")
+        }
+
+        _ = try coordinator.loadAudioFile(at: URL(fileURLWithPath: "/tmp/track.wav"))
+        try coordinator.playFile()
+        if case .filePlayback(let fileMetrics) = coordinator.currentLatencyMetrics {
+            #expect(fileMetrics.fftSize == 1024)
+        } else {
+            Issue.record("Expected filePlayback latency metrics while file playback is running")
+        }
+    }
 }
 
 // MARK: - Test Doubles
 
 private final class MockCoordinatorLiveSession: AudioPassthroughSession, @unchecked Sendable {
     let outputDevice: AudioOutputDevice
+    let latencyMetrics: LiveCaptureLatencyMetrics?
     private let lock = NSLock()
     private var _teardownCount = 0
 
@@ -207,8 +247,18 @@ private final class MockCoordinatorLiveSession: AudioPassthroughSession, @unchec
         return _teardownCount
     }
 
-    init(outputDevice: AudioOutputDevice) {
+    init(outputDevice: AudioOutputDevice, dspConfiguration: DSPConfiguration = .standard) {
         self.outputDevice = outputDevice
+        let rate = outputDevice.sampleRate > 0 ? outputDevice.sampleRate : 48_000.0
+        self.latencyMetrics = LiveCaptureLatencyMetrics(
+            dspLatencySeconds: dspConfiguration.latencySeconds(at: rate),
+            audioIOBufferLatencySeconds: 1096.0 / rate,
+            outputDeviceLatencySeconds: 494.0 / rate,
+            sampleRate: rate,
+            fftSize: dspConfiguration.fftSize,
+            ioBufferFrameSize: 512,
+            isMeasured: true
+        )
     }
 
     func teardown() {
@@ -220,7 +270,20 @@ private final class MockCoordinatorLiveSession: AudioPassthroughSession, @unchec
 
 private final class MockCoordinatorLiveBackend: AudioPassthroughBackend, @unchecked Sendable {
     private let lock = NSLock()
+    private var _dspConfiguration: DSPConfiguration = .standard
     private var _createdSessions: [MockCoordinatorLiveSession] = []
+
+    var dspConfiguration: DSPConfiguration {
+        lock.lock()
+        defer { lock.unlock() }
+        return _dspConfiguration
+    }
+
+    func updateDSPConfiguration(_ configuration: DSPConfiguration) {
+        lock.lock()
+        _dspConfiguration = configuration
+        lock.unlock()
+    }
 
     var createdSessions: [MockCoordinatorLiveSession] {
         lock.lock()
@@ -229,10 +292,12 @@ private final class MockCoordinatorLiveBackend: AudioPassthroughBackend, @unchec
     }
 
     func startSession(for source: AudioCaptureSource) throws -> any AudioPassthroughSession {
-        let session = MockCoordinatorLiveSession(
-            outputDevice: AudioOutputDevice(id: 50, uid: "TestOut", name: "TestOut", sampleRate: 48_000)
-        )
         lock.lock()
+        let config = _dspConfiguration
+        let session = MockCoordinatorLiveSession(
+            outputDevice: AudioOutputDevice(id: 50, uid: "TestOut", name: "TestOut", sampleRate: 48_000),
+            dspConfiguration: config
+        )
         _createdSessions.append(session)
         lock.unlock()
         return session

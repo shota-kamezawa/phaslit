@@ -133,6 +133,7 @@ struct PersistedAppSettings: Codable, Equatable, Sendable {
     var hideDockIconWhenWindowClosed: Bool
     var inputMode: AudioInputMode
     var isFrequencyFilterExpanded: Bool
+    var fftPreset: DSPFFTPreset
 
     init(
         schemaVersion: Int = PersistedAppSettings.currentSchemaVersion,
@@ -144,7 +145,8 @@ struct PersistedAppSettings: Codable, Equatable, Sendable {
         menuBarResidentEnabled: Bool = false,
         hideDockIconWhenWindowClosed: Bool = false,
         inputMode: AudioInputMode = .liveCapture,
-        isFrequencyFilterExpanded: Bool = true
+        isFrequencyFilterExpanded: Bool = true,
+        fftPreset: DSPFFTPreset = .standard
     ) {
         self.schemaVersion = schemaVersion
         self.parameters = parameters
@@ -162,6 +164,7 @@ struct PersistedAppSettings: Codable, Equatable, Sendable {
         self.hideDockIconWhenWindowClosed = hideDockIconWhenWindowClosed
         self.inputMode = inputMode
         self.isFrequencyFilterExpanded = isFrequencyFilterExpanded
+        self.fftPreset = fftPreset
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -175,6 +178,7 @@ struct PersistedAppSettings: Codable, Equatable, Sendable {
         case hideDockIconWhenWindowClosed
         case inputMode
         case isFrequencyFilterExpanded
+        case fftPreset
     }
 
     private struct LossyPresetEntry: Decodable {
@@ -220,6 +224,14 @@ struct PersistedAppSettings: Codable, Equatable, Sendable {
         }
         let decodedFrequencyFilterExpanded =
             (try? container.decodeIfPresent(Bool.self, forKey: .isFrequencyFilterExpanded)) ?? true
+        let decodedFFTPreset: DSPFFTPreset
+        if let rawPreset = try? container.decodeIfPresent(String.self, forKey: .fftPreset),
+            let parsedPreset = DSPFFTPreset(rawValue: rawPreset)
+        {
+            decodedFFTPreset = parsedPreset
+        } else {
+            decodedFFTPreset = .standard
+        }
 
         self.init(
             schemaVersion: decodedSchemaVersion,
@@ -231,7 +243,8 @@ struct PersistedAppSettings: Codable, Equatable, Sendable {
             menuBarResidentEnabled: decodedMenuBarResidentEnabled,
             hideDockIconWhenWindowClosed: decodedHideDockIconWhenWindowClosed,
             inputMode: decodedInputMode,
-            isFrequencyFilterExpanded: decodedFrequencyFilterExpanded
+            isFrequencyFilterExpanded: decodedFrequencyFilterExpanded,
+            fftPreset: decodedFFTPreset
         )
     }
 }

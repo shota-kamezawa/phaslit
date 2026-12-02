@@ -350,6 +350,100 @@ public enum CoreAudioHAL {
         return format
     }
 
+    // MARK: - Latency Properties
+
+    /// Reads the active I/O buffer size in frames (`kAudioDevicePropertyBufferFrameSize`).
+    public static func bufferFrameSize(
+        for deviceID: AudioDeviceID,
+        scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal
+    ) -> UInt32? {
+        readPODProperty(
+            objectID: deviceID,
+            selector: kAudioDevicePropertyBufferFrameSize,
+            scope: scope,
+            as: UInt32.self
+        )
+    }
+
+    /// Reads the device-level latency in frames (`kAudioDevicePropertyLatency`) for the given scope.
+    public static func deviceLatency(
+        for deviceID: AudioDeviceID,
+        scope: AudioObjectPropertyScope
+    ) -> UInt32? {
+        readPODProperty(
+            objectID: deviceID,
+            selector: kAudioDevicePropertyLatency,
+            scope: scope,
+            as: UInt32.self
+        )
+    }
+
+    /// Reads the device safety offset in frames (`kAudioDevicePropertySafetyOffset`) for the given scope.
+    public static func safetyOffset(
+        for deviceID: AudioDeviceID,
+        scope: AudioObjectPropertyScope
+    ) -> UInt32? {
+        readPODProperty(
+            objectID: deviceID,
+            selector: kAudioDevicePropertySafetyOffset,
+            scope: scope,
+            as: UInt32.self
+        )
+    }
+
+    /// Reads the stream-level latency in frames (`kAudioStreamPropertyLatency`) for a specific stream.
+    public static func streamLatency(for streamID: AudioStreamID) -> UInt32? {
+        readPODProperty(
+            objectID: streamID,
+            selector: kAudioStreamPropertyLatency,
+            scope: kAudioObjectPropertyScopeGlobal,
+            as: UInt32.self
+        )
+    }
+
+    /// Reads the maximum stream latency in frames across all streams of `deviceID` in `scope`.
+    public static func maxStreamLatency(
+        for deviceID: AudioDeviceID,
+        scope: AudioObjectPropertyScope
+    ) -> UInt32 {
+        let streams = streamIDs(for: deviceID, scope: scope)
+        var maximum: UInt32 = 0
+        for streamID in streams {
+            if let latency = streamLatency(for: streamID), latency > maximum {
+                maximum = latency
+            }
+        }
+        return maximum
+    }
+
+    /// Collects the HAL latency and buffering properties for `deviceID`.
+    public static func deviceLatencyInfo(
+        for deviceID: AudioDeviceID,
+        fallbackSampleRate: Double = 0
+    ) -> CoreAudioDeviceLatencyInfo {
+        let rate = nominalSampleRate(for: deviceID) ?? fallbackSampleRate
+        let bufferFrames =
+            bufferFrameSize(for: deviceID, scope: kAudioObjectPropertyScopeGlobal)
+            ?? bufferFrameSize(for: deviceID, scope: kAudioDevicePropertyScopeOutput)
+            ?? 0
+        let inDeviceLat = deviceLatency(for: deviceID, scope: kAudioDevicePropertyScopeInput) ?? 0
+        let inSafety = safetyOffset(for: deviceID, scope: kAudioDevicePropertyScopeInput) ?? 0
+        let inStreamLat = maxStreamLatency(for: deviceID, scope: kAudioDevicePropertyScopeInput)
+        let outDeviceLat = deviceLatency(for: deviceID, scope: kAudioDevicePropertyScopeOutput) ?? 0
+        let outSafety = safetyOffset(for: deviceID, scope: kAudioDevicePropertyScopeOutput) ?? 0
+        let outStreamLat = maxStreamLatency(for: deviceID, scope: kAudioDevicePropertyScopeOutput)
+        return CoreAudioDeviceLatencyInfo(
+            sampleRate: rate,
+            bufferFrameSize: bufferFrames,
+            inputDeviceLatency: inDeviceLat,
+            inputSafetyOffset: inSafety,
+            inputStreamLatency: inStreamLat,
+            outputDeviceLatency: outDeviceLat,
+            outputSafetyOffset: outSafety,
+            outputStreamLatency: outStreamLat
+        )
+    }
+
     // MARK: - Private Helpers
 
     private static func readCFStringProperty(
