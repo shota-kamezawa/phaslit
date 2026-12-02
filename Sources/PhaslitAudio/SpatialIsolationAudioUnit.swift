@@ -29,24 +29,40 @@ final class AtomicGenerationBox: @unchecked Sendable {
     }
 }
 
-/// Requests a DSP pipeline reset on the real-time thread of a `SpatialIsolationAudioUnit` without taking locks.
+/// Requests a DSP pipeline reset or de-click ramp on the real-time thread of a `SpatialIsolationAudioUnit` without
+/// taking locks.
 ///
-/// The reset is applied at the start of the next render cycle (for example after a seek or stop).
+/// Requests are picked up at the start of the next render cycle (for example after a seek, stop, loop wrap, or
+/// time-pitch bypass transition).
 public final class PipelineResetHandle: @unchecked Sendable {
-    private let box: AtomicGenerationBox
+    private let resetBox: AtomicGenerationBox
+    private let declickBox: AtomicGenerationBox
 
-    init(box: AtomicGenerationBox) {
-        self.box = box
+    init(resetBox: AtomicGenerationBox, declickBox: AtomicGenerationBox = AtomicGenerationBox()) {
+        self.resetBox = resetBox
+        self.declickBox = declickBox
     }
 
-    /// Signals the audio thread to clear STFT buffers and spectral processor state before its next render.
+    /// Signals the audio thread to clear STFT buffers and spectral processor state before its next render, followed by
+    /// a short raised-cosine fade-in once the pipeline latency clears.
     public func requestReset() {
-        box.increment()
+        resetBox.increment()
+    }
+
+    /// Signals the audio thread to apply a short raised-cosine dip ramp (fade-out then fade-in) to suppress clicks
+    /// across live graph transitions such as toggling time-stretch bypass.
+    public func requestDeclick() {
+        declickBox.increment()
     }
 
     /// Number of reset requests issued so far.
     var requestedGeneration: UInt64 {
-        box.currentGeneration
+        resetBox.currentGeneration
+    }
+
+    /// Number of de-click requests issued so far.
+    var requestedDeclickGeneration: UInt64 {
+        declickBox.currentGeneration
     }
 }
 
@@ -60,6 +76,14 @@ struct DSPAudioUnitRenderContext {
     var fallbackCapacity: Int
     let resetGeneration: UnsafeMutablePointer<PhaslitAtomicGeneration>
     var observedResetGeneration: UInt64
+    let declickGeneration: UnsafeMutablePointer<PhaslitAtomicGeneration>
+    var observedDeclickGeneration: UInt64
+    var fadeInDelayRemaining: Int
+    var fadeInIndex: Int
+    var fadeInLength: Int
+    var dipIndex: Int
+    var dipFadeOutLength: Int
+    var dipFadeInLength: Int
 }
 
 /// In-process effect audio unit running `StereoSTFTPipeline` (and the spatial isolation processor) in `AVAudioEngine`.
@@ -78,7 +102,8 @@ public final class SpatialIsolationAudioUnit: AUAudioUnit {
     private struct PendingConfiguration {
         let dspConfiguration: DSPConfiguration
         let spectralProcessorFactory: @Sendable (Double) -> (any StereoSpectralProcessor)?
-        let generationBox: AtomicGenerationBox
+        let resetBox: AtomicGenerationBox
+        let declickBox: AtomicGenerationBox
     }
 
     private static let factoryLock = NSLock()
@@ -106,12 +131,14 @@ public final class SpatialIsolationAudioUnit: AUAudioUnit {
         factoryLock.lock()
         defer { factoryLock.unlock() }
 
-        let box = AtomicGenerationBox()
+        let resetBox = AtomicGenerationBox()
+        let declickBox = AtomicGenerationBox()
         pendingLock.lock()
         pendingConfiguration = PendingConfiguration(
             dspConfiguration: dspConfiguration,
             spectralProcessorFactory: spectralProcessorFactory,
-            generationBox: box
+            resetBox: resetBox,
+            declickBox: declickBox
         )
         pendingLock.unlock()
 
@@ -121,7 +148,7 @@ public final class SpatialIsolationAudioUnit: AUAudioUnit {
         pendingConfiguration = nil
         pendingLock.unlock()
 
-        return (node, PipelineResetHandle(box: box))
+        return (node, PipelineResetHandle(resetBox: resetBox, declickBox: declickBox))
     }
 
     private static func takePendingConfiguration() -> PendingConfiguration {
@@ -132,13 +159,15 @@ public final class SpatialIsolationAudioUnit: AUAudioUnit {
             ?? PendingConfiguration(
                 dspConfiguration: DSPConfiguration(),
                 spectralProcessorFactory: { _ in nil },
-                generationBox: AtomicGenerationBox()
+                resetBox: AtomicGenerationBox(),
+                declickBox: AtomicGenerationBox()
             )
     }
 
     private let dspConfiguration: DSPConfiguration
     private let spectralProcessorFactory: @Sendable (Double) -> (any StereoSpectralProcessor)?
-    private let generationBox: AtomicGenerationBox
+    private let resetBox: AtomicGenerationBox
+    private let declickBox: AtomicGenerationBox
     private let renderContext: UnsafeMutablePointer<DSPAudioUnitRenderContext>
     private let inputBus: AUAudioUnitBus
     private let outputBus: AUAudioUnitBus
@@ -152,7 +181,8 @@ public final class SpatialIsolationAudioUnit: AUAudioUnit {
         let pending = Self.takePendingConfiguration()
         dspConfiguration = pending.dspConfiguration
         spectralProcessorFactory = pending.spectralProcessorFactory
-        generationBox = pending.generationBox
+        resetBox = pending.resetBox
+        declickBox = pending.declickBox
 
         guard
             let defaultFormat = AVAudioFormat(
@@ -176,8 +206,16 @@ public final class SpatialIsolationAudioUnit: AUAudioUnit {
                 scratch: nil,
                 fallbackBuffer: nil,
                 fallbackCapacity: 0,
-                resetGeneration: pending.generationBox.pointer,
-                observedResetGeneration: 0
+                resetGeneration: pending.resetBox.pointer,
+                observedResetGeneration: 0,
+                declickGeneration: pending.declickBox.pointer,
+                observedDeclickGeneration: 0,
+                fadeInDelayRemaining: 0,
+                fadeInIndex: 0,
+                fadeInLength: 0,
+                dipIndex: 0,
+                dipFadeOutLength: 0,
+                dipFadeInLength: 0
             )
         )
 
@@ -250,12 +288,23 @@ public final class SpatialIsolationAudioUnit: AUAudioUnit {
         let fallback = UnsafeMutablePointer<Float>.allocate(capacity: fallbackCapacity * 2)
         fallback.initialize(repeating: 0, count: fallbackCapacity * 2)
 
+        let fadeInLength = max(64, Int((sampleRate * 0.004).rounded()))
+        let dipFadeOutLength = max(32, Int((sampleRate * 0.002).rounded()))
+        let dipFadeInLength = fadeInLength
+
         renderContext.pointee.pipeline = Unmanaged.passRetained(pipeline)
         renderContext.pointee.scratch = Unmanaged.passRetained(scratch)
         renderContext.pointee.fallbackBuffer = fallback
         renderContext.pointee.fallbackCapacity = fallbackCapacity
         renderContext.pointee.isInterleaved = outputFormat.isInterleaved
-        renderContext.pointee.observedResetGeneration = generationBox.currentGeneration
+        renderContext.pointee.observedResetGeneration = resetBox.currentGeneration
+        renderContext.pointee.observedDeclickGeneration = declickBox.currentGeneration
+        renderContext.pointee.fadeInDelayRemaining = 0
+        renderContext.pointee.fadeInIndex = fadeInLength
+        renderContext.pointee.fadeInLength = fadeInLength
+        renderContext.pointee.dipIndex = dipFadeOutLength + dipFadeInLength
+        renderContext.pointee.dipFadeOutLength = dipFadeOutLength
+        renderContext.pointee.dipFadeInLength = dipFadeInLength
         renderContext.pointee.isAllocated = true
     }
 
@@ -371,11 +420,19 @@ public final class SpatialIsolationAudioUnit: AUAudioUnit {
             actionFlags.pointee.remove(.unitRenderAction_OutputIsSilence)
         }
 
-        let observed = phaslit_atomic_generation_load(context.pointee.resetGeneration)
+        let observedReset = phaslit_atomic_generation_load(context.pointee.resetGeneration)
+        let observedDeclick = phaslit_atomic_generation_load(context.pointee.declickGeneration)
         pipelineRef._withUnsafeGuaranteedRef { pipeline in
-            if observed != context.pointee.observedResetGeneration {
+            if observedReset != context.pointee.observedResetGeneration {
                 pipeline.reset()
-                context.pointee.observedResetGeneration = observed
+                context.pointee.observedResetGeneration = observedReset
+                context.pointee.observedDeclickGeneration = observedDeclick
+                context.pointee.fadeInDelayRemaining = pipeline.latencySamples
+                context.pointee.fadeInIndex = 0
+                context.pointee.dipIndex = context.pointee.dipFadeOutLength + context.pointee.dipFadeInLength
+            } else if observedDeclick != context.pointee.observedDeclickGeneration {
+                context.pointee.observedDeclickGeneration = observedDeclick
+                context.pointee.dipIndex = 0
             }
 
             guard frames > 0 else {
@@ -401,8 +458,100 @@ public final class SpatialIsolationAudioUnit: AUAudioUnit {
                     frameCount: frames
                 )
             }
+            applyDeclickIfNeeded(
+                context: context,
+                isInterleaved: isInterleaved,
+                buffers: buffers,
+                frameCount: frames
+            )
         }
         return noErr
+    }
+
+    private static func applyDeclickIfNeeded(
+        context: UnsafeMutablePointer<DSPAudioUnitRenderContext>,
+        isInterleaved: Bool,
+        buffers: UnsafeMutableAudioBufferListPointer,
+        frameCount: Int
+    ) {
+        let fadeInLength = context.pointee.fadeInLength
+        let dipFadeOutLength = context.pointee.dipFadeOutLength
+        let dipFadeInLength = context.pointee.dipFadeInLength
+        let dipTotalLength = dipFadeOutLength + dipFadeInLength
+
+        let hasFadeIn = context.pointee.fadeInIndex < fadeInLength
+        let hasDip = context.pointee.dipIndex < dipTotalLength
+        guard hasFadeIn || hasDip else {
+            return
+        }
+
+        if isInterleaved {
+            guard let raw = buffers[0].mData else {
+                return
+            }
+            let samples = raw.assumingMemoryBound(to: Float.self)
+            for frame in 0..<frameCount {
+                let gain = nextDeclickGain(
+                    context: context,
+                    fadeInLength: fadeInLength,
+                    dipFadeOutLength: dipFadeOutLength,
+                    dipFadeInLength: dipFadeInLength,
+                    dipTotalLength: dipTotalLength
+                )
+                if gain < 1.0 {
+                    samples[frame * 2] *= gain
+                    samples[frame * 2 + 1] *= gain
+                }
+            }
+        } else if let leftRaw = buffers[0].mData, let rightRaw = buffers[1].mData {
+            let left = leftRaw.assumingMemoryBound(to: Float.self)
+            let right = rightRaw.assumingMemoryBound(to: Float.self)
+            for frame in 0..<frameCount {
+                let gain = nextDeclickGain(
+                    context: context,
+                    fadeInLength: fadeInLength,
+                    dipFadeOutLength: dipFadeOutLength,
+                    dipFadeInLength: dipFadeInLength,
+                    dipTotalLength: dipTotalLength
+                )
+                if gain < 1.0 {
+                    left[frame] *= gain
+                    right[frame] *= gain
+                }
+            }
+        }
+    }
+
+    @inline(__always)
+    private static func nextDeclickGain(
+        context: UnsafeMutablePointer<DSPAudioUnitRenderContext>,
+        fadeInLength: Int,
+        dipFadeOutLength: Int,
+        dipFadeInLength: Int,
+        dipTotalLength: Int
+    ) -> Float {
+        var gain: Float = 1.0
+        if context.pointee.fadeInIndex < fadeInLength {
+            if context.pointee.fadeInDelayRemaining > 0 {
+                context.pointee.fadeInDelayRemaining -= 1
+            } else {
+                let progress = (Float(context.pointee.fadeInIndex) + 0.5) / Float(fadeInLength)
+                gain *= 0.5 * (1.0 - cos(Float.pi * progress))
+                context.pointee.fadeInIndex += 1
+            }
+        }
+        if context.pointee.dipIndex < dipTotalLength {
+            let index = context.pointee.dipIndex
+            if index < dipFadeOutLength {
+                let progress = (Float(index) + 0.5) / Float(dipFadeOutLength)
+                gain *= 0.5 * (1.0 + cos(Float.pi * progress))
+            } else {
+                let progress = (Float(index - dipFadeOutLength) + 0.5) / Float(dipFadeInLength)
+                gain *= 0.5 * (1.0 - cos(Float.pi * progress))
+            }
+            context.pointee.dipIndex = index + 1
+        }
+        return gain
     }
 
     private static func processInterleaved(

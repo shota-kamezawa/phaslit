@@ -1031,6 +1031,178 @@ struct PhaslitViewModelTests {
             formatLabel: "FLAC"
         )
         #expect(PhaslitViewModel.formatFileSummary(stereo) == "FLAC ・ 48 kHz ・ ステレオ")
+
+        #expect(PhaslitViewModel.formatPlaybackRate(1.0) == "1.00x")
+        #expect(PhaslitViewModel.formatPlaybackRate(0.75) == "0.75x")
+        #expect(PhaslitViewModel.formatPlaybackRate(0.1) == "0.50x")
+        #expect(PhaslitViewModel.formatPlaybackRate(3.0) == "1.50x")
+        #expect(PhaslitViewModel.formatPlaybackRate(.nan) == "1.00x")
+
+        #expect(PhaslitViewModel.formatPrecisePlaybackTime(-1) == "0:00.0")
+        #expect(PhaslitViewModel.formatPrecisePlaybackTime(.nan) == "0:00.0")
+        #expect(PhaslitViewModel.formatPrecisePlaybackTime(12.34) == "0:12.3")
+        #expect(PhaslitViewModel.formatPrecisePlaybackTime(65.96) == "1:06.0")
+        #expect(PhaslitViewModel.formatPrecisePlaybackTime(3_661.5) == "1:01:01.5")
+    }
+
+    @Test("Playback speed controls clamp, step, reset, and synchronize with the file engine")
+    func playbackSpeedControls() {
+        let fileBackend = MockViewModelFileBackend()
+        let viewModel = PhaslitViewModel(
+            engine: ProcessTapAudioEngine(backend: MockAudioBackend()),
+            fileEngine: AudioFilePlaybackEngine(backend: fileBackend),
+            parameterStore: SpatialParameterStore(),
+            processFetcher: { [] },
+            observerStarter: { _ in {} }
+        )
+
+        #expect(viewModel.playbackRate == 1.0)
+        #expect(viewModel.isPlaybackRateDefault)
+        #expect(viewModel.formattedPlaybackRate == "1.00x")
+
+        viewModel.setPlaybackRate(0.2)
+        #expect(viewModel.playbackRate == AudioFilePlaybackSpeed.minRate)
+        #expect(!viewModel.isPlaybackRateDefault)
+
+        viewModel.setPlaybackRate(2.5)
+        #expect(viewModel.playbackRate == AudioFilePlaybackSpeed.maxRate)
+
+        viewModel.setPlaybackRate(.nan)
+        #expect(viewModel.playbackRate == AudioFilePlaybackSpeed.defaultRate)
+
+        viewModel.stepPlaybackRate(by: -AudioFilePlaybackSpeed.step)
+        #expect(abs(viewModel.playbackRate - 0.95) < 1e-6)
+        viewModel.stepPlaybackRate(by: -AudioFilePlaybackSpeed.step)
+        #expect(abs(viewModel.playbackRate - 0.90) < 1e-6)
+        viewModel.resetPlaybackRate()
+        #expect(viewModel.playbackRate == 1.0)
+        #expect(viewModel.isPlaybackRateDefault)
+        #expect(fileBackend.recordedRates.last == 1.0)
+    }
+
+    @Test("A-B loop controls manage points, validation errors, nudging, toggle, jump, clear, and reload reset")
+    func abLoopViewModelControls() {
+        let fileBackend = MockViewModelFileBackend()
+        let viewModel = PhaslitViewModel(
+            engine: ProcessTapAudioEngine(backend: MockAudioBackend()),
+            fileEngine: AudioFilePlaybackEngine(backend: fileBackend),
+            parameterStore: SpatialParameterStore(),
+            processFetcher: { [] },
+            observerStarter: { _ in {} }
+        )
+
+        // Safe no-op before any file is loaded.
+        viewModel.setLoopPointA()
+        viewModel.setLoopPointB()
+        viewModel.toggleLoopEnabled()
+        #expect(viewModel.loopPointA == nil)
+        #expect(viewModel.loopPointB == nil)
+        #expect(!viewModel.isLoopEnabled)
+
+        viewModel.loadAudioFile(at: URL(fileURLWithPath: "/tmp/practice.wav"))
+        viewModel.seekFile(to: 10.0)
+        viewModel.setLoopPointA()
+        #expect(viewModel.loopPointA == 10.0)
+        #expect(viewModel.loopPointB == nil)
+        #expect(!viewModel.isLoopEnabled)
+        #expect(!viewModel.canToggleLoop)
+        #expect(fileBackend.loopRange == nil)
+
+        // Setting B <= A surfaces localized error and leaves existing point A intact.
+        viewModel.seekFile(to: 5.0)
+        viewModel.setLoopPointB()
+        #expect(viewModel.errorMessage != nil)
+        #expect(viewModel.errorRecoverySuggestion != nil)
+        #expect(viewModel.loopPointA == 10.0)
+        #expect(viewModel.loopPointB == nil)
+        #expect(!viewModel.isLoopEnabled)
+
+        // Setting valid B > A clears error, enables loop automatically, and pushes range to backend.
+        viewModel.seekFile(to: 25.0)
+        viewModel.setLoopPointB()
+        #expect(viewModel.errorMessage == nil)
+        #expect(viewModel.loopPointB == 25.0)
+        #expect(viewModel.isLoopEnabled)
+        #expect(viewModel.canToggleLoop)
+        #expect(viewModel.activeLoopRange?.start == 10.0)
+        #expect(viewModel.activeLoopRange?.end == 25.0)
+        #expect(fileBackend.loopRange?.start == 10.0)
+        #expect(fileBackend.loopRange?.end == 25.0)
+
+        // Nudging A/B updates both state and active backend loop range.
+        viewModel.nudgeLoopPointA(by: 0.5)
+        viewModel.nudgeLoopPointB(by: -0.5)
+        #expect(abs((viewModel.loopPointA ?? 0) - 10.5) < 1e-6)
+        #expect(abs((viewModel.loopPointB ?? 0) - 24.5) < 1e-6)
+        #expect(abs((fileBackend.loopRange?.start ?? 0) - 10.5) < 1e-6)
+        #expect(abs((fileBackend.loopRange?.end ?? 0) - 24.5) < 1e-6)
+
+        // Toggling loop OFF keeps endpoints while disabling backend looping, then ON restores it.
+        viewModel.toggleLoopEnabled()
+        #expect(!viewModel.isLoopEnabled)
+        #expect(viewModel.loopPointA != nil)
+        #expect(viewModel.loopPointB != nil)
+        #expect(fileBackend.loopRange == nil)
+
+        viewModel.toggleLoopEnabled()
+        #expect(viewModel.isLoopEnabled)
+        #expect(fileBackend.loopRange != nil)
+
+        // Jumping to point A seeks the engine to A.
+        viewModel.jumpToLoopPointA()
+        #expect(abs((fileBackend.seekTargets.last ?? 0) - 10.5) < 1e-6)
+
+        // Clearing removes endpoints and disables backend loop.
+        viewModel.clearLoopPoints()
+        #expect(viewModel.loopPointA == nil)
+        #expect(viewModel.loopPointB == nil)
+        #expect(!viewModel.isLoopEnabled)
+        #expect(fileBackend.loopRange == nil)
+
+        // Reloading a new file clears loop points automatically.
+        viewModel.setLoopPointA(at: 2.0)
+        viewModel.setLoopPointB(at: 8.0)
+        #expect(viewModel.isLoopEnabled)
+        viewModel.loadAudioFile(at: URL(fileURLWithPath: "/tmp/next.wav"))
+        #expect(viewModel.loopPointA == nil)
+        #expect(viewModel.loopPointB == nil)
+        #expect(!viewModel.isLoopEnabled)
+        #expect(fileBackend.loopRange == nil)
+    }
+
+    @Test("PlaybackSeekBarGeometry maps times, x coordinates, and A-B highlight segments accurately")
+    func seekBarGeometryMapping() throws {
+        #expect(PlaybackSeekBarGeometry.fraction(for: 30, duration: 120) == 0.25)
+        #expect(PlaybackSeekBarGeometry.fraction(for: -5, duration: 120) == 0)
+        #expect(PlaybackSeekBarGeometry.fraction(for: 200, duration: 120) == 1)
+        #expect(PlaybackSeekBarGeometry.fraction(for: 10, duration: 0) == 0)
+        #expect(PlaybackSeekBarGeometry.fraction(for: .nan, duration: 120) == 0)
+
+        #expect(PlaybackSeekBarGeometry.time(forX: 50, width: 200, duration: 100) == 25)
+        #expect(PlaybackSeekBarGeometry.time(forX: -20, width: 200, duration: 100) == 0)
+        #expect(PlaybackSeekBarGeometry.time(forX: 250, width: 200, duration: 100) == 100)
+        #expect(PlaybackSeekBarGeometry.time(forX: 50, width: 0, duration: 100) == 0)
+
+        #expect(PlaybackSeekBarGeometry.xPosition(for: 25, width: 200, duration: 100) == 50)
+
+        // Missing or inverted endpoints produce no segment.
+        #expect(PlaybackSeekBarGeometry.loopSegment(pointA: nil, pointB: 20, width: 200, duration: 100) == nil)
+        #expect(PlaybackSeekBarGeometry.loopSegment(pointA: 20, pointB: nil, width: 200, duration: 100) == nil)
+        #expect(PlaybackSeekBarGeometry.loopSegment(pointA: 40, pointB: 40, width: 200, duration: 100) == nil)
+        #expect(PlaybackSeekBarGeometry.loopSegment(pointA: 50, pointB: 30, width: 200, duration: 100) == nil)
+
+        // Valid A-B range maps directly to proportional x and width.
+        let segment = try #require(
+            PlaybackSeekBarGeometry.loopSegment(pointA: 25, pointB: 75, width: 200, duration: 100)
+        )
+        #expect(segment.x == 50)
+        #expect(segment.width == 100)
+
+        // Very narrow valid range stays visible with minimum width of 2 pt.
+        let narrow = try #require(
+            PlaybackSeekBarGeometry.loopSegment(pointA: 10, pointB: 10.05, width: 200, duration: 1_000)
+        )
+        #expect(narrow.width >= 2)
     }
 }
 
@@ -1213,8 +1385,12 @@ private final class MockViewModelFileBackend: AudioFilePlaybackBackend, @uncheck
     private let lock = NSLock()
     private var currentState: AudioFilePlaybackState = .idle
     private var position: TimeInterval = 0
+    private var rate: Float = AudioFilePlaybackSpeed.defaultRate
+    private var activeLoopRange: AudioFileLoopRange?
     private var handler: (@Sendable (AudioFilePlaybackEvent) -> Void)?
     private var _seekTargets: [TimeInterval] = []
+    private var _recordedRates: [Float] = []
+    private var _recordedLoopRanges: [AudioFileLoopRange?] = []
     private var _unloadCount = 0
 
     let outputDevice = AudioOutputDevice(id: 88, uid: "StudioMonitor", name: "Studio Monitor", sampleRate: 48_000)
@@ -1231,10 +1407,34 @@ private final class MockViewModelFileBackend: AudioFilePlaybackBackend, @uncheck
         return position
     }
 
+    var playbackRate: Float {
+        lock.lock()
+        defer { lock.unlock() }
+        return rate
+    }
+
+    var loopRange: AudioFileLoopRange? {
+        lock.lock()
+        defer { lock.unlock() }
+        return activeLoopRange
+    }
+
     var seekTargets: [TimeInterval] {
         lock.lock()
         defer { lock.unlock() }
         return _seekTargets
+    }
+
+    var recordedRates: [Float] {
+        lock.lock()
+        defer { lock.unlock() }
+        return _recordedRates
+    }
+
+    var recordedLoopRanges: [AudioFileLoopRange?] {
+        lock.lock()
+        defer { lock.unlock() }
+        return _recordedLoopRanges
     }
 
     var unloadCount: Int {
@@ -1267,6 +1467,7 @@ private final class MockViewModelFileBackend: AudioFilePlaybackBackend, @uncheck
         )
         lock.lock()
         position = 0
+        activeLoopRange = nil
         currentState = .stopped(file: metadata)
         lock.unlock()
         return metadata
@@ -1310,6 +1511,35 @@ private final class MockViewModelFileBackend: AudioFilePlaybackBackend, @uncheck
         lock.unlock()
     }
 
+    func setPlaybackRate(_ newRate: Float) {
+        let clamped = AudioFilePlaybackSpeed.clamped(newRate)
+        lock.lock()
+        rate = clamped
+        _recordedRates.append(clamped)
+        lock.unlock()
+    }
+
+    func setLoopRange(_ range: AudioFileLoopRange?) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let range else {
+            activeLoopRange = nil
+            _recordedLoopRanges.append(nil)
+            return
+        }
+        guard let file = currentState.loadedFile else {
+            throw AudioFilePlaybackError.noFileLoaded
+        }
+        let validated: AudioFileLoopRange
+        do {
+            validated = try AudioFileLoopRange(start: range.start, end: range.end, fileDuration: file.duration)
+        } catch {
+            throw AudioFilePlaybackError.wrap(error)
+        }
+        activeLoopRange = validated
+        _recordedLoopRanges.append(validated)
+    }
+
     func releasePlaybackResources() {
         lock.lock()
         if let file = currentState.loadedFile {
@@ -1322,6 +1552,7 @@ private final class MockViewModelFileBackend: AudioFilePlaybackBackend, @uncheck
         lock.lock()
         _unloadCount += 1
         position = 0
+        activeLoopRange = nil
         currentState = .idle
         lock.unlock()
     }

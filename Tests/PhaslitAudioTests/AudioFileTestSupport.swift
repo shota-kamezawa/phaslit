@@ -182,6 +182,8 @@ final class MockFilePlaybackBackend: AudioFilePlaybackBackend, @unchecked Sendab
     private let lock = NSLock()
     private var currentState: AudioFilePlaybackState = .idle
     private var position: TimeInterval = 0
+    private var rate: Float = AudioFilePlaybackSpeed.defaultRate
+    private var activeLoopRange: AudioFileLoopRange?
     private var handler: (@Sendable (AudioFilePlaybackEvent) -> Void)?
 
     private(set) var loadCount = 0
@@ -191,6 +193,8 @@ final class MockFilePlaybackBackend: AudioFilePlaybackBackend, @unchecked Sendab
     private(set) var releaseCount = 0
     private(set) var unloadCount = 0
     private(set) var seekTargets: [TimeInterval] = []
+    private(set) var recordedRates: [Float] = []
+    private(set) var recordedLoopRanges: [AudioFileLoopRange?] = []
     var nextLoadError: AudioFilePlaybackError?
     var nextPlayError: AudioFilePlaybackError?
     var metadataToLoad = MockFilePlaybackBackend.makeMetadata()
@@ -222,6 +226,18 @@ final class MockFilePlaybackBackend: AudioFilePlaybackBackend, @unchecked Sendab
         lock.lock()
         defer { lock.unlock() }
         return position
+    }
+
+    var playbackRate: Float {
+        lock.lock()
+        defer { lock.unlock() }
+        return rate
+    }
+
+    var loopRange: AudioFileLoopRange? {
+        lock.lock()
+        defer { lock.unlock() }
+        return activeLoopRange
     }
 
     var hasEventHandler: Bool {
@@ -269,6 +285,7 @@ final class MockFilePlaybackBackend: AudioFilePlaybackBackend, @unchecked Sendab
             formatLabel: AudioFileMetadata.formatLabel(for: url)
         )
         position = 0
+        activeLoopRange = nil
         currentState = .stopped(file: metadata)
         let handler = handler
         lock.unlock()
@@ -332,6 +349,35 @@ final class MockFilePlaybackBackend: AudioFilePlaybackBackend, @unchecked Sendab
         lock.unlock()
     }
 
+    func setPlaybackRate(_ newRate: Float) {
+        let clamped = AudioFilePlaybackSpeed.clamped(newRate)
+        lock.lock()
+        rate = clamped
+        recordedRates.append(clamped)
+        lock.unlock()
+    }
+
+    func setLoopRange(_ range: AudioFileLoopRange?) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let range else {
+            activeLoopRange = nil
+            recordedLoopRanges.append(nil)
+            return
+        }
+        guard let file = currentState.loadedFile else {
+            throw AudioFilePlaybackError.noFileLoaded
+        }
+        let validated: AudioFileLoopRange
+        do {
+            validated = try AudioFileLoopRange(start: range.start, end: range.end, fileDuration: file.duration)
+        } catch {
+            throw AudioFilePlaybackError.wrap(error)
+        }
+        activeLoopRange = validated
+        recordedLoopRanges.append(validated)
+    }
+
     func releasePlaybackResources() {
         lock.lock()
         releaseCount += 1
@@ -357,6 +403,7 @@ final class MockFilePlaybackBackend: AudioFilePlaybackBackend, @unchecked Sendab
         lock.lock()
         unloadCount += 1
         position = 0
+        activeLoopRange = nil
         let changed = currentState != .idle
         currentState = .idle
         let handler = handler

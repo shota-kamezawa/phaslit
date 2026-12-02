@@ -17,7 +17,10 @@ struct AudioFilePlaybackEngineTests {
         let backend: AVAudioFilePlaybackBackend
         let recorder: AudioFileEventRecorder
 
-        init(parameters: SpatialParameters = SpatialParameters(bypass: true)) throws {
+        init(
+            parameters: SpatialParameters = SpatialParameters(bypass: true),
+            maxBufferedLoopDuration: TimeInterval = AVAudioFilePlaybackBackend.defaultMaxBufferedLoopDuration
+        ) throws {
             directory = try TestAudioFile.makeDirectory()
             store = SpatialParameterStore(initial: parameters)
             spectrum = SpatialSpectrumBuffer()
@@ -41,7 +44,8 @@ struct AudioFilePlaybackEngineTests {
                 manualRendering: ManualRenderingConfiguration(
                     sampleRate: AudioFilePlaybackEngineTests.outputRate,
                     maximumFrameCount: 4_096
-                )
+                ),
+                maxBufferedLoopDuration: maxBufferedLoopDuration
             )
             let recorder = recorder
             backend.setEventHandler { recorder.record($0) }
@@ -749,6 +753,13 @@ struct AudioFilePlaybackEngineTests {
 
             try engine.play()
             #expect(engine.state.isPlaying)
+            engine.setPlaybackRate(0.75)
+            #expect(engine.playbackRate == 0.75)
+            let range = try AudioFileLoopRange(start: 1, end: 5, fileDuration: metadata.duration)
+            try engine.setLoopRange(range)
+            #expect(engine.loopRange == range)
+            try engine.setLoopRange(nil)
+            #expect(engine.loopRange == nil)
             engine.pause()
             #expect(engine.state.isPaused)
             try engine.seek(to: 2)
@@ -774,20 +785,542 @@ struct AudioFilePlaybackEngineTests {
         #expect(!AudioFilePlaybackState.paused(file: metadata).isActive)
     }
 
-    @Test("Reset handle increments the atomic generation")
+    @Test("Reset handle increments both reset and de-click atomic generations")
     func resetHandleGeneration() {
         let (_, handle) = SpatialIsolationAudioUnit.makeEffectNode(
             dspConfiguration: DSPConfiguration(),
             spectralProcessorFactory: { _ in nil }
         )
         #expect(handle.requestedGeneration == 0)
+        #expect(handle.requestedDeclickGeneration == 0)
         handle.requestReset()
         handle.requestReset()
+        handle.requestDeclick()
         #expect(handle.requestedGeneration == 2)
+        #expect(handle.requestedDeclickGeneration == 1)
+    }
+
+    // MARK: - Playback Speed & A-B Loop Logic
+
+    @Test("Playback speed clamps out-of-range and non-finite values and snaps steps cleanly")
+    func playbackSpeedClampingAndStepping() {
+        #expect(AudioFilePlaybackSpeed.clamped(0.1) == AudioFilePlaybackSpeed.minRate)
+        #expect(AudioFilePlaybackSpeed.clamped(-1.5) == AudioFilePlaybackSpeed.minRate)
+        #expect(AudioFilePlaybackSpeed.clamped(2.0) == AudioFilePlaybackSpeed.maxRate)
+        #expect(AudioFilePlaybackSpeed.clamped(.nan) == AudioFilePlaybackSpeed.defaultRate)
+        #expect(AudioFilePlaybackSpeed.clamped(.infinity) == AudioFilePlaybackSpeed.defaultRate)
+        #expect(AudioFilePlaybackSpeed.clamped(-.infinity) == AudioFilePlaybackSpeed.defaultRate)
+        #expect(AudioFilePlaybackSpeed.clamped(0.75) == 0.75)
+        #expect(AudioFilePlaybackSpeed.clamped(1.00001) == 1.0)
+        #expect(AudioFilePlaybackSpeed.isDefault(1.0))
+        #expect(!AudioFilePlaybackSpeed.isDefault(0.95))
+        #expect(!AudioFilePlaybackSpeed.isDefault(1.05))
+
+        #expect(abs(AudioFilePlaybackSpeed.stepped(1.0, by: -0.05) - 0.95) < 1e-6)
+        #expect(abs(AudioFilePlaybackSpeed.stepped(0.95, by: 0.05) - 1.0) < 1e-6)
+        #expect(AudioFilePlaybackSpeed.stepped(0.5, by: -0.05) == 0.5)
+        #expect(AudioFilePlaybackSpeed.stepped(1.5, by: 0.05) == 1.5)
+        #expect(AudioFilePlaybackSpeed.stepped(0.8, by: .nan) == 0.8)
+    }
+
+    @Test("AudioFileLoopRange validates bounds, ordering (A < B), minimum duration, and finiteness")
+    func loopRangeValidation() throws {
+        let valid = try AudioFileLoopRange(start: 1.0, end: 3.5, fileDuration: 10.0)
+        #expect(valid.start == 1.0)
+        #expect(valid.end == 3.5)
+        #expect(abs(valid.duration - 2.5) < 1e-9)
+
+        #expect(throws: AudioFileLoopError.invertedRange(start: 3.0, end: 3.0)) {
+            _ = try AudioFileLoopRange(start: 3.0, end: 3.0, fileDuration: 10.0)
+        }
+        #expect(throws: AudioFileLoopError.invertedRange(start: 4.0, end: 2.0)) {
+            _ = try AudioFileLoopRange(start: 4.0, end: 2.0, fileDuration: 10.0)
+        }
+        #expect(throws: AudioFileLoopError.self) {
+            _ = try AudioFileLoopRange(start: 1.0, end: 1.01, fileDuration: 10.0)
+        }
+        #expect(throws: AudioFileLoopError.outOfBounds(start: -0.5, end: 2.0, duration: 10.0)) {
+            _ = try AudioFileLoopRange(start: -0.5, end: 2.0, fileDuration: 10.0)
+        }
+        #expect(throws: AudioFileLoopError.outOfBounds(start: 2.0, end: 12.0, duration: 10.0)) {
+            _ = try AudioFileLoopRange(start: 2.0, end: 12.0, fileDuration: 10.0)
+        }
+        #expect(throws: AudioFileLoopError.nonFiniteTime) {
+            _ = try AudioFileLoopRange(start: .nan, end: 2.0, fileDuration: 10.0)
+        }
+        #expect(throws: AudioFileLoopError.nonFiniteTime) {
+            _ = try AudioFileLoopRange(start: 0.0, end: 1.0, fileDuration: 0.0)
+        }
+
+        for loopError in [
+            AudioFileLoopError.nonFiniteTime,
+            .outOfBounds(start: 0, end: 5, duration: 3),
+            .invertedRange(start: 3, end: 1),
+            .rangeTooShort(duration: 0.01, minimumDuration: 0.05),
+            .incompleteEndpoints,
+        ] {
+            #expect(loopError.errorDescription?.isEmpty == false)
+            #expect(loopError.recoverySuggestion?.isEmpty == false)
+            #expect(AudioFilePlaybackError.wrap(loopError) == .invalidLoopRange(loopError))
+        }
+    }
+
+    @Test("AudioFileLoopState manages setting, auto-enabling, nudging, validation, and clearing")
+    func loopStateTransitions() throws {
+        var state = AudioFileLoopState()
+        #expect(!state.hasAnyPoint)
+        #expect(state.activeRange(fileDuration: 10.0) == nil)
+        #expect(throws: AudioFileLoopError.incompleteEndpoints) {
+            try state.setEnabled(true, fileDuration: 10.0)
+        }
+
+        // Setting A alone keeps loop disabled until B is set.
+        try state.setPointA(2.0, fileDuration: 10.0)
+        #expect(state.pointA == 2.0)
+        #expect(state.pointB == nil)
+        #expect(!state.isEnabled)
+        #expect(state.hasAnyPoint)
+
+        // Setting B <= A fails and leaves state untouched.
+        #expect(throws: AudioFileLoopError.invertedRange(start: 2.0, end: 1.5)) {
+            try state.setPointB(1.5, fileDuration: 10.0)
+        }
+        #expect(state.pointB == nil)
+        #expect(!state.isEnabled)
+
+        // Setting valid B > A automatically enables looping.
+        try state.setPointB(4.0, fileDuration: 10.0)
+        #expect(state.isEnabled)
+        #expect(state.activeRange(fileDuration: 10.0)?.start == 2.0)
+        #expect(state.activeRange(fileDuration: 10.0)?.end == 4.0)
+
+        // Nudging A/B clamps safely against opposite endpoint and track bounds.
+        try state.nudgePointA(by: 10.0, fileDuration: 10.0)
+        #expect(abs((state.pointA ?? 0) - (4.0 - AudioFileLoopRange.minimumDuration)) < 1e-6)
+        try state.nudgePointA(by: -10.0, fileDuration: 10.0)
+        #expect(state.pointA == 0.0)
+        try state.nudgePointB(by: 20.0, fileDuration: 10.0)
+        #expect(state.pointB == 10.0)
+        try state.nudgePointB(by: -20.0, fileDuration: 10.0)
+        #expect(abs((state.pointB ?? 0) - AudioFileLoopRange.minimumDuration) < 1e-6)
+
+        // Moving A past the old B clears B and disables looping for marking a new phrase.
+        try state.setPointB(3.0, fileDuration: 10.0)
+        #expect(state.isEnabled)
+        try state.setPointA(5.0, fileDuration: 10.0)
+        #expect(state.pointA == 5.0)
+        #expect(state.pointB == nil)
+        #expect(!state.isEnabled)
+
+        state.clear()
+        #expect(state == AudioFileLoopState())
+    }
+
+    @Test("AudioFileLoopTimeline wraps monotonic elapsed frames across pre-roll and loop cycles")
+    func loopTimelineWrapping() throws {
+        let range = try AudioFileLoopRange(start: 1.0, end: 2.0, fileDuration: 5.0)
+        let loop = try #require(
+            AudioFileLoopTimeline.resolveLoopFrames(range: range, sampleRate: 1_000, fileLength: 5_000))
+        #expect(loop == AudioFileLoopFrames(startFrame: 1_000, endFrame: 2_000))
+
+        // No loop -> linear clamp.
+        #expect(
+            AudioFileLoopTimeline.playbackFrame(
+                scheduledStartFrame: 500, elapsedFrames: 200, fileLength: 5_000, loop: nil) == 700)
+        #expect(
+            AudioFileLoopTimeline.playbackFrame(
+                scheduledStartFrame: 4_500, elapsedFrames: 900, fileLength: 5_000, loop: nil) == 5_000)
+
+        // Starting at A -> wraps modulo loop length.
+        #expect(
+            AudioFileLoopTimeline.playbackFrame(
+                scheduledStartFrame: 1_000, elapsedFrames: 0, fileLength: 5_000, loop: loop) == 1_000)
+        #expect(
+            AudioFileLoopTimeline.playbackFrame(
+                scheduledStartFrame: 1_000, elapsedFrames: 999, fileLength: 5_000, loop: loop) == 1_999)
+        #expect(
+            AudioFileLoopTimeline.playbackFrame(
+                scheduledStartFrame: 1_000, elapsedFrames: 1_000, fileLength: 5_000, loop: loop) == 1_000)
+        #expect(
+            AudioFileLoopTimeline.playbackFrame(
+                scheduledStartFrame: 1_000, elapsedFrames: 3_250, fileLength: 5_000, loop: loop) == 1_250)
+
+        // Pre-roll before A -> plays linearly through B, then wraps to A.
+        #expect(
+            AudioFileLoopTimeline.playbackFrame(
+                scheduledStartFrame: 400, elapsedFrames: 500, fileLength: 5_000, loop: loop) == 900)
+        #expect(
+            AudioFileLoopTimeline.playbackFrame(
+                scheduledStartFrame: 400, elapsedFrames: 1_599, fileLength: 5_000, loop: loop) == 1_999)
+        #expect(
+            AudioFileLoopTimeline.playbackFrame(
+                scheduledStartFrame: 400, elapsedFrames: 1_600, fileLength: 5_000, loop: loop) == 1_000)
+        #expect(
+            AudioFileLoopTimeline.playbackFrame(
+                scheduledStartFrame: 400, elapsedFrames: 2_750, fileLength: 5_000, loop: loop) == 1_150)
+
+        // Starting mid-loop -> plays to B, then wraps to A.
+        #expect(
+            AudioFileLoopTimeline.playbackFrame(
+                scheduledStartFrame: 1_500, elapsedFrames: 499, fileLength: 5_000, loop: loop) == 1_999)
+        #expect(
+            AudioFileLoopTimeline.playbackFrame(
+                scheduledStartFrame: 1_500, elapsedFrames: 500, fileLength: 5_000, loop: loop) == 1_000)
+    }
+
+    @Test("Micro-fade tapers buffer edges smoothly without altering the center")
+    func microFadeTapersEdges() throws {
+        let format = try #require(
+            AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 2, interleaved: false)
+        )
+        let frameCount: AVAudioFrameCount = 1_000
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCount))
+        buffer.frameLength = frameCount
+        let channels = try #require(buffer.floatChannelData)
+        for index in 0..<Int(frameCount) {
+            channels[0][index] = 1.0
+            channels[1][index] = -1.0
+        }
+
+        let fadeCount = AudioFileLoopTimeline.fadeFrameCount(segmentLength: 1_000, sampleRate: 48_000)
+        #expect(fadeCount == 240)
+        AudioFileLoopTimeline.applyMicroFade(to: buffer, fadeInFrames: fadeCount, fadeOutFrames: fadeCount)
+
+        // Endpoints smoothly taper toward zero while the untouched center remains at unity.
+        #expect(abs(channels[0][0]) < 0.01)
+        #expect(abs(channels[0][Int(frameCount) - 1]) < 0.01)
+        #expect(abs(channels[1][0]) < 0.01)
+        #expect(abs(channels[1][Int(frameCount) - 1]) < 0.01)
+        #expect(abs(channels[0][500] - 1.0) < 1e-6)
+        #expect(abs(channels[1][500] + 1.0) < 1e-6)
+    }
+
+    // MARK: - Time-Stretch & A-B Loop End-to-End Rendering
+
+    @Test("Variable playback speed (0.5x and 1.5x) preserves pitch and scales playback progression")
+    func variableSpeedPreservesPitch() throws {
+        for rate in [Float(0.5), Float(1.5)] {
+            let harness = try Harness()
+            defer { harness.cleanup() }
+            let url = try TestAudioFile.write(
+                in: harness.directory,
+                name: "speed-\(rate)",
+                duration: 3.0,
+                tones: [TestAudioFile.Tone(frequencyHz: 1_000), TestAudioFile.Tone(frequencyHz: 1_000)]
+            )
+            _ = try harness.backend.loadFile(at: url)
+            harness.backend.setPlaybackRate(rate)
+            #expect(harness.backend.playbackRate == rate)
+
+            try harness.backend.play()
+            let result = try harness.backend.renderOffline(frames: 48_000)
+            let range = 12_000..<42_000
+
+            // Pitch must remain near 1 kHz rather than shifting to 500 Hz (0.5x) or 1500 Hz (1.5x).
+            let originalPitchPower = ToneAnalysis.power(
+                result.left,
+                sampleRate: 48_000,
+                frequencyHz: 1_000,
+                range: range
+            )
+            let shiftedPitchPower = ToneAnalysis.power(
+                result.left,
+                sampleRate: 48_000,
+                frequencyHz: 1_000 * Double(rate),
+                range: range
+            )
+            #expect(originalPitchPower > 0.01)
+            #expect(ToneAnalysis.decibels(shiftedPitchPower, reference: originalPitchPower) < -20)
+
+            // Source file position advances proportionally to playback rate (allowing time-pitch buffer lead).
+            let expectedSourceTime = 1.0 * Double(rate)
+            #expect(abs(harness.backend.currentTime - expectedSourceTime) < 0.25)
+        }
+    }
+
+    @Test("Live playback rate changes and spatial DSP isolation cooperate without artifacts")
+    func liveSpeedChangeWithSpatialDSP() throws {
+        let harness = try Harness(parameters: SpatialParameters(pan: -1, width: 0.3, mode: .isolate))
+        defer { harness.cleanup() }
+        let url = try TestAudioFile.write(
+            in: harness.directory,
+            duration: 3.0,
+            tones: [TestAudioFile.Tone(frequencyHz: 1_000), TestAudioFile.Tone(frequencyHz: 3_000)]
+        )
+        _ = try harness.backend.loadFile(at: url)
+        try harness.backend.play()
+
+        // Start at 1.0x (timePitch bypassed), switch live to 0.75x, then back to 1.0x.
+        _ = try harness.backend.renderOffline(frames: 8_192)
+        harness.backend.setPlaybackRate(0.75)
+        #expect(harness.backend.playbackRate == 0.75)
+        let slowed = try harness.backend.renderOffline(frames: 36_000)
+
+        let range = 12_000..<32_000
+        let keptLeft = ToneAnalysis.power(slowed.left, sampleRate: 48_000, frequencyHz: 1_000, range: range)
+        let cutRight = ToneAnalysis.power(slowed.right, sampleRate: 48_000, frequencyHz: 3_000, range: range)
+        #expect(keptLeft > 0.01)
+        #expect(ToneAnalysis.decibels(cutRight, reference: keptLeft) < -20)
+
+        // Return to 1.0x live and verify continuous rendering with finite samples.
+        harness.backend.setPlaybackRate(1.0)
+        #expect(harness.backend.playbackRate == 1.0)
+        let restored = try harness.backend.renderOffline(frames: 16_384)
+        let allFinite = restored.left.allSatisfy(\.isFinite)
+        #expect(allFinite)
+        #expect(ToneAnalysis.peak(restored.left, range: 8_192..<16_000) > 0.05)
+    }
+
+    @Test("A-B loop repeats seamlessly across multiple iterations without finishing or leaking adjacent sections")
+    func abLoopSeamlessRepetition() throws {
+        let harness = try Harness()
+        defer { harness.cleanup() }
+        let url = try TestAudioFile.writeSegmentedTones(
+            in: harness.directory,
+            segments: [
+                (duration: 0.5, frequencyHz: 600),
+                (duration: 0.5, frequencyHz: 1_800),
+                (duration: 0.5, frequencyHz: 3_200),
+            ]
+        )
+        let metadata = try harness.backend.loadFile(at: url)
+        let loopRange = try AudioFileLoopRange(start: 0.5, end: 1.0, fileDuration: metadata.duration)
+        try harness.backend.setLoopRange(loopRange)
+        #expect(harness.backend.loopRange == loopRange)
+
+        try harness.backend.seek(to: 0.5)
+        try harness.backend.play()
+
+        // Render 2.0 seconds (4 full iterations of the 0.5s A-B loop).
+        let result = try harness.backend.renderOffline(frames: 96_000)
+        #expect(harness.backend.state.isPlaying)
+        #expect(harness.recorder.finishedCount == 0)
+        #expect(harness.backend.currentTime >= 0.5 - 1e-6)
+        #expect(harness.backend.currentTime <= 1.0 + 1e-6)
+
+        // Every cycle (including the 3rd and 4th wrap) must carry the 1800 Hz loop tone only.
+        for cycleStart in [10_000, 34_000, 58_000, 80_000] {
+            let window = cycleStart..<(cycleStart + 10_000)
+            let loopTone = ToneAnalysis.power(result.left, sampleRate: 48_000, frequencyHz: 1_800, range: window)
+            let beforeTone = ToneAnalysis.power(result.left, sampleRate: 48_000, frequencyHz: 600, range: window)
+            let afterTone = ToneAnalysis.power(result.left, sampleRate: 48_000, frequencyHz: 3_200, range: window)
+            #expect(loopTone > 0.02)
+            #expect(ToneAnalysis.decibels(beforeTone, reference: loopTone) < -30)
+            #expect(ToneAnalysis.decibels(afterTone, reference: loopTone) < -30)
+        }
+    }
+
+    @Test("A-B loop pre-rolls from before point A and wraps to A upon reaching point B")
+    func abLoopPreRollFromBeforeA() throws {
+        let harness = try Harness()
+        defer { harness.cleanup() }
+        let url = try TestAudioFile.writeSegmentedTones(
+            in: harness.directory,
+            segments: [
+                (duration: 0.5, frequencyHz: 600),
+                (duration: 0.5, frequencyHz: 1_800),
+                (duration: 0.5, frequencyHz: 3_200),
+            ]
+        )
+        let metadata = try harness.backend.loadFile(at: url)
+        let loopRange = try AudioFileLoopRange(start: 0.5, end: 1.0, fileDuration: metadata.duration)
+        try harness.backend.setLoopRange(loopRange)
+
+        // Start from 0.0s (before A = 0.5s): first 0.5s plays 600 Hz, then loops 1800 Hz without entering 3200 Hz.
+        try harness.backend.play()
+        let result = try harness.backend.renderOffline(frames: 84_000)
+
+        let preRollWindow = 8_000..<18_000
+        let preRoll600 = ToneAnalysis.power(result.left, sampleRate: 48_000, frequencyHz: 600, range: preRollWindow)
+        #expect(preRoll600 > 0.02)
+
+        // After 1.0s + STFT latency (around frame 50,048), playback must have wrapped back to 1800 Hz (not 3200 Hz).
+        let wrappedWindow = 60_000..<78_000
+        let loopTone = ToneAnalysis.power(result.left, sampleRate: 48_000, frequencyHz: 1_800, range: wrappedWindow)
+        let afterTone = ToneAnalysis.power(result.left, sampleRate: 48_000, frequencyHz: 3_200, range: wrappedWindow)
+        #expect(loopTone > 0.02)
+        #expect(ToneAnalysis.decibels(afterTone, reference: loopTone) < -30)
+    }
+
+    @Test("Long A-B loop uses double-queued streaming segments without gaps")
+    func abLoopStreamingPath() async throws {
+        // Force the streaming loop path by setting maxBufferedLoopDuration below the 0.5s loop span.
+        let harness = try Harness(maxBufferedLoopDuration: 0.1)
+        defer { harness.cleanup() }
+        let url = try TestAudioFile.writeSegmentedTones(
+            in: harness.directory,
+            segments: [
+                (duration: 0.5, frequencyHz: 600),
+                (duration: 0.5, frequencyHz: 1_800),
+                (duration: 0.5, frequencyHz: 3_200),
+            ]
+        )
+        let metadata = try harness.backend.loadFile(at: url)
+        let loopRange = try AudioFileLoopRange(start: 0.5, end: 1.0, fileDuration: metadata.duration)
+        try harness.backend.setLoopRange(loopRange)
+        try harness.backend.seek(to: 0.5)
+        try harness.backend.play()
+
+        // Two pre-queued cycles (1.0s) render synchronously without waiting for async replenishment.
+        let result = try harness.backend.renderOffline(frames: 48_000)
+        #expect(harness.backend.state.isPlaying)
+        #expect(harness.recorder.finishedCount == 0)
+
+        let secondCycleWindow = 32_000..<44_000
+        let loopTone = ToneAnalysis.power(result.left, sampleRate: 48_000, frequencyHz: 1_800, range: secondCycleWindow)
+        let afterTone = ToneAnalysis.power(
+            result.left, sampleRate: 48_000, frequencyHz: 3_200, range: secondCycleWindow)
+        #expect(loopTone > 0.02)
+        #expect(ToneAnalysis.decibels(afterTone, reference: loopTone) < -30)
+    }
+
+    @Test("Clearing A-B loop while playing resumes normal playback through file completion")
+    func clearingLoopResumesToCompletion() async throws {
+        let harness = try Harness()
+        defer { harness.cleanup() }
+        let url = try TestAudioFile.writeSegmentedTones(
+            in: harness.directory,
+            segments: [
+                (duration: 0.4, frequencyHz: 1_000),
+                (duration: 0.4, frequencyHz: 2_500),
+            ]
+        )
+        let metadata = try harness.backend.loadFile(at: url)
+        let loopRange = try AudioFileLoopRange(start: 0.0, end: 0.4, fileDuration: metadata.duration)
+        try harness.backend.setLoopRange(loopRange)
+        try harness.backend.play()
+
+        _ = try harness.backend.renderOffline(frames: 24_000)
+        #expect(harness.recorder.finishedCount == 0)
+
+        try harness.backend.setLoopRange(nil)
+        #expect(harness.backend.loopRange == nil)
+        let tail = try harness.backend.renderOffline(frames: 48_000)
+
+        let finished = await waitUntil { harness.recorder.finishedCount >= 1 }
+        #expect(finished)
+        #expect(ToneAnalysis.power(tail.left, sampleRate: 48_000, frequencyHz: 2_500, range: 16_000..<28_000) > 0.01)
+    }
+
+    @Test("A-B loop combined with variable playback speed preserves pitch and loops within bounds")
+    func abLoopWithVariableSpeed() throws {
+        let harness = try Harness()
+        defer { harness.cleanup() }
+        let url = try TestAudioFile.writeSegmentedTones(
+            in: harness.directory,
+            segments: [
+                (duration: 0.5, frequencyHz: 600),
+                (duration: 0.5, frequencyHz: 1_500),
+                (duration: 0.5, frequencyHz: 3_000),
+            ]
+        )
+        let metadata = try harness.backend.loadFile(at: url)
+        harness.backend.setPlaybackRate(0.75)
+        let loopRange = try AudioFileLoopRange(start: 0.5, end: 1.0, fileDuration: metadata.duration)
+        try harness.backend.setLoopRange(loopRange)
+        try harness.backend.seek(to: 0.5)
+        try harness.backend.play()
+
+        // At 0.75x, one 0.5s loop takes ~0.667s output (~32,000 frames); render 72,000 frames (>2 cycles).
+        let result = try harness.backend.renderOffline(frames: 72_000)
+        #expect(harness.backend.state.isPlaying)
+        #expect(harness.recorder.finishedCount == 0)
+
+        let secondCycleWindow = 46_000..<62_000
+        let loopTone = ToneAnalysis.power(result.left, sampleRate: 48_000, frequencyHz: 1_500, range: secondCycleWindow)
+        let afterTone = ToneAnalysis.power(
+            result.left, sampleRate: 48_000, frequencyHz: 3_000, range: secondCycleWindow)
+        #expect(loopTone > 0.01)
+        #expect(ToneAnalysis.decibels(afterTone, reference: loopTone) < -20)
+    }
+
+    @Test("Loop range clears on file reload or unload while playback speed is preserved")
+    func loopClearedAndSpeedPreservedAcrossReloads() throws {
+        let harness = try Harness()
+        defer { harness.cleanup() }
+        let first = try TestAudioFile.write(
+            in: harness.directory,
+            name: "first",
+            duration: 1.0,
+            tones: [TestAudioFile.Tone(frequencyHz: 1_000), TestAudioFile.Tone(frequencyHz: 1_000)]
+        )
+        let second = try TestAudioFile.write(
+            in: harness.directory,
+            name: "second",
+            duration: 0.5,
+            tones: [TestAudioFile.Tone(frequencyHz: 2_000), TestAudioFile.Tone(frequencyHz: 2_000)]
+        )
+
+        // Setting a non-nil loop range without a loaded file fails; clearing is a safe no-op.
+        let orphanRange = try AudioFileLoopRange(start: 0.1, end: 0.4, fileDuration: 1.0)
+        #expect(throws: AudioFilePlaybackError.noFileLoaded) {
+            try harness.backend.setLoopRange(orphanRange)
+        }
+        try harness.backend.setLoopRange(nil)
+
+        let firstMeta = try harness.backend.loadFile(at: first)
+        harness.backend.setPlaybackRate(1.25)
+        let loopRange = try AudioFileLoopRange(start: 0.2, end: 0.8, fileDuration: firstMeta.duration)
+        try harness.backend.setLoopRange(loopRange)
+        #expect(harness.backend.loopRange == loopRange)
+
+        // Reloading clears loopRange while keeping playbackRate.
+        _ = try harness.backend.loadFile(at: second)
+        #expect(harness.backend.loopRange == nil)
+        #expect(harness.backend.playbackRate == 1.25)
+
+        // Out-of-bounds loop range for the shorter second file is rejected.
+        #expect(throws: AudioFilePlaybackError.self) {
+            try harness.backend.setLoopRange(loopRange)
+        }
+        #expect(harness.backend.loopRange == nil)
+
+        harness.backend.unloadFile()
+        #expect(harness.backend.loopRange == nil)
+        #expect(harness.backend.playbackRate == 1.25)
     }
 }
 
 extension TestAudioFile {
+    /// Stereo WAV built from consecutive sine-tone segments for A-B loop verification.
+    static func writeSegmentedTones(
+        in directory: URL,
+        name: String = "segmented",
+        sampleRate: Double = 48_000,
+        segments: [(duration: Double, frequencyHz: Double)]
+    ) throws -> URL {
+        let totalFrames = segments.reduce(0) { $0 + Int(($1.duration * sampleRate).rounded()) }
+        let url = directory.appendingPathComponent("\(name).wav")
+        guard
+            let format = AVAudioFormat(
+                commonFormat: .pcmFormatFloat32,
+                sampleRate: sampleRate,
+                channels: 2,
+                interleaved: false
+            ),
+            let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(totalFrames)),
+            let channels = buffer.floatChannelData
+        else {
+            throw AudioFilePlaybackError.invalidAudioFormat(description: "test buffer")
+        }
+        buffer.frameLength = AVAudioFrameCount(totalFrames)
+        var cursor = 0
+        for segment in segments {
+            let segmentFrames = Int((segment.duration * sampleRate).rounded())
+            for localFrame in 0..<segmentFrames {
+                let time = Double(localFrame) / sampleRate
+                let sample = 0.3 * Float(sin(2 * Double.pi * segment.frequencyHz * time))
+                channels[0][cursor] = sample
+                channels[1][cursor] = sample
+                cursor += 1
+            }
+        }
+        do {
+            let file = try AVAudioFile(forWriting: url, settings: format.settings)
+            try file.write(from: buffer)
+        }
+        return url
+    }
     /// Left: 500 Hz (hard left) + 2 kHz (center); Right: 2 kHz (center).
     static func writeMixed(in directory: URL, duration: Double) throws -> URL {
         let sampleRate = 48_000.0

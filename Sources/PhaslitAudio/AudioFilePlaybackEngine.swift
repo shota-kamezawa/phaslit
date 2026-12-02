@@ -63,6 +63,16 @@ public final class AudioFilePlaybackEngine: @unchecked Sendable {
         backend.state.loadedFile?.duration ?? 0
     }
 
+    /// Pitch-preserving playback rate clamped to `AudioFilePlaybackSpeed.range`.
+    public var playbackRate: Float {
+        backend.playbackRate
+    }
+
+    /// Active A-B loop range, or `nil` when looping is disabled.
+    public var loopRange: AudioFileLoopRange? {
+        backend.loopRange
+    }
+
     public func setEventHandler(_ handler: (@Sendable (AudioFilePlaybackEvent) -> Void)?) {
         backend.setEventHandler(handler)
     }
@@ -90,6 +100,16 @@ public final class AudioFilePlaybackEngine: @unchecked Sendable {
         try backend.seek(to: time)
     }
 
+    /// Updates playback speed while preserving pitch. Values outside `AudioFilePlaybackSpeed.range` are clamped.
+    public func setPlaybackRate(_ rate: Float) {
+        backend.setPlaybackRate(rate)
+    }
+
+    /// Applies or clears (`nil`) the active A-B loop interval.
+    public func setLoopRange(_ range: AudioFileLoopRange?) throws {
+        try backend.setLoopRange(range)
+    }
+
     /// Stops playback and releases audio I/O resources while preserving the loaded file.
     public func releasePlaybackResources() {
         backend.releasePlaybackResources()
@@ -97,6 +117,115 @@ public final class AudioFilePlaybackEngine: @unchecked Sendable {
 
     public func unloadFile() {
         backend.unloadFile()
+    }
+}
+
+/// Sample-accurate loop boundaries in the source file's frame coordinate space.
+struct AudioFileLoopFrames: Equatable, Sendable {
+    let startFrame: AVAudioFramePosition
+    let endFrame: AVAudioFramePosition
+
+    var length: AVAudioFramePosition {
+        endFrame - startFrame
+    }
+}
+
+/// Pure frame-mapping and boundary micro-fade helpers for A-B loop playback.
+enum AudioFileLoopTimeline {
+    /// Default raised-cosine edge fade duration (5 ms) to suppress loop seam pops.
+    static let defaultMicroFadeDuration: TimeInterval = 0.005
+
+    static func resolveLoopFrames(
+        range: AudioFileLoopRange,
+        sampleRate: Double,
+        fileLength: AVAudioFramePosition
+    ) -> AudioFileLoopFrames? {
+        guard sampleRate.isFinite, sampleRate > 0, fileLength > 0 else {
+            return nil
+        }
+        let startFrame = min(max(AVAudioFramePosition((range.start * sampleRate).rounded()), 0), fileLength)
+        let endFrame = min(max(AVAudioFramePosition((range.end * sampleRate).rounded()), 0), fileLength)
+        guard endFrame > startFrame else {
+            return nil
+        }
+        return AudioFileLoopFrames(startFrame: startFrame, endFrame: endFrame)
+    }
+
+    /// Maps monotonic `elapsedFrames` rendered by `AVAudioPlayerNode` since `scheduledStartFrame` back to a file frame.
+    static func playbackFrame(
+        scheduledStartFrame: AVAudioFramePosition,
+        elapsedFrames: AVAudioFramePosition,
+        fileLength: AVAudioFramePosition,
+        loop: AudioFileLoopFrames?
+    ) -> AVAudioFramePosition {
+        guard fileLength > 0 else {
+            return 0
+        }
+        let clampedStart = min(max(scheduledStartFrame, 0), fileLength)
+        let elapsed = max(0, elapsedFrames)
+        guard let loop, loop.length > 0 else {
+            return min(max(clampedStart + elapsed, 0), fileLength)
+        }
+        if clampedStart < loop.endFrame {
+            let initialLead = loop.endFrame - clampedStart
+            if elapsed < initialLead {
+                return clampedStart + elapsed
+            }
+            let offsetInLoop = (elapsed - initialLead) % loop.length
+            return loop.startFrame + offsetInLoop
+        }
+        let offsetInLoop = elapsed % loop.length
+        return loop.startFrame + offsetInLoop
+    }
+
+    /// Computes a safe micro-fade frame count that never exceeds 25% of the segment length.
+    static func fadeFrameCount(
+        segmentLength: AVAudioFramePosition,
+        sampleRate: Double,
+        targetFadeDuration: TimeInterval = defaultMicroFadeDuration
+    ) -> AVAudioFrameCount {
+        guard segmentLength >= 4, sampleRate.isFinite, sampleRate > 0, targetFadeDuration > 0 else {
+            return 0
+        }
+        let targetFrames = AVAudioFramePosition((targetFadeDuration * sampleRate).rounded())
+        let maxSafeFrames = segmentLength / 4
+        return AVAudioFrameCount(min(max(targetFrames, 1), maxSafeFrames))
+    }
+
+    /// Applies raised-cosine fade-in and/or fade-out ramps in place across all planar float channels of `buffer`.
+    static func applyMicroFade(
+        to buffer: AVAudioPCMBuffer,
+        fadeInFrames: AVAudioFrameCount,
+        fadeOutFrames: AVAudioFrameCount
+    ) {
+        let totalFrames = Int(buffer.frameLength)
+        guard totalFrames > 0, let channelData = buffer.floatChannelData else {
+            return
+        }
+        let channelCount = Int(buffer.format.channelCount)
+        let fadeIn = min(Int(fadeInFrames), totalFrames)
+        let fadeOut = min(Int(fadeOutFrames), totalFrames)
+
+        if fadeIn > 0 {
+            let denom = Float(fadeIn)
+            for frame in 0..<fadeIn {
+                let gain = 0.5 * (1.0 - cos(Float.pi * (Float(frame) + 0.5) / denom))
+                for channel in 0..<channelCount {
+                    channelData[channel][frame] *= gain
+                }
+            }
+        }
+        if fadeOut > 0 {
+            let denom = Float(fadeOut)
+            let start = totalFrames - fadeOut
+            for index in 0..<fadeOut {
+                let gain = 0.5 * (1.0 + cos(Float.pi * (Float(index) + 0.5) / denom))
+                let frame = start + index
+                for channel in 0..<channelCount {
+                    channelData[channel][frame] *= gain
+                }
+            }
+        }
     }
 }
 
@@ -114,21 +243,33 @@ public struct ManualRenderingConfiguration: Equatable, Sendable {
 /// `AVAudioEngine` based file playback backend.
 ///
 /// Graph: `AVAudioPlayerNode` → `AVAudioMixerNode` (channel / sample-rate conversion to the stereo processing
-/// format) → `AVAudioUnitTimePitch` (bypassed, reserved for variable-speed playback) →
+/// format) → `AVAudioUnitTimePitch` (pitch-preserving variable-speed playback; bypassed at `1.0x`) →
 /// `SpatialIsolationAudioUnit` → main mixer → output.
 public final class AVAudioFilePlaybackBackend: AudioFilePlaybackBackend, @unchecked Sendable {
     private struct Graph {
         let engine: AVAudioEngine
         let player: AVAudioPlayerNode
+        let timePitch: AVAudioUnitTimePitch
         let resetHandle: PipelineResetHandle
         let processingFormat: AVAudioFormat
         let configurationObserver: (any NSObjectProtocol)?
     }
 
+    private struct LongLoopContext {
+        let loopFrames: AudioFileLoopFrames
+        let headBuffer: AVAudioPCMBuffer
+        let tailBuffer: AVAudioPCMBuffer
+        let middleStartFrame: AVAudioFramePosition
+        let middleFrameCount: AVAudioFrameCount
+    }
+
+    public static let defaultMaxBufferedLoopDuration: TimeInterval = 10.0
+
     private let dspConfiguration: DSPConfiguration
     private let spectralProcessorFactory: @Sendable (Double) -> (any StereoSpectralProcessor)?
     private let manualRendering: ManualRenderingConfiguration?
     private let outputDeviceProvider: @Sendable () -> AudioOutputDevice?
+    private let maxBufferedLoopDuration: TimeInterval
     private let completionQueue = DispatchQueue(label: "dev.phaslit.audio-file-playback")
 
     private let lock = NSLock()
@@ -139,6 +280,10 @@ public final class AVAudioFilePlaybackBackend: AudioFilePlaybackBackend, @unchec
     private var playbackGeneration: UInt64 = 0
     private var scheduledStartFrame: AVAudioFramePosition = 0
     private var pausedFrame: AVAudioFramePosition = 0
+    private var currentPlaybackRate: Float = AudioFilePlaybackSpeed.defaultRate
+    private var currentLoopRange: AudioFileLoopRange?
+    private var activeLoopFrames: AudioFileLoopFrames?
+    private var longLoopContext: LongLoopContext?
 
     public init(
         dspConfiguration: DSPConfiguration = DSPConfiguration(),
@@ -146,12 +291,14 @@ public final class AVAudioFilePlaybackBackend: AudioFilePlaybackBackend, @unchec
         manualRendering: ManualRenderingConfiguration? = nil,
         outputDeviceProvider: @escaping @Sendable () -> AudioOutputDevice? = {
             try? CoreAudioHAL.defaultOutputDevice()
-        }
+        },
+        maxBufferedLoopDuration: TimeInterval = AVAudioFilePlaybackBackend.defaultMaxBufferedLoopDuration
     ) {
         self.dspConfiguration = dspConfiguration
         self.spectralProcessorFactory = spectralProcessorFactory
         self.manualRendering = manualRendering
         self.outputDeviceProvider = outputDeviceProvider
+        self.maxBufferedLoopDuration = max(0, maxBufferedLoopDuration)
     }
 
     deinit {
@@ -181,6 +328,18 @@ public final class AVAudioFilePlaybackBackend: AudioFilePlaybackBackend, @unchec
         return Double(currentFrameLocked(file: file)) / sampleRate
     }
 
+    public var playbackRate: Float {
+        lock.lock()
+        defer { lock.unlock() }
+        return currentPlaybackRate
+    }
+
+    public var loopRange: AudioFileLoopRange? {
+        lock.lock()
+        defer { lock.unlock() }
+        return currentLoopRange
+    }
+
     public func setEventHandler(_ handler: (@Sendable (AudioFilePlaybackEvent) -> Void)?) {
         lock.lock()
         eventHandler = handler
@@ -197,6 +356,9 @@ public final class AVAudioFilePlaybackBackend: AudioFilePlaybackBackend, @unchec
             file = loaded.file
             pausedFrame = 0
             scheduledStartFrame = 0
+            currentLoopRange = nil
+            activeLoopFrames = nil
+            longLoopContext = nil
             setStateLocked(.stopped(file: metadata), events: &events)
             return metadata
         }
@@ -212,7 +374,7 @@ public final class AVAudioFilePlaybackBackend: AudioFilePlaybackBackend, @unchec
             }
 
             do {
-                let startFrame = pausedFrame >= file.length ? 0 : pausedFrame
+                let startFrame = resolvedPlayStartFrameLocked(file: file)
                 try startPlaybackLocked(file: file, from: startFrame)
             } catch {
                 detachGraphLocked()
@@ -229,6 +391,8 @@ public final class AVAudioFilePlaybackBackend: AudioFilePlaybackBackend, @unchec
             }
             pausedFrame = currentFrameLocked(file: file)
             playbackGeneration &+= 1
+            activeLoopFrames = nil
+            longLoopContext = nil
             graph?.player.pause()
             graph?.engine.pause()
             setStateLocked(.paused(file: metadata), events: &events)
@@ -241,6 +405,8 @@ public final class AVAudioFilePlaybackBackend: AudioFilePlaybackBackend, @unchec
                 return
             }
             playbackGeneration &+= 1
+            activeLoopFrames = nil
+            longLoopContext = nil
             if let graph {
                 graph.player.stop()
                 graph.engine.stop()
@@ -269,6 +435,20 @@ public final class AVAudioFilePlaybackBackend: AudioFilePlaybackBackend, @unchec
             graph?.resetHandle.requestReset()
 
             if currentState.isPlaying {
+                if let loopFrames = resolvedCurrentLoopFramesLocked(file: file) {
+                    let startFrame = targetFrame >= loopFrames.endFrame ? loopFrames.startFrame : targetFrame
+                    do {
+                        try startPlaybackLocked(file: file, from: startFrame)
+                    } catch {
+                        detachGraphLocked()
+                        pausedFrame = startFrame
+                        setStateLocked(.stopped(file: metadata), events: &events)
+                        throw AudioFilePlaybackError.seekFailed(
+                            description: AudioFilePlaybackError.wrap(error).localizedDescription
+                        )
+                    }
+                    return
+                }
                 if targetFrame >= file.length {
                     finishPlaybackLocked(metadata: metadata, events: &events)
                     return
@@ -284,8 +464,85 @@ public final class AVAudioFilePlaybackBackend: AudioFilePlaybackBackend, @unchec
                     )
                 }
             } else {
+                activeLoopFrames = nil
+                longLoopContext = nil
                 graph?.player.stop()
                 pausedFrame = targetFrame
+            }
+        }
+    }
+
+    public func setPlaybackRate(_ rate: Float) {
+        let clamped = AudioFilePlaybackSpeed.clamped(rate)
+        lock.lock()
+        defer { lock.unlock() }
+        guard clamped != currentPlaybackRate else {
+            return
+        }
+        currentPlaybackRate = clamped
+        if let graph {
+            applyPlaybackRateLocked(to: graph, triggerDeclickIfPlaying: true)
+        }
+    }
+
+    public func setLoopRange(_ range: AudioFileLoopRange?) throws {
+        try transactThrowing { events in
+            guard let range else {
+                let hadLoop = currentLoopRange != nil
+                let resumeFrame = file.map { currentFrameLocked(file: $0) }
+                currentLoopRange = nil
+                activeLoopFrames = nil
+                longLoopContext = nil
+                guard hadLoop, currentState.isPlaying, let file, let metadata = currentState.loadedFile else {
+                    return
+                }
+                let targetFrame = resumeFrame ?? 0
+                if targetFrame >= file.length {
+                    finishPlaybackLocked(metadata: metadata, events: &events)
+                    return
+                }
+                try startPlaybackLocked(file: file, from: targetFrame)
+                return
+            }
+
+            guard let file, let metadata = currentState.loadedFile else {
+                throw AudioFilePlaybackError.noFileLoaded
+            }
+            let validated: AudioFileLoopRange
+            do {
+                validated = try AudioFileLoopRange(
+                    start: range.start,
+                    end: range.end,
+                    fileDuration: metadata.duration
+                )
+            } catch {
+                throw AudioFilePlaybackError.wrap(error)
+            }
+            guard
+                let loopFrames = AudioFileLoopTimeline.resolveLoopFrames(
+                    range: validated,
+                    sampleRate: file.processingFormat.sampleRate,
+                    fileLength: file.length
+                )
+            else {
+                throw AudioFilePlaybackError.invalidLoopRange(
+                    .rangeTooShort(duration: validated.duration, minimumDuration: AudioFileLoopRange.minimumDuration)
+                )
+            }
+
+            let previousLoopRange = currentLoopRange
+            currentLoopRange = validated
+            guard currentState.isPlaying, previousLoopRange != validated else {
+                return
+            }
+
+            let nowFrame = currentFrameLocked(file: file)
+            let startFrame = nowFrame >= loopFrames.endFrame ? loopFrames.startFrame : nowFrame
+            do {
+                try startPlaybackLocked(file: file, from: startFrame)
+            } catch {
+                currentLoopRange = previousLoopRange
+                throw error
             }
         }
     }
@@ -297,6 +554,8 @@ public final class AVAudioFilePlaybackBackend: AudioFilePlaybackBackend, @unchec
             }
             pausedFrame = currentFrameLocked(file: file)
             playbackGeneration &+= 1
+            activeLoopFrames = nil
+            longLoopContext = nil
             detachGraphLocked()
             if case .stopped = currentState {
                 return
@@ -312,6 +571,9 @@ public final class AVAudioFilePlaybackBackend: AudioFilePlaybackBackend, @unchec
             file = nil
             pausedFrame = 0
             scheduledStartFrame = 0
+            currentLoopRange = nil
+            activeLoopFrames = nil
+            longLoopContext = nil
             setStateLocked(.idle, events: &events)
         }
     }
@@ -431,8 +693,42 @@ public final class AVAudioFilePlaybackBackend: AudioFilePlaybackBackend, @unchec
             return min(max(scheduledStartFrame, 0), file.length)
         }
         let elapsedSeconds = max(0, Double(playerTime.sampleTime) / playerTime.sampleRate)
-        let elapsedFrames = AVAudioFramePosition(elapsedSeconds * file.processingFormat.sampleRate)
-        return min(max(scheduledStartFrame + elapsedFrames, 0), file.length)
+        let elapsedFrames = AVAudioFramePosition((elapsedSeconds * file.processingFormat.sampleRate).rounded())
+        return AudioFileLoopTimeline.playbackFrame(
+            scheduledStartFrame: scheduledStartFrame,
+            elapsedFrames: elapsedFrames,
+            fileLength: file.length,
+            loop: activeLoopFrames
+        )
+    }
+
+    private func resolvedCurrentLoopFramesLocked(file: AVAudioFile) -> AudioFileLoopFrames? {
+        guard let currentLoopRange else {
+            return nil
+        }
+        return AudioFileLoopTimeline.resolveLoopFrames(
+            range: currentLoopRange,
+            sampleRate: file.processingFormat.sampleRate,
+            fileLength: file.length
+        )
+    }
+
+    private func resolvedPlayStartFrameLocked(file: AVAudioFile) -> AVAudioFramePosition {
+        if let loopFrames = resolvedCurrentLoopFramesLocked(file: file) {
+            return pausedFrame >= loopFrames.endFrame ? loopFrames.startFrame : max(pausedFrame, 0)
+        }
+        return pausedFrame >= file.length ? 0 : max(pausedFrame, 0)
+    }
+
+    private func applyPlaybackRateLocked(to graph: Graph, triggerDeclickIfPlaying: Bool) {
+        let shouldBypass = AudioFilePlaybackSpeed.isDefault(currentPlaybackRate)
+        let bypassChanged = graph.timePitch.bypass != shouldBypass
+        graph.timePitch.pitch = 0.0
+        graph.timePitch.rate = currentPlaybackRate
+        graph.timePitch.bypass = shouldBypass
+        if triggerDeclickIfPlaying, currentState.isPlaying, bypassChanged {
+            graph.resetHandle.requestDeclick()
+        }
     }
 
     // MARK: - Graph Construction
@@ -468,9 +764,9 @@ public final class AVAudioFilePlaybackBackend: AudioFilePlaybackBackend, @unchec
         let player = AVAudioPlayerNode()
         let mixer = AVAudioMixerNode()
         let timePitch = AVAudioUnitTimePitch()
-        timePitch.rate = 1.0
+        timePitch.rate = currentPlaybackRate
         timePitch.pitch = 0.0
-        timePitch.bypass = true
+        timePitch.bypass = AudioFilePlaybackSpeed.isDefault(currentPlaybackRate)
         let (effect, resetHandle) = SpatialIsolationAudioUnit.makeEffectNode(
             dspConfiguration: dspConfiguration,
             spectralProcessorFactory: spectralProcessorFactory
@@ -521,6 +817,7 @@ public final class AVAudioFilePlaybackBackend: AudioFilePlaybackBackend, @unchec
         return Graph(
             engine: engine,
             player: player,
+            timePitch: timePitch,
             resetHandle: resetHandle,
             processingFormat: processingFormat,
             configurationObserver: observer
@@ -560,20 +857,35 @@ public final class AVAudioFilePlaybackBackend: AudioFilePlaybackBackend, @unchec
 
     private func startPlaybackLocked(file: AVAudioFile, from frame: AVAudioFramePosition) throws {
         let graph = try ensureGraphLocked(for: file)
+        applyPlaybackRateLocked(to: graph, triggerDeclickIfPlaying: false)
         try startEngineLocked(graph)
         graph.player.stop()
-        schedulePlaybackLocked(graph: graph, file: file, from: frame)
+        try schedulePlaybackLocked(graph: graph, file: file, from: frame)
         graph.player.play()
     }
 
-    private func schedulePlaybackLocked(graph: Graph, file: AVAudioFile, from frame: AVAudioFramePosition) {
+    private func schedulePlaybackLocked(graph: Graph, file: AVAudioFile, from frame: AVAudioFramePosition) throws {
         playbackGeneration &+= 1
         let generation = playbackGeneration
+        activeLoopFrames = nil
+        longLoopContext = nil
+        graph.resetHandle.requestReset()
+
+        if let loopFrames = resolvedCurrentLoopFramesLocked(file: file) {
+            try scheduleLoopPlaybackLocked(
+                graph: graph,
+                file: file,
+                from: frame,
+                loopFrames: loopFrames,
+                generation: generation
+            )
+            return
+        }
+
         let remaining = AVAudioFrameCount(min(max(file.length - frame, 0), AVAudioFramePosition(UInt32.max)))
         let callbackType: AVAudioPlayerNodeCompletionCallbackType =
             manualRendering != nil ? .dataRendered : .dataPlayedBack
         scheduledStartFrame = frame
-        graph.resetHandle.requestReset()
         graph.player.scheduleSegment(
             file,
             startingFrame: frame,
@@ -590,8 +902,203 @@ public final class AVAudioFilePlaybackBackend: AudioFilePlaybackBackend, @unchec
         }
     }
 
+    private func scheduleLoopPlaybackLocked(
+        graph: Graph,
+        file: AVAudioFile,
+        from requestedFrame: AVAudioFramePosition,
+        loopFrames: AudioFileLoopFrames,
+        generation: UInt64
+    ) throws {
+        let sampleRate = file.processingFormat.sampleRate
+        let startFrame = requestedFrame >= loopFrames.endFrame ? loopFrames.startFrame : max(requestedFrame, 0)
+        let maxBufferedFrames = AVAudioFramePosition((maxBufferedLoopDuration * sampleRate).rounded())
+        let loopFadeFrames = AudioFileLoopTimeline.fadeFrameCount(
+            segmentLength: loopFrames.length,
+            sampleRate: sampleRate
+        )
+
+        // Open an independent reader handle so reading micro-fade / loop buffers never races with player I/O.
+        let reader = try AVAudioFile(forReading: file.url, commonFormat: .pcmFormatFloat32, interleaved: false)
+
+        // Pre-roll pass when starting before A or mid-way between A and B.
+        if startFrame != loopFrames.startFrame, startFrame < loopFrames.endFrame {
+            let leadLength = loopFrames.endFrame - startFrame
+            let leadTailFade = AudioFileLoopTimeline.fadeFrameCount(segmentLength: leadLength, sampleRate: sampleRate)
+            if leadLength <= maxBufferedFrames, leadLength <= AVAudioFramePosition(UInt32.max) {
+                let leadBuffer = try Self.readPCMBuffer(
+                    from: reader,
+                    startingFrame: startFrame,
+                    frameCount: AVAudioFrameCount(leadLength)
+                )
+                AudioFileLoopTimeline.applyMicroFade(to: leadBuffer, fadeInFrames: 0, fadeOutFrames: leadTailFade)
+                graph.player.scheduleBuffer(leadBuffer, at: nil)
+            } else {
+                let bodyLength = leadLength - AVAudioFramePosition(leadTailFade)
+                if bodyLength > 0 {
+                    graph.player.scheduleSegment(
+                        file,
+                        startingFrame: startFrame,
+                        frameCount: AVAudioFrameCount(min(bodyLength, AVAudioFramePosition(UInt32.max))),
+                        at: nil
+                    )
+                }
+                if leadTailFade > 0 {
+                    let tailStart = loopFrames.endFrame - AVAudioFramePosition(leadTailFade)
+                    let tailBuffer = try Self.readPCMBuffer(
+                        from: reader,
+                        startingFrame: tailStart,
+                        frameCount: leadTailFade
+                    )
+                    AudioFileLoopTimeline.applyMicroFade(to: tailBuffer, fadeInFrames: 0, fadeOutFrames: leadTailFade)
+                    graph.player.scheduleBuffer(tailBuffer, at: nil)
+                }
+            }
+        }
+
+        // Loop body: buffer + `.loops` for short/medium intervals; double-queued streaming segments for long intervals.
+        if loopFrames.length <= maxBufferedFrames, loopFrames.length <= AVAudioFramePosition(UInt32.max) {
+            let loopBuffer = try Self.readPCMBuffer(
+                from: reader,
+                startingFrame: loopFrames.startFrame,
+                frameCount: AVAudioFrameCount(loopFrames.length)
+            )
+            AudioFileLoopTimeline.applyMicroFade(
+                to: loopBuffer,
+                fadeInFrames: loopFadeFrames,
+                fadeOutFrames: loopFadeFrames
+            )
+            graph.player.scheduleBuffer(loopBuffer, at: nil, options: .loops)
+        } else {
+            let edgeFrames = max(AVAudioFrameCount(1), loopFadeFrames)
+            let headBuffer = try Self.readPCMBuffer(
+                from: reader,
+                startingFrame: loopFrames.startFrame,
+                frameCount: edgeFrames
+            )
+            AudioFileLoopTimeline.applyMicroFade(to: headBuffer, fadeInFrames: edgeFrames, fadeOutFrames: 0)
+
+            let tailStart = loopFrames.endFrame - AVAudioFramePosition(edgeFrames)
+            let tailBuffer = try Self.readPCMBuffer(
+                from: reader,
+                startingFrame: tailStart,
+                frameCount: edgeFrames
+            )
+            AudioFileLoopTimeline.applyMicroFade(to: tailBuffer, fadeInFrames: 0, fadeOutFrames: edgeFrames)
+
+            let middleStart = loopFrames.startFrame + AVAudioFramePosition(edgeFrames)
+            let middleLength = max(0, tailStart - middleStart)
+            let context = LongLoopContext(
+                loopFrames: loopFrames,
+                headBuffer: headBuffer,
+                tailBuffer: tailBuffer,
+                middleStartFrame: middleStart,
+                middleFrameCount: AVAudioFrameCount(min(middleLength, AVAudioFramePosition(UInt32.max)))
+            )
+            longLoopContext = context
+            // Pre-queue two full cycles so the next iteration is already lined up before the current tail finishes.
+            enqueueLongLoopCycleLocked(graph: graph, file: file, context: context, generation: generation)
+            enqueueLongLoopCycleLocked(graph: graph, file: file, context: context, generation: generation)
+        }
+
+        scheduledStartFrame = startFrame
+        activeLoopFrames = loopFrames
+    }
+
+    private func enqueueLongLoopCycleLocked(
+        graph: Graph,
+        file: AVAudioFile,
+        context: LongLoopContext,
+        generation: UInt64
+    ) {
+        graph.player.scheduleBuffer(context.headBuffer, at: nil)
+        if context.middleFrameCount > 0 {
+            graph.player.scheduleSegment(
+                file,
+                startingFrame: context.middleStartFrame,
+                frameCount: context.middleFrameCount,
+                at: nil
+            )
+        }
+        graph.player.scheduleBuffer(
+            context.tailBuffer,
+            at: nil,
+            completionCallbackType: .dataRendered
+        ) { [weak self] _ in
+            guard let self else {
+                return
+            }
+            completionQueue.async { [weak self] in
+                self?.handleLongLoopCycleRendered(generation: generation)
+            }
+        }
+    }
+
+    private func handleLongLoopCycleRendered(generation: UInt64) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard generation == playbackGeneration, currentState.isPlaying,
+            let graph, let file, let context = longLoopContext
+        else {
+            return
+        }
+        enqueueLongLoopCycleLocked(graph: graph, file: file, context: context, generation: generation)
+    }
+
+    private static func readPCMBuffer(
+        from file: AVAudioFile,
+        startingFrame: AVAudioFramePosition,
+        frameCount: AVAudioFrameCount
+    ) throws -> AVAudioPCMBuffer {
+        let format = file.processingFormat
+        guard frameCount > 0, let output = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCount) else {
+            throw AudioFilePlaybackError.engineSetupFailed(description: "loop buffer allocation failed")
+        }
+        file.framePosition = startingFrame
+
+        let channelCount = Int(format.channelCount)
+        guard let outputChannels = output.floatChannelData else {
+            throw AudioFilePlaybackError.engineSetupFailed(description: "loop buffer channel data unavailable")
+        }
+        guard
+            let scratch = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: min(frameCount, 16_384)),
+            let scratchChannels = scratch.floatChannelData
+        else {
+            throw AudioFilePlaybackError.engineSetupFailed(description: "loop scratch buffer allocation failed")
+        }
+
+        var filled: AVAudioFrameCount = 0
+        while filled < frameCount {
+            let chunk = min(frameCount - filled, scratch.frameCapacity)
+            scratch.frameLength = 0
+            do {
+                try file.read(into: scratch, frameCount: chunk)
+            } catch {
+                throw AudioFilePlaybackError.engineSetupFailed(description: error.localizedDescription)
+            }
+            let readCount = scratch.frameLength
+            if readCount == 0 {
+                break
+            }
+            let copyCount = Int(min(readCount, frameCount - filled))
+            for channel in 0..<channelCount {
+                outputChannels[channel]
+                    .advanced(by: Int(filled))
+                    .update(from: scratchChannels[channel], count: copyCount)
+            }
+            filled += AVAudioFrameCount(copyCount)
+        }
+
+        guard filled > 0 else {
+            throw AudioFilePlaybackError.engineSetupFailed(description: "empty loop segment")
+        }
+        output.frameLength = filled
+        return output
+    }
+
     private func finishPlaybackLocked(metadata: AudioFileMetadata, events: inout [AudioFilePlaybackEvent]) {
         playbackGeneration &+= 1
+        activeLoopFrames = nil
+        longLoopContext = nil
         if let graph {
             graph.player.stop()
             graph.engine.stop()
