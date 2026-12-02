@@ -233,7 +233,198 @@ struct SpatialSpectrumAnalyzerTests {
         #expect(afterSilence.isSilent)
     }
 
+    @Test("Displays uncorrelated double-tracked hard-L/R sources predominantly at the left and right edges")
+    func displaysDoubleTrackedSourcesAtEdges() throws {
+        let sampleRate = 48_000.0
+        let config = SpatialSpectrumGridConfiguration()
+        let buffer = SpatialSpectrumBuffer(configuration: config)
+        let analyzer = SpatialSpectrumAnalyzer(
+            fftSize: 2048,
+            sampleRate: sampleRate,
+            buffer: buffer,
+            attackFactor: 0.65,
+            releaseFactor: 0.20
+        )
+        let pipeline = try StereoSTFTPipeline(sampleRate: sampleRate)
+
+        let frameCount = 48_000
+        let left = synthesizeUncorrelatedBroadband(seed: 0x1001_2002_3003_4004, frameCount: frameCount)
+        let right = synthesizeUncorrelatedBroadband(seed: 0x8008_7007_6006_5005, frameCount: frameCount)
+        runAnalysis(pipeline: pipeline, analyzer: analyzer, left: left, right: right)
+
+        let snapshot = buffer.latestSnapshot()
+        #expect(!snapshot.isSilent)
+
+        let centerCol = config.panColumns / 2
+        let rightCol = config.panColumns - 1
+        var leftEdgeSum = 0.0
+        var rightEdgeSum = 0.0
+        var centerSum = 0.0
+        var midBandCount = 0
+
+        for band in 0..<config.frequencyBands {
+            let bounds = config.bandFrequencyBounds(for: band)
+            if bounds.centerHz >= 250.0 && bounds.centerHz <= 4_000.0 {
+                leftEdgeSum += Double(snapshot.value(panIndex: 0, bandIndex: band))
+                rightEdgeSum += Double(snapshot.value(panIndex: rightCol, bandIndex: band))
+                centerSum += Double(snapshot.value(panIndex: centerCol, bandIndex: band))
+                midBandCount += 1
+            }
+        }
+
+        let avgLeftEdge = leftEdgeSum / Double(max(1, midBandCount))
+        let avgRightEdge = rightEdgeSum / Double(max(1, midBandCount))
+        let avgCenter = centerSum / Double(max(1, midBandCount))
+
+        #expect(avgLeftEdge > 0.45, "Expected strong energy at left edge (got \(avgLeftEdge))")
+        #expect(avgRightEdge > 0.45, "Expected strong energy at right edge (got \(avgRightEdge))")
+        #expect(
+            avgLeftEdge > avgCenter + 0.15,
+            "Left edge (\(avgLeftEdge)) should clearly exceed center ghost (\(avgCenter))"
+        )
+        #expect(
+            avgRightEdge > avgCenter + 0.15,
+            "Right edge (\(avgRightEdge)) should clearly exceed center ghost (\(avgCenter))"
+        )
+    }
+
+    @Test("Displays both L/R double-tracked guitar edges and center vocal simultaneously on 2D map")
+    func displaysDoubleTrackEdgesAndCenterSimultaneously() throws {
+        let sampleRate = 48_000.0
+        let config = SpatialSpectrumGridConfiguration()
+        guard let vocalBand = config.bandIndex(forFrequencyHz: 1_000.0) else {
+            Issue.record("Expected valid band for 1_000 Hz")
+            return
+        }
+        let buffer = SpatialSpectrumBuffer(configuration: config)
+        let analyzer = SpatialSpectrumAnalyzer(
+            fftSize: 2048,
+            sampleRate: sampleRate,
+            buffer: buffer,
+            attackFactor: 0.65,
+            releaseFactor: 0.20
+        )
+        let pipeline = try StereoSTFTPipeline(sampleRate: sampleRate)
+
+        let frameCount = 48_000
+        let rawL = synthesizeUncorrelatedBroadband(seed: 0xAA01_BB02, frameCount: frameCount)
+        let rawR = synthesizeUncorrelatedBroadband(seed: 0xCC03_DD04, frameCount: frameCount)
+        let (vocalL, vocalR) = synthesizeTone(
+            frequencyHz: 1_000.0,
+            pan: 0.0,
+            amplitude: 0.4,
+            phaseShiftRadians: 0.0,
+            sampleRate: sampleRate,
+            frameCount: frameCount
+        )
+
+        var left = [Float](repeating: 0, count: frameCount)
+        var right = [Float](repeating: 0, count: frameCount)
+        for index in 0..<frameCount {
+            left[index] = rawL[index] + vocalL[index]
+            right[index] = rawR[index] + vocalR[index]
+        }
+
+        runAnalysis(pipeline: pipeline, analyzer: analyzer, left: left, right: right)
+        let snapshot = buffer.latestSnapshot()
+
+        let centerCol = config.panColumns / 2
+        let midLeftCol = config.panColumns / 4
+        let rightCol = config.panColumns - 1
+
+        // At the center vocal frequency band, center should shine brightly.
+        let centerAtVocal = snapshot.value(panIndex: centerCol, bandIndex: vocalBand)
+        #expect(centerAtVocal > 0.55, "Expected center vocal peak at 1 kHz (got \(centerAtVocal))")
+
+        // Across non-vocal guitar bands (e.g., 300-700 Hz), L and R edges dominate over mid-pan columns.
+        var edgeSum = 0.0
+        var midPanSum = 0.0
+        var count = 0
+        for band in 0..<config.frequencyBands {
+            let bounds = config.bandFrequencyBounds(for: band)
+            if bounds.centerHz >= 300.0 && bounds.centerHz <= 700.0 {
+                edgeSum +=
+                    Double(snapshot.value(panIndex: 0, bandIndex: band))
+                    + Double(snapshot.value(panIndex: rightCol, bandIndex: band))
+                midPanSum +=
+                    Double(snapshot.value(panIndex: midLeftCol, bandIndex: band))
+                    + Double(snapshot.value(panIndex: rightCol - midLeftCol, bandIndex: band))
+                count += 1
+            }
+        }
+        let avgEdge = edgeSum / Double(max(1, count * 2))
+        let avgMidPan = midPanSum / Double(max(1, count * 2))
+        #expect(avgEdge > 0.45, "Expected strong L/R edge distribution in guitar band (got \(avgEdge))")
+        #expect(avgEdge > avgMidPan + 0.25, "L/R edges (\(avgEdge)) should dominate mid-pan (\(avgMidPan))")
+    }
+
+    @Test("Resets covariance state when consumer toggles off and back on")
+    func consumerReactivationClearsStaleCovariance() throws {
+        let sampleRate = 48_000.0
+        let config = SpatialSpectrumGridConfiguration()
+        guard let targetBand = config.bandIndex(forFrequencyHz: 1_000.0) else {
+            Issue.record("Expected valid band for 1_000 Hz")
+            return
+        }
+
+        let buffer = SpatialSpectrumBuffer(configuration: config)
+        let analyzer = SpatialSpectrumAnalyzer(
+            fftSize: 2048,
+            sampleRate: sampleRate,
+            buffer: buffer,
+            attackFactor: 1.0,
+            releaseFactor: 1.0
+        )
+        let pipeline = try StereoSTFTPipeline(sampleRate: sampleRate)
+
+        // Prime analyzer with a strong center tone, deactivate consumer, then reactivate on an anti-phase tone.
+        let (centerL, centerR) = synthesizeTone(
+            frequencyHz: 1_000.0,
+            pan: 0.0,
+            amplitude: 0.6,
+            phaseShiftRadians: 0.0,
+            sampleRate: sampleRate,
+            frameCount: 8_192
+        )
+        runAnalysis(pipeline: pipeline, analyzer: analyzer, left: centerL, right: centerR)
+
+        buffer.setConsumerActive(false)
+        runAnalysis(pipeline: pipeline, analyzer: analyzer, left: centerL, right: centerR)
+        pipeline.reset()
+        buffer.setConsumerActive(true)
+
+        let (antiL, antiR) = synthesizeTone(
+            frequencyHz: 1_000.0,
+            pan: 0.0,
+            amplitude: 0.5,
+            phaseShiftRadians: Double.pi,
+            sampleRate: sampleRate,
+            frameCount: 4_096
+        )
+        runAnalysis(pipeline: pipeline, analyzer: analyzer, left: antiL, right: antiR)
+
+        let snapshot = buffer.latestSnapshot()
+        let centerCol = config.panColumns / 2
+        #expect(snapshot.value(panIndex: 0, bandIndex: targetBand) > 0.5)
+        #expect(snapshot.value(panIndex: config.panColumns - 1, bandIndex: targetBand) > 0.5)
+        #expect(snapshot.value(panIndex: centerCol, bandIndex: targetBand) == 0.0)
+    }
+
     // MARK: - Helpers
+
+    private func synthesizeUncorrelatedBroadband(seed: UInt64, frameCount: Int) -> [Float] {
+        var state = seed
+        var output = [Float](repeating: 0.0, count: frameCount)
+        var lpState: Float = 0.0
+        for index in 0..<frameCount {
+            state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            let unit = Float((state >> 33) & 0xFFFF_FFFF) / Float(UInt32.max)
+            let white = (unit * 2.0 - 1.0) * 0.35
+            lpState += 0.35 * (white - lpState)
+            output[index] = lpState
+        }
+        return output
+    }
 
     private func peakBandForSine(
         frequencyHz: Double,

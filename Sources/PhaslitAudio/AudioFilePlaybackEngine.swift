@@ -33,7 +33,8 @@ public final class AudioFilePlaybackEngine: @unchecked Sendable {
                     return SpatialIsolationProcessor(
                         parameterStore: parameterStore,
                         smoothingFactor: smoothingFactor,
-                        spectrumAnalyzer: analyzer
+                        spectrumAnalyzer: analyzer,
+                        fftSize: dspConfiguration.fftSize
                     )
                 }
             )

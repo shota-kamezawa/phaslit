@@ -1540,4 +1540,662 @@ struct SpatialIsolationProcessorTests {
             #expect(afterReset.isSilent)
         }
     }
+
+    @Test("Double-tracked hard-L/R distorted guitars + center vocal isolate cleanly without musical noise")
+    func doubleTrackedDistortedGuitarsWithCenterVocal() throws {
+        let totalFrames = 96_000  // 2.0 seconds at 48 kHz
+        let steadyRange = 12_288..<(totalFrames - 4_096)
+
+        let guitarL = synthesizeDistortedGuitar(seed: 0x1111_2222_3333_4444, detuneRatio: 1.0, frameCount: totalFrames)
+        let guitarR = synthesizeDistortedGuitar(
+            seed: 0x9999_AAAA_BBBB_CCCC,
+            detuneRatio: 1.0035,
+            frameCount: totalFrames
+        )
+        let centerVocal = synthesizeCenterVocal(frameCount: totalFrames)
+
+        // 0. Pure broadband uncorrelated hard-L/R signal: verify near-unity retention, high waveform correlation,
+        //    deep R rejection, and low frame-to-frame gain jitter.
+        let broadbandL = synthesizeBroadbandBandlimited(seed: 0x2468_1357_AAAA_0001, frameCount: totalFrames)
+        let broadbandR = synthesizeBroadbandBandlimited(seed: 0x1357_2468_BBBB_0002, frameCount: totalFrames)
+        let pureLeftProcessor = SpatialIsolationProcessor(
+            parameters: SpatialParameters(pan: -1.0, width: 0.35, mode: .isolate, depth: 1.0)
+        )
+        let pureLeftPipeline = try StereoSTFTPipeline(spectralProcessor: pureLeftProcessor)
+        let (pureIsoLL, pureIsoLR) = runPipeline(pureLeftPipeline, left: broadbandL, right: broadbandR, blockSize: 512)
+        let delay = pureLeftPipeline.latencySamples
+
+        let pureLeftRetention = projectedGainDB(
+            output: pureIsoLL,
+            reference: broadbandL,
+            delay: delay,
+            range: steadyRange
+        )
+        let pureLeftCorrelation = normalizedCorrelation(
+            output: pureIsoLL,
+            reference: broadbandL,
+            delay: delay,
+            range: steadyRange
+        )
+        let pureRightLeakDB = powerRatioDB(
+            signalPower(pureIsoLR, range: (steadyRange.lowerBound + delay)..<(steadyRange.upperBound + delay)),
+            reference: signalPower(broadbandR, range: steadyRange)
+        )
+        #expect(
+            pureLeftRetention > -1.5,
+            "Pure uncorrelated hard-L broadband signal should remain near unity (got \(pureLeftRetention) dB)"
+        )
+        #expect(
+            pureLeftCorrelation > 0.95,
+            "Pure uncorrelated hard-L waveform should remain highly correlated (got r=\(pureLeftCorrelation))"
+        )
+        #expect(
+            pureRightLeakDB < -40.0,
+            "Pure uncorrelated hard-R channel should be deeply suppressed (got \(pureRightLeakDB) dB)"
+        )
+
+        // Build full mix: hard-L guitar + hard-R guitar + equal-RMS in-phase center vocal.
+        let centerScale = Float(sqrt(0.5))
+        var inLeft = [Float](repeating: 0, count: totalFrames)
+        var inRight = [Float](repeating: 0, count: totalFrames)
+        for index in 0..<totalFrames {
+            let centerSample = centerVocal[index] * centerScale
+            inLeft[index] = guitarL[index] + centerSample
+            inRight[index] = guitarR[index] + centerSample
+        }
+
+        // 1. Hard-L Isolate (pan = -1.0, width = 0.35) on full mix
+        let leftProcessor = SpatialIsolationProcessor(
+            parameters: SpatialParameters(pan: -1.0, width: 0.35, mode: .isolate, depth: 1.0)
+        )
+        let leftPipeline = try StereoSTFTPipeline(spectralProcessor: leftProcessor)
+        let (isoLL, isoLR) = runPipeline(leftPipeline, left: inLeft, right: inRight, blockSize: 512)
+
+        let leftRetention = projectedGainDB(
+            output: isoLL,
+            reference: guitarL,
+            delay: delay,
+            range: steadyRange
+        )
+        let leftCorrelation = normalizedCorrelation(
+            output: isoLL,
+            reference: guitarL,
+            delay: delay,
+            range: steadyRange
+        )
+        let rightChannelLeakDB = powerRatioDB(
+            signalPower(isoLR, range: (steadyRange.lowerBound + delay)..<(steadyRange.upperBound + delay)),
+            reference: signalPower(guitarR, range: steadyRange)
+        )
+        let centerLeakLeftGain = projectedAmplitudeGain(
+            output: isoLL,
+            reference: centerVocal,
+            delay: delay,
+            range: steadyRange
+        )
+        let centerLeakRightGain = projectedAmplitudeGain(
+            output: isoLR,
+            reference: centerVocal,
+            delay: delay,
+            range: steadyRange
+        )
+        // Reference center vocal has amplitude `centerScale` in each channel (total power = 1.0 * P_vocal).
+        let centerLeakPowerRatio =
+            centerLeakLeftGain * centerLeakLeftGain + centerLeakRightGain * centerLeakRightGain
+        let centerRejectionDB = powerRatioDB(centerLeakPowerRatio, reference: 1.0)
+
+        #expect(
+            leftRetention > -3.2,
+            "Hard-L guitar should be preserved cleanly even with overlapping center vocal (got \(leftRetention) dB)"
+        )
+        #expect(
+            leftCorrelation > 0.85,
+            "Extracted left guitar waveform should closely track original guitarL (got r=\(leftCorrelation))"
+        )
+        #expect(
+            rightChannelLeakDB < -35.0,
+            "Hard-R channel should be strongly suppressed when isolating hard-L (got \(rightChannelLeakDB) dB)"
+        )
+        #expect(
+            centerRejectionDB < -15.0,
+            "Center vocal should be strongly attenuated during hard-L isolate (got \(centerRejectionDB) dB)"
+        )
+
+        // 2. Hard-R Isolate (pan = +1.0, width = 0.35) symmetry check
+        let rightProcessor = SpatialIsolationProcessor(
+            parameters: SpatialParameters(pan: 1.0, width: 0.35, mode: .isolate, depth: 1.0)
+        )
+        let rightPipeline = try StereoSTFTPipeline(spectralProcessor: rightProcessor)
+        let (isoRL, isoRR) = runPipeline(rightPipeline, left: inLeft, right: inRight, blockSize: 512)
+
+        let rightRetention = projectedGainDB(
+            output: isoRR,
+            reference: guitarR,
+            delay: delay,
+            range: steadyRange
+        )
+        let leftChannelLeakDB = powerRatioDB(
+            signalPower(isoRL, range: (steadyRange.lowerBound + delay)..<(steadyRange.upperBound + delay)),
+            reference: signalPower(guitarL, range: steadyRange)
+        )
+        #expect(
+            rightRetention > -3.2,
+            "Hard-R guitar should be preserved cleanly even with overlapping center vocal (got \(rightRetention) dB)"
+        )
+        #expect(
+            leftChannelLeakDB < -35.0,
+            "Hard-L channel should be strongly suppressed when isolating hard-R (got \(leftChannelLeakDB) dB)"
+        )
+
+        // 3. Center Cut (pan = 0.0, width = 0.35, mode = .cut) vs Hard-L Isolate guitar quality parity
+        let centerCutProcessor = SpatialIsolationProcessor(
+            parameters: SpatialParameters(pan: 0.0, width: 0.35, mode: .cut, depth: 1.0)
+        )
+        let centerCutPipeline = try StereoSTFTPipeline(spectralProcessor: centerCutProcessor)
+        let (ccL, ccR) = runPipeline(centerCutPipeline, left: inLeft, right: inRight, blockSize: 512)
+        let ccLeftGuitarDB = projectedGainDB(output: ccL, reference: guitarL, delay: delay, range: steadyRange)
+        let ccRightGuitarDB = projectedGainDB(output: ccR, reference: guitarR, delay: delay, range: steadyRange)
+        let ccCenterL = projectedAmplitudeGain(output: ccL, reference: centerVocal, delay: delay, range: steadyRange)
+        let ccCenterR = projectedAmplitudeGain(output: ccR, reference: centerVocal, delay: delay, range: steadyRange)
+        let ccCenterDB = powerRatioDB(ccCenterL * ccCenterL + ccCenterR * ccCenterR, reference: 1.0)
+        #expect(ccLeftGuitarDB > -3.2, "Center Cut should keep left guitar (got \(ccLeftGuitarDB) dB)")
+        #expect(ccRightGuitarDB > -3.2, "Center Cut should keep right guitar (got \(ccRightGuitarDB) dB)")
+        #expect(ccCenterDB < -15.0, "Center Cut should suppress center vocal (got \(ccCenterDB) dB)")
+        #expect(
+            abs(leftRetention - ccLeftGuitarDB) < 1.2,
+            "Hard-L Isolate (\(leftRetention) dB) should stay close to Center Cut left guitar clarity (\(ccLeftGuitarDB) dB)"
+        )
+
+        // 4. Built-in Left Guitar preset settings (pan = -0.90, width = 0.60, HPF 100 Hz) work cleanly on hard-L/R tracks
+        let presetProcessor = SpatialIsolationProcessor(
+            parameters: SpatialParameters(
+                pan: -0.90,
+                width: 0.60,
+                mode: .isolate,
+                depth: 1.0,
+                hpfEnabled: true,
+                hpfFrequencyHz: 100.0
+            )
+        )
+        let presetPipeline = try StereoSTFTPipeline(spectralProcessor: presetProcessor)
+        let (presetL, presetR) = runPipeline(presetPipeline, left: inLeft, right: inRight, blockSize: 512)
+        let presetLeftRetention = projectedGainDB(
+            output: presetL,
+            reference: guitarL,
+            delay: delay,
+            range: steadyRange
+        )
+        let presetRightLeakDB = powerRatioDB(
+            signalPower(presetR, range: (steadyRange.lowerBound + delay)..<(steadyRange.upperBound + delay)),
+            reference: signalPower(guitarR, range: steadyRange)
+        )
+        let presetCenterL = projectedAmplitudeGain(
+            output: presetL,
+            reference: centerVocal,
+            delay: delay,
+            range: steadyRange
+        )
+        let presetCenterR = projectedAmplitudeGain(
+            output: presetR,
+            reference: centerVocal,
+            delay: delay,
+            range: steadyRange
+        )
+        let presetCenterDB = powerRatioDB(presetCenterL * presetCenterL + presetCenterR * presetCenterR, reference: 1.0)
+        #expect(
+            presetLeftRetention > -4.5,
+            "Left Guitar preset should retain hard-L guitar cleanly (got \(presetLeftRetention) dB)"
+        )
+        #expect(
+            presetRightLeakDB < -30.0,
+            "Left Guitar preset should suppress hard-R guitar strongly (got \(presetRightLeakDB) dB)"
+        )
+        #expect(
+            presetCenterDB < -15.0,
+            "Left Guitar preset should suppress center vocal strongly (got \(presetCenterDB) dB)"
+        )
+
+        // 5. Frame-to-frame effective gain stability on broadband uncorrelated double-tracked guitars
+        let gainStability = try measureFrameToFrameGainDelta(
+            left: guitarL,
+            right: guitarR,
+            parameters: SpatialParameters(pan: -1.0, width: 0.35, mode: .isolate, depth: 1.0)
+        )
+        #expect(
+            gainStability.meanGainL > 0.85,
+            "Mean active-bin left gain should remain near unity on double-tracked guitars (got \(gainStability.meanGainL))"
+        )
+        #expect(
+            gainStability.meanAbsDeltaL < 0.06,
+            "Frame-to-frame left gain fluctuation should stay low to avoid musical noise (got \(gainStability.meanAbsDeltaL))"
+        )
+        #expect(
+            gainStability.meanGainR < 0.02,
+            "Mean active-bin right gain should stay near zero on hard-L isolate (got \(gainStability.meanGainR))"
+        )
+    }
+
+    @Test("Reset clears covariance smoothing history completely across disparate signals")
+    func resetClearsCovarianceHistory() throws {
+        let totalFrames = 24_576
+        let centerTone = PannedTone(label: "center", pan: 0.0, frequencyHz: 1_000.0, amplitude: 0.5)
+        let (centerL, centerR) = synthesizeStereoScene(tones: [centerTone], frameCount: totalFrames)
+        let guitarL = synthesizeDistortedGuitar(seed: 0xABCD_0001, detuneRatio: 1.0, frameCount: totalFrames)
+        let guitarR = synthesizeDistortedGuitar(seed: 0xABCD_0002, detuneRatio: 1.004, frameCount: totalFrames)
+
+        let params = SpatialParameters(pan: -1.0, width: 0.35, mode: .isolate, depth: 1.0)
+
+        // Prime a processor with correlated center audio, reset it, then process double-tracked guitars.
+        let reusedProcessor = SpatialIsolationProcessor(parameters: params)
+        let reusedPipeline = try StereoSTFTPipeline(spectralProcessor: reusedProcessor)
+        _ = runPipeline(reusedPipeline, left: centerL, right: centerR, blockSize: 512)
+        reusedPipeline.reset()
+        let (reusedL, reusedR) = runPipeline(reusedPipeline, left: guitarL, right: guitarR, blockSize: 512)
+
+        // Compare bit-for-bit against a brand-new processor with zero prior history.
+        let freshProcessor = SpatialIsolationProcessor(parameters: params)
+        let freshPipeline = try StereoSTFTPipeline(spectralProcessor: freshProcessor)
+        let (freshL, freshR) = runPipeline(freshPipeline, left: guitarL, right: guitarR, blockSize: 512)
+
+        #expect(reusedL == freshL)
+        #expect(reusedR == freshR)
+    }
+
+    @Test("Maintains double-track isolation quality across 1024, 2048, and 4096 FFT sizes")
+    func doubleTrackIsolationAcrossFFTSizes() throws {
+        let totalFrames = 65_536
+        let guitarL = synthesizeDistortedGuitar(seed: 0x5555_0001, detuneRatio: 1.0, frameCount: totalFrames)
+        let guitarR = synthesizeDistortedGuitar(seed: 0x5555_0002, detuneRatio: 1.003, frameCount: totalFrames)
+        let centerVocal = synthesizeCenterVocal(frameCount: totalFrames)
+        let centerScale = Float(sqrt(0.5))
+        var inLeft = [Float](repeating: 0, count: totalFrames)
+        var inRight = [Float](repeating: 0, count: totalFrames)
+        for index in 0..<totalFrames {
+            let c = centerVocal[index] * centerScale
+            inLeft[index] = guitarL[index] + c
+            inRight[index] = guitarR[index] + c
+        }
+
+        let configs = [
+            DSPConfiguration(fftSize: 1024, hopSize: 256),
+            DSPConfiguration(fftSize: 2048, hopSize: 512),
+            DSPConfiguration(fftSize: 4096, hopSize: 1024),
+        ]
+
+        for config in configs {
+            let processor = SpatialIsolationProcessor(
+                parameters: SpatialParameters(pan: -1.0, width: 0.35, mode: .isolate, depth: 1.0),
+                fftSize: config.fftSize
+            )
+            let pipeline = try StereoSTFTPipeline(configuration: config, spectralProcessor: processor)
+            let (outL, outR) = runPipeline(pipeline, left: inLeft, right: inRight, blockSize: config.hopSize)
+            let delay = pipeline.latencySamples
+            let range = 12_288..<(totalFrames - delay - 2_048)
+
+            let leftRetention = projectedGainDB(output: outL, reference: guitarL, delay: delay, range: range)
+            let rightLeakDB = powerRatioDB(
+                signalPower(outR, range: (range.lowerBound + delay)..<(range.upperBound + delay)),
+                reference: signalPower(guitarR, range: range)
+            )
+            #expect(leftRetention > -3.2, "FFT \(config.fftSize): L retention was \(leftRetention) dB")
+            #expect(rightLeakDB < -35.0, "FFT \(config.fftSize): R leak was \(rightLeakDB) dB")
+        }
+    }
+
+    @Test("StereoCovarianceEstimator tracks coherence, pan, reset, and out-of-capacity fallback safely")
+    func stereoCovarianceEstimatorCharacteristics() {
+        let estimator = StereoCovarianceEstimator(maxBinCount: 16, timeConstantSeconds: 0.05)
+        let binCount = 16
+        var lRe = [Float](repeating: 0, count: binCount)
+        var lIm = [Float](repeating: 0, count: binCount)
+        var rRe = [Float](repeating: 0, count: binCount)
+        var rIm = [Float](repeating: 0, count: binCount)
+
+        // Bin 4..6: in-phase mid-left (pan = -0.5); Bin 10..12: anti-phase equal magnitude.
+        let theta = Float((-0.5 + 1.0) * (Double.pi * 0.25))
+        for bin in 4...6 {
+            lRe[bin] = cos(theta)
+            rRe[bin] = sin(theta)
+        }
+        for bin in 10...12 {
+            lRe[bin] = 0.7
+            rRe[bin] = -0.7
+        }
+
+        lRe.withUnsafeMutableBufferPointer { lRePtr in
+            lIm.withUnsafeMutableBufferPointer { lImPtr in
+                rRe.withUnsafeMutableBufferPointer { rRePtr in
+                    rIm.withUnsafeMutableBufferPointer { rImPtr in
+                        guard let lReBase = lRePtr.baseAddress,
+                            let lImBase = lImPtr.baseAddress,
+                            let rReBase = rRePtr.baseAddress,
+                            let rImBase = rImPtr.baseAddress
+                        else {
+                            return
+                        }
+                        let spectrum = StereoSpectrumBuffers(
+                            binCount: binCount,
+                            fftSize: 30,
+                            hopSize: 512,
+                            sampleRate: 48_000,
+                            leftReal: lReBase,
+                            leftImag: lImBase,
+                            rightReal: rReBase,
+                            rightImag: rImBase
+                        )
+                        estimator.update(from: spectrum)
+
+                        let inPhase = estimator.decompose(
+                            bin: 5,
+                            binCount: binCount,
+                            fallbackLeftReal: lRePtr[5],
+                            fallbackLeftImag: lImPtr[5],
+                            fallbackRightReal: rRePtr[5],
+                            fallbackRightImag: rImPtr[5]
+                        )
+                        #expect(abs(inPhase.coherence - 1.0) < 1e-4)
+                        #expect(abs(inPhase.correlatedPan - (-0.5)) < 1e-4)
+
+                        let antiPhase = estimator.decompose(
+                            bin: 11,
+                            binCount: binCount,
+                            fallbackLeftReal: lRePtr[11],
+                            fallbackLeftImag: lImPtr[11],
+                            fallbackRightReal: rRePtr[11],
+                            fallbackRightImag: rImPtr[11]
+                        )
+                        #expect(antiPhase.coherence == 0.0)
+
+                        // Out-of-capacity bin falls back to instantaneous coherence/pan without crashing.
+                        let fallback = estimator.decompose(
+                            bin: estimator.capacity + 10,
+                            binCount: estimator.capacity + 20,
+                            fallbackLeftReal: 1.0,
+                            fallbackLeftImag: 0.0,
+                            fallbackRightReal: 1.0,
+                            fallbackRightImag: 0.0
+                        )
+                        #expect(abs(fallback.coherence - 1.0) < 1e-4)
+                        #expect(abs(fallback.correlatedPan) < 1e-4)
+
+                        // Reset clears all accumulated covariance state cleanly.
+                        estimator.reset()
+                        let afterReset = estimator.decompose(
+                            bin: 5,
+                            binCount: binCount,
+                            fallbackLeftReal: 0,
+                            fallbackLeftImag: 0,
+                            fallbackRightReal: 0,
+                            fallbackRightImag: 0
+                        )
+                        #expect(afterReset.coherence == 0.0)
+                        #expect(afterReset.correlatedPan == 0.0)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Double-Track Synthesis & Metrics Helpers
+
+    /// Synthesizes a deterministic band-limited broadband signal (~190 Hz - 3.5 kHz) with independent phase per seed.
+    private func synthesizeBroadbandBandlimited(seed: UInt64, frameCount: Int) -> [Float] {
+        var state = seed
+        var raw = [Double](repeating: 0.0, count: frameCount)
+        var lpState = 0.0
+        var hpPrevIn = 0.0
+        var hpState = 0.0
+        let lpAlpha = 0.35
+        let hpAlpha = 0.975
+        for index in 0..<frameCount {
+            state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            let unit = Double((state >> 33) & 0xFFFF_FFFF) / Double(UInt32.max) * 2.0 - 1.0
+            hpState = hpAlpha * (hpState + unit - hpPrevIn)
+            hpPrevIn = unit
+            lpState += lpAlpha * (hpState - lpState)
+            raw[index] = lpState
+        }
+        let rms = sqrt(raw.reduce(0.0) { $0 + $1 * $1 } / Double(max(1, frameCount)))
+        let scale = rms > 1e-9 ? Float(0.18 / rms) : 0.0
+        return raw.map { Float($0) * scale }
+    }
+
+    /// Synthesizes a deterministic broadband distorted electric guitar signal (~180 Hz - 4.5 kHz)
+    /// combining power-chord harmonics with band-shaped broadband pick/amp noise through soft clipping.
+    private func synthesizeDistortedGuitar(
+        seed: UInt64,
+        detuneRatio: Double,
+        frameCount: Int,
+        sampleRate: Double = SpatialIsolationProcessorTests.sampleRate
+    ) -> [Float] {
+        var state = seed
+        func nextUniform() -> Double {
+            state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return Double((state >> 33) & 0xFFFF_FFFF) / Double(UInt32.max) * 2.0 - 1.0
+        }
+
+        // Power chord notes (E2/B2/E3) with independent random initial phases per take.
+        let chordFreqs = [82.41, 123.47, 164.81, 246.94, 329.63].map { $0 * detuneRatio }
+        let phases = chordFreqs.map { _ in nextUniform() * Double.pi }
+
+        var raw = [Double](repeating: 0.0, count: frameCount)
+        var lpState = 0.0
+        var hpPrevIn = 0.0
+        var hpState = 0.0
+        let lpAlpha = 0.35  // ~3.5 kHz cabinet rolloff
+        let hpAlpha = 0.975  // ~190 Hz low-cut
+
+        for index in 0..<frameCount {
+            let t = Double(index) / sampleRate
+            var chord = 0.0
+            for (idx, freq) in chordFreqs.enumerated() {
+                chord += sin(2.0 * Double.pi * freq * t + phases[idx]) * (0.28 / Double(idx + 1).squareRoot())
+            }
+            let noise = nextUniform() * 0.45
+            let driven = tanh(3.2 * (chord + noise))
+
+            // Band-shape through a simple cabinet-like HPF + LPF.
+            hpState = hpAlpha * (hpState + driven - hpPrevIn)
+            hpPrevIn = driven
+            lpState += lpAlpha * (hpState - lpState)
+            raw[index] = lpState
+        }
+
+        // Normalize to fixed RMS (~0.18) so L and R guitars have matched broadband energy.
+        let rms = sqrt(raw.reduce(0.0) { $0 + $1 * $1 } / Double(max(1, frameCount)))
+        let scale = rms > 1e-9 ? Float(0.18 / rms) : 0.0
+        return raw.map { Float($0) * scale }
+    }
+
+    /// Synthesizes a deterministic harmonic center vocal signal (fundamental + formant-weighted overtones).
+    private func synthesizeCenterVocal(
+        frameCount: Int,
+        sampleRate: Double = SpatialIsolationProcessorTests.sampleRate
+    ) -> [Float] {
+        let fundamental = 261.63  // C4
+        let harmonicWeights: [(order: Int, weight: Double)] = [
+            (1, 0.45),
+            (2, 0.70),
+            (3, 1.00),
+            (4, 0.80),
+            (5, 0.50),
+            (6, 0.35),
+            (7, 0.25),
+            (8, 0.20),
+            (10, 0.15),
+        ]
+
+        var raw = [Double](repeating: 0.0, count: frameCount)
+        for index in 0..<frameCount {
+            let t = Double(index) / sampleRate
+            var value = 0.0
+            for harmonic in harmonicWeights {
+                value += harmonic.weight * sin(2.0 * Double.pi * fundamental * Double(harmonic.order) * t)
+            }
+            raw[index] = value
+        }
+
+        let rms = sqrt(raw.reduce(0.0) { $0 + $1 * $1 } / Double(max(1, frameCount)))
+        let scale = rms > 1e-9 ? Float(0.18 / rms) : 0.0
+        return raw.map { Float($0) * scale }
+    }
+
+    private func signalPower(_ samples: [Float], range: Range<Int>) -> Double {
+        guard !range.isEmpty else { return 0.0 }
+        var sum = 0.0
+        for index in range {
+            let v = Double(samples[index])
+            sum += v * v
+        }
+        return sum / Double(range.count)
+    }
+
+    private func projectedAmplitudeGain(
+        output: [Float],
+        reference: [Float],
+        delay: Int,
+        range: Range<Int>
+    ) -> Double {
+        var dot = 0.0
+        var refPower = 0.0
+        for index in range {
+            let r = Double(reference[index])
+            let y = Double(output[index + delay])
+            dot += y * r
+            refPower += r * r
+        }
+        guard refPower > 1e-20 else { return 0.0 }
+        return dot / refPower
+    }
+
+    private func projectedGainDB(
+        output: [Float],
+        reference: [Float],
+        delay: Int,
+        range: Range<Int>
+    ) -> Double {
+        let gain = abs(projectedAmplitudeGain(output: output, reference: reference, delay: delay, range: range))
+        return 20.0 * log10(max(gain, 1e-10))
+    }
+
+    private func normalizedCorrelation(
+        output: [Float],
+        reference: [Float],
+        delay: Int,
+        range: Range<Int>
+    ) -> Double {
+        var dot = 0.0
+        var refSq = 0.0
+        var outSq = 0.0
+        for index in range {
+            let r = Double(reference[index])
+            let y = Double(output[index + delay])
+            dot += y * r
+            refSq += r * r
+            outSq += y * y
+        }
+        let denom = sqrt(refSq * outSq)
+        guard denom > 1e-20 else { return 0.0 }
+        return dot / denom
+    }
+
+    /// Measures per-bin effective amplitude gains and hop-to-hop gain deltas on active frequency bins.
+    private func measureFrameToFrameGainDelta(
+        left: [Float],
+        right: [Float],
+        parameters: SpatialParameters
+    ) throws -> (meanGainL: Double, meanGainR: Double, meanAbsDeltaL: Double) {
+        let processor = SpatialIsolationProcessor(parameters: parameters, smoothingFactor: 1.0)
+        let pipeline = try StereoSTFTPipeline()
+        let totalFrames = min(left.count, right.count)
+        var outL = [Float](repeating: 0, count: totalFrames)
+        var outR = [Float](repeating: 0, count: totalFrames)
+
+        let binCount = pipeline.configuration.binCount
+        var prevGainL = [Double](repeating: 0, count: binCount)
+        var hasPrev = [Bool](repeating: false, count: binCount)
+        var frameIndex = 0
+        var gainLSum = 0.0
+        var gainRSum = 0.0
+        var gainCount = 0
+        var deltaSum = 0.0
+        var deltaCount = 0
+
+        // Inspect 200 Hz - 4.5 kHz active guitar band after initial 20-hop settle period.
+        let minBin = Int((200.0 / (Self.sampleRate / Double(pipeline.configuration.fftSize))).rounded())
+        let maxBin = min(
+            binCount - 1,
+            Int((4_500.0 / (Self.sampleRate / Double(pipeline.configuration.fftSize))).rounded())
+        )
+        var preMagL = [Float](repeating: 0, count: binCount)
+        var preMagR = [Float](repeating: 0, count: binCount)
+
+        left.withUnsafeBufferPointer { lPtr in
+            right.withUnsafeBufferPointer { rPtr in
+                outL.withUnsafeMutableBufferPointer { olPtr in
+                    outR.withUnsafeMutableBufferPointer { orPtr in
+                        guard let lBase = lPtr.baseAddress,
+                            let rBase = rPtr.baseAddress,
+                            let olBase = olPtr.baseAddress,
+                            let orBase = orPtr.baseAddress
+                        else {
+                            return
+                        }
+                        pipeline.process(
+                            inputLeft: lBase,
+                            inputRight: rBase,
+                            outputLeft: olBase,
+                            outputRight: orBase,
+                            frameCount: totalFrames
+                        ) { spectrum in
+                            for bin in minBin...maxBin {
+                                let lRe = spectrum.leftReal[bin]
+                                let lIm = spectrum.leftImag[bin]
+                                let rRe = spectrum.rightReal[bin]
+                                let rIm = spectrum.rightImag[bin]
+                                preMagL[bin] = sqrt(lRe * lRe + lIm * lIm)
+                                preMagR[bin] = sqrt(rRe * rRe + rIm * rIm)
+                            }
+                            processor.processSpectrum(spectrum)
+                            if frameIndex >= 20 {
+                                for bin in minBin...maxBin {
+                                    let inML = Double(preMagL[bin])
+                                    let inMR = Double(preMagR[bin])
+                                    guard inML > 1e-3, inMR > 1e-3 else {
+                                        continue
+                                    }
+                                    let outML = sqrt(
+                                        Double(spectrum.leftReal[bin]) * Double(spectrum.leftReal[bin])
+                                            + Double(spectrum.leftImag[bin]) * Double(spectrum.leftImag[bin])
+                                    )
+                                    let outMR = sqrt(
+                                        Double(spectrum.rightReal[bin]) * Double(spectrum.rightReal[bin])
+                                            + Double(spectrum.rightImag[bin]) * Double(spectrum.rightImag[bin])
+                                    )
+                                    let gL = outML / inML
+                                    let gR = outMR / inMR
+                                    gainLSum += gL
+                                    gainRSum += gR
+                                    gainCount += 1
+                                    if hasPrev[bin] {
+                                        deltaSum += abs(gL - prevGainL[bin])
+                                        deltaCount += 1
+                                    }
+                                    prevGainL[bin] = gL
+                                    hasPrev[bin] = true
+                                }
+                            }
+                            frameIndex += 1
+                        }
+                    }
+                }
+            }
+        }
+
+        return (
+            meanGainL: gainCount > 0 ? gainLSum / Double(gainCount) : 0.0,
+            meanGainR: gainCount > 0 ? gainRSum / Double(gainCount) : 0.0,
+            meanAbsDeltaL: deltaCount > 0 ? deltaSum / Double(deltaCount) : 0.0
+        )
+    }
 }
