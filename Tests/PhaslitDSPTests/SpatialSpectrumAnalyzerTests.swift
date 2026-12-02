@@ -467,6 +467,85 @@ struct SpatialSpectrumAnalyzerTests {
         return peakBand
     }
 
+    @Test("Low-latency FFT 1024 / Hop 256 maps pan columns accurately and normalizes smoothing in physical time")
+    func lowLatencyFFTSizeAccuracyAndPhysicalTimeSmoothing() throws {
+        let sampleRate = 48_000.0
+        let config = SpatialSpectrumGridConfiguration()
+        guard let targetBand = config.bandIndex(forFrequencyHz: 1_000.0) else {
+            Issue.record("Expected valid band for 1_000 Hz")
+            return
+        }
+
+        // Verify pan accuracy at FFT 1024 / Hop 256.
+        let buffer1024 = SpatialSpectrumBuffer(configuration: config)
+        let analyzer1024 = SpatialSpectrumAnalyzer(
+            fftSize: DSPFFTPreset.lowLatency.fftSize,
+            sampleRate: sampleRate,
+            buffer: buffer1024,
+            attackFactor: 1.0,
+            releaseFactor: 1.0
+        )
+        let pipeline1024 = try StereoSTFTPipeline(
+            configuration: .lowLatency,
+            sampleRate: sampleRate
+        )
+        let (left, right) = synthesizeTone(
+            frequencyHz: 1_000.0,
+            pan: -0.5,
+            amplitude: 0.5,
+            phaseShiftRadians: 0.0,
+            sampleRate: sampleRate,
+            frameCount: 8_192
+        )
+        runAnalysis(pipeline: pipeline1024, analyzer: analyzer1024, left: left, right: right)
+        let snapshot1024 = buffer1024.latestSnapshot()
+        let expectedCol = Int(((-0.5 + 1.0) * 0.5 * Double(config.panColumns - 1)).rounded())
+        var bestCol = 0
+        var bestVal: Float = -1
+        for col in 0..<config.panColumns {
+            let v = snapshot1024.value(panIndex: col, bandIndex: targetBand)
+            if v > bestVal {
+                bestVal = v
+                bestCol = col
+            }
+        }
+        #expect(bestVal > 0.5)
+        #expect(abs(bestCol - expectedCol) <= 1)
+
+        // Verify release decay over identical physical silence duration (~100 ms) is consistent
+        // between FFT 2048 / Hop 512 and FFT 1024 / Hop 256.
+        let silenceFrames = 4_800  // 100 ms @ 48 kHz
+        let silence = [Float](repeating: 0.0, count: silenceFrames)
+
+        let smoothBuf2048 = SpatialSpectrumBuffer(configuration: config)
+        let smoothAnalyzer2048 = SpatialSpectrumAnalyzer(
+            fftSize: 2048,
+            sampleRate: sampleRate,
+            buffer: smoothBuf2048
+        )
+        let smoothPipe2048 = try StereoSTFTPipeline(configuration: .standard, sampleRate: sampleRate)
+        runAnalysis(pipeline: smoothPipe2048, analyzer: smoothAnalyzer2048, left: left, right: right)
+        let peak2048 = smoothBuf2048.latestSnapshot().peakNormalizedLevel
+        runAnalysis(pipeline: smoothPipe2048, analyzer: smoothAnalyzer2048, left: silence, right: silence)
+        let decayed2048 = smoothBuf2048.latestSnapshot().peakNormalizedLevel
+
+        let smoothBuf1024 = SpatialSpectrumBuffer(configuration: config)
+        let smoothAnalyzer1024 = SpatialSpectrumAnalyzer(
+            fftSize: 1024,
+            sampleRate: sampleRate,
+            buffer: smoothBuf1024
+        )
+        let smoothPipe1024 = try StereoSTFTPipeline(configuration: .lowLatency, sampleRate: sampleRate)
+        runAnalysis(pipeline: smoothPipe1024, analyzer: smoothAnalyzer1024, left: left, right: right)
+        let peak1024 = smoothBuf1024.latestSnapshot().peakNormalizedLevel
+        runAnalysis(pipeline: smoothPipe1024, analyzer: smoothAnalyzer1024, left: silence, right: silence)
+        let decayed1024 = smoothBuf1024.latestSnapshot().peakNormalizedLevel
+
+        #expect(peak2048 > 0.5 && peak1024 > 0.5)
+        #expect(decayed2048 < peak2048 && decayed1024 < peak1024)
+        #expect(abs(decayed2048 - decayed1024) < 0.15)
+    }
+
     private func synthesizeTone(
         frequencyHz: Double,
         pan: Float,

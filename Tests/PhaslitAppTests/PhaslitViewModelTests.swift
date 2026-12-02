@@ -1220,6 +1220,162 @@ struct PhaslitViewModelTests {
         )
         #expect(narrow.width >= 2)
     }
+
+    @Test("Latency formatting helpers render compact labels and breakdowns for both playback modes")
+    func latencyFormattingHelpers() {
+        let liveMeasured = AudioLatencyMetrics.liveCapture(
+            LiveCaptureLatencyMetrics(
+                dspLatencySeconds: 2048.0 / 48_000.0,
+                audioIOBufferLatencySeconds: 1096.0 / 48_000.0,
+                outputDeviceLatencySeconds: 494.0 / 48_000.0,
+                sampleRate: 48_000.0,
+                fftSize: 2048,
+                ioBufferFrameSize: 512,
+                isMeasured: true
+            )
+        )
+        #expect(PhaslitViewModel.formatCompactLatency(liveMeasured) == "+66 ms")
+        let liveBreakdown = PhaslitViewModel.formatLatencyBreakdown(liveMeasured)
+        #expect(liveBreakdown.contains("Phaslit 付加レイテンシー: +65.5 ms"))
+        #expect(liveBreakdown.contains("DSP (STFT 2048): 42.7 ms"))
+        #expect(liveBreakdown.contains("Audio I/O バッファ: 22.8 ms（実測 / 512 frames）"))
+        #expect(liveBreakdown.contains("出力デバイス遅延（参考）: 10.3 ms"))
+
+        let liveEstimated = AudioLatencyMetrics.liveCapture(
+            LiveCaptureLatencyMetrics(
+                dspLatencySeconds: 1024.0 / 48_000.0,
+                audioIOBufferLatencySeconds: 1096.0 / 48_000.0,
+                outputDeviceLatencySeconds: 494.0 / 48_000.0,
+                sampleRate: 48_000.0,
+                fftSize: 1024,
+                ioBufferFrameSize: 512,
+                isMeasured: false
+            )
+        )
+        #expect(PhaslitViewModel.formatCompactLatency(liveEstimated) == "+44 ms")
+        #expect(PhaslitViewModel.formatLatencyBreakdown(liveEstimated).contains("推定 / 512 frames"))
+
+        let fileBypassed = AudioLatencyMetrics.filePlayback(
+            FilePlaybackLatencyMetrics(
+                dspLatencySeconds: 2048.0 / 48_000.0,
+                timePitchLatencySeconds: 0.0,
+                outputPresentationLatencySeconds: 0.001_437_5,
+                sampleRate: 48_000.0,
+                fftSize: 2048,
+                isTimePitchActive: false
+            )
+        )
+        #expect(PhaslitViewModel.formatCompactLatency(fileBypassed) == "出力遅延 44 ms")
+        let fileBypassedBreakdown = PhaslitViewModel.formatLatencyBreakdown(fileBypassed)
+        #expect(fileBypassedBreakdown.contains("DSP (STFT 2048): 42.7 ms"))
+        #expect(fileBypassedBreakdown.contains("速度変換 (TimePitch): 0.0 ms（バイパス中）"))
+        #expect(fileBypassedBreakdown.contains("出力デバイス提示遅延: 1.4 ms"))
+
+        let fileTimePitch = AudioLatencyMetrics.filePlayback(
+            FilePlaybackLatencyMetrics(
+                dspLatencySeconds: 1024.0 / 48_000.0,
+                timePitchLatencySeconds: 0.099_555,
+                outputPresentationLatencySeconds: 0.001_437_5,
+                sampleRate: 48_000.0,
+                fftSize: 1024,
+                isTimePitchActive: true
+            )
+        )
+        #expect(PhaslitViewModel.formatCompactLatency(fileTimePitch) == "出力遅延 122 ms")
+        #expect(!PhaslitViewModel.formatLatencyBreakdown(fileTimePitch).contains("バイパス中"))
+
+        #expect(PhaslitViewModel.formatFFTPresetLabel(.standard) == "標準 (2048)")
+        #expect(PhaslitViewModel.formatFFTPresetLabel(.lowLatency) == "低遅延 (1024)")
+        let help = PhaslitViewModel.formatFFTPresetHelp(preset: .lowLatency, sampleRate: 48_000.0)
+        #expect(help.contains("42.7 ms"))
+        #expect(help.contains("21.3 ms"))
+        #expect(help.contains("低遅延"))
+    }
+
+    @Test("Switching FFT preset updates latency by ~21 ms, follows speed/device changes, and persists across restarts")
+    func fftPresetSwitchingLatencyTrackingAndPersistence() throws {
+        let settingsStore = InMemorySettingsStore()
+        let liveBackend = MockAudioBackend()
+        let fileBackend = MockViewModelFileBackend()
+        let viewModel = PhaslitViewModel(
+            engine: ProcessTapAudioEngine(backend: liveBackend),
+            fileEngine: AudioFilePlaybackEngine(backend: fileBackend),
+            parameterStore: SpatialParameterStore(),
+            settingsStore: settingsStore,
+            restorePersistedParameters: true,
+            processFetcher: { [] },
+            observerStarter: { _ in {} }
+        )
+        defer { viewModel.shutdown() }
+
+        #expect(viewModel.fftPreset == .standard)
+        #expect(viewModel.latencyMetrics == nil)
+        #expect(!viewModel.isLatencyTimerActive)
+
+        // Start live capture -> latency metrics appear and polling timer starts.
+        viewModel.start()
+        let liveStandard = try #require(viewModel.latencyMetrics)
+        #expect(viewModel.isLatencyTimerActive)
+        #expect(liveStandard.fftSize == 2048)
+        #expect(viewModel.compactLatencyText == "+66 ms")
+
+        // Switch FFT 2048 -> 1024 while live capture is running -> session reinitializes and latency drops ~21.3 ms.
+        viewModel.selectFFTPreset(.lowLatency)
+        #expect(viewModel.fftPreset == .lowLatency)
+        #expect(liveBackend.createdSessions.count == 2)
+        #expect(liveBackend.createdSessions[0].teardownCount == 1)
+        #expect(settingsStore.load().fftPreset == .lowLatency)
+        let liveLow = try #require(viewModel.latencyMetrics)
+        #expect(liveLow.fftSize == 1024)
+        #expect(viewModel.compactLatencyText == "+44 ms")
+        let liveDeltaMs = (liveStandard.primaryLatencySeconds - liveLow.primaryLatencySeconds) * 1_000.0
+        #expect(abs(liveDeltaMs - 21.333_333) < 1e-3)
+
+        // Switch to file playback mode and play -> latency metrics reflect FFT 1024 and TimePitch state.
+        viewModel.loadAudioFile(at: URL(fileURLWithPath: "/tmp/demo.wav"))
+        viewModel.playFile()
+        let fileLow = try #require(viewModel.latencyMetrics)
+        #expect(fileLow.fftSize == 1024)
+        #expect(viewModel.compactLatencyText == "出力遅延 26 ms")
+
+        // Changing playback speed from 1.0x to 0.75x updates file latency immediately.
+        viewModel.setPlaybackRate(0.75)
+        let fileSlowed = try #require(viewModel.latencyMetrics)
+        #expect(fileSlowed.primaryLatencySeconds > fileLow.primaryLatencySeconds + 0.05)
+
+        // Returning to 1.0x removes TimePitch latency.
+        viewModel.resetPlaybackRate()
+        #expect(viewModel.latencyMetrics == fileLow)
+
+        // Switching back to standard (2048) increases file latency by ~21.3 ms.
+        viewModel.selectFFTPreset(.standard)
+        let fileStandard = try #require(viewModel.latencyMetrics)
+        let fileDeltaMs = (fileStandard.primaryLatencySeconds - fileLow.primaryLatencySeconds) * 1_000.0
+        #expect(abs(fileDeltaMs - 21.333_333) < 1e-3)
+
+        // Persist lowLatency and recreate ViewModel (simulating app restart).
+        viewModel.selectFFTPreset(.lowLatency)
+        viewModel.stopFile()
+        #expect(viewModel.latencyMetrics == nil)
+        #expect(!viewModel.isLatencyTimerActive)
+
+        let restartedLiveBackend = MockAudioBackend()
+        let restartedFileBackend = MockViewModelFileBackend()
+        let restarted = PhaslitViewModel(
+            engine: ProcessTapAudioEngine(backend: restartedLiveBackend),
+            fileEngine: AudioFilePlaybackEngine(backend: restartedFileBackend),
+            parameterStore: SpatialParameterStore(),
+            settingsStore: settingsStore,
+            restorePersistedParameters: true,
+            processFetcher: { [] },
+            observerStarter: { _ in {} }
+        )
+        defer { restarted.shutdown() }
+
+        #expect(restarted.fftPreset == .lowLatency)
+        #expect(restartedLiveBackend.dspConfiguration == .lowLatency)
+        #expect(restartedFileBackend.dspConfiguration == .lowLatency)
+    }
 }
 
 // MARK: - Test Doubles
@@ -1278,6 +1434,7 @@ private final class MockPermissionChecker: AudioCapturePermissionChecking, @unch
 
 private final class MockAudioSession: AudioPassthroughSession, @unchecked Sendable {
     let outputDevice: AudioOutputDevice
+    let latencyMetrics: LiveCaptureLatencyMetrics?
     private let lock = NSLock()
     private var _teardownCount = 0
 
@@ -1287,8 +1444,18 @@ private final class MockAudioSession: AudioPassthroughSession, @unchecked Sendab
         return _teardownCount
     }
 
-    init(outputDevice: AudioOutputDevice) {
+    init(outputDevice: AudioOutputDevice, dspConfiguration: DSPConfiguration = .standard) {
         self.outputDevice = outputDevice
+        let rate = outputDevice.sampleRate > 0 ? outputDevice.sampleRate : 48_000.0
+        self.latencyMetrics = LiveCaptureLatencyMetrics(
+            dspLatencySeconds: dspConfiguration.latencySeconds(at: rate),
+            audioIOBufferLatencySeconds: 1096.0 / rate,
+            outputDeviceLatencySeconds: 494.0 / rate,
+            sampleRate: rate,
+            fftSize: dspConfiguration.fftSize,
+            ioBufferFrameSize: 512,
+            isMeasured: true
+        )
     }
 
     func teardown() {
@@ -1338,8 +1505,21 @@ private final class MockViewModelMonitorFactory: AudioSessionMonitorFactory, @un
 private final class MockAudioBackend: AudioPassthroughBackend, @unchecked Sendable {
     private let lock = NSLock()
     private var _outputDevice: AudioOutputDevice
+    private var _dspConfiguration: DSPConfiguration = .standard
     private var _createdSessions: [MockAudioSession] = []
     private var _nextError: (any Error)?
+
+    var dspConfiguration: DSPConfiguration {
+        lock.lock()
+        defer { lock.unlock() }
+        return _dspConfiguration
+    }
+
+    func updateDSPConfiguration(_ configuration: DSPConfiguration) {
+        lock.lock()
+        _dspConfiguration = configuration
+        lock.unlock()
+    }
 
     var outputDevice: AudioOutputDevice {
         get {
@@ -1391,7 +1571,10 @@ private final class MockAudioBackend: AudioPassthroughBackend, @unchecked Sendab
             _nextError = nil
             throw error
         }
-        let session = MockAudioSession(outputDevice: _outputDevice)
+        let session = MockAudioSession(
+            outputDevice: _outputDevice,
+            dspConfiguration: _dspConfiguration
+        )
         _createdSessions.append(session)
         return session
     }
@@ -1403,6 +1586,7 @@ private final class MockViewModelFileBackend: AudioFilePlaybackBackend, @uncheck
     private var position: TimeInterval = 0
     private var rate: Float = AudioFilePlaybackSpeed.defaultRate
     private var activeLoopRange: AudioFileLoopRange?
+    private var currentDSPConfiguration: DSPConfiguration = .standard
     private var handler: (@Sendable (AudioFilePlaybackEvent) -> Void)?
     private var _seekTargets: [TimeInterval] = []
     private var _recordedRates: [Float] = []
@@ -1433,6 +1617,36 @@ private final class MockViewModelFileBackend: AudioFilePlaybackBackend, @uncheck
         lock.lock()
         defer { lock.unlock() }
         return activeLoopRange
+    }
+
+    var dspConfiguration: DSPConfiguration {
+        lock.lock()
+        defer { lock.unlock() }
+        return currentDSPConfiguration
+    }
+
+    var latencyMetrics: FilePlaybackLatencyMetrics? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard currentState.isPlaying else {
+            return nil
+        }
+        let sampleRate = outputDevice.sampleRate
+        let bypassed = AudioFilePlaybackSpeed.isDefault(rate)
+        return AudioLatencyCalculator.filePlaybackMetrics(
+            fftSize: currentDSPConfiguration.fftSize,
+            sampleRate: sampleRate,
+            dspLatencySeconds: currentDSPConfiguration.latencySeconds(at: sampleRate),
+            timePitchLatencySeconds: bypassed ? 0.0 : 0.09,
+            isTimePitchBypassed: bypassed,
+            outputPresentationLatencySeconds: 0.005
+        )
+    }
+
+    func updateDSPConfiguration(_ configuration: DSPConfiguration) throws {
+        lock.lock()
+        currentDSPConfiguration = configuration
+        lock.unlock()
     }
 
     var seekTargets: [TimeInterval] {

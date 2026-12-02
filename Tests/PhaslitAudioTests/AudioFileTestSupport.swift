@@ -1,5 +1,6 @@
 import AVFAudio
 import Foundation
+import PhaslitDSP
 
 @testable import PhaslitAudio
 
@@ -184,6 +185,7 @@ final class MockFilePlaybackBackend: AudioFilePlaybackBackend, @unchecked Sendab
     private var position: TimeInterval = 0
     private var rate: Float = AudioFilePlaybackSpeed.defaultRate
     private var activeLoopRange: AudioFileLoopRange?
+    private var currentDSPConfiguration: DSPConfiguration = .standard
     private var handler: (@Sendable (AudioFilePlaybackEvent) -> Void)?
 
     private(set) var loadCount = 0
@@ -238,6 +240,36 @@ final class MockFilePlaybackBackend: AudioFilePlaybackBackend, @unchecked Sendab
         lock.lock()
         defer { lock.unlock() }
         return activeLoopRange
+    }
+
+    var dspConfiguration: DSPConfiguration {
+        lock.lock()
+        defer { lock.unlock() }
+        return currentDSPConfiguration
+    }
+
+    var latencyMetrics: FilePlaybackLatencyMetrics? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard currentState.isPlaying else {
+            return nil
+        }
+        let sampleRate = currentState.loadedFile?.sampleRate ?? 48_000.0
+        let isBypassed = AudioFilePlaybackSpeed.isDefault(rate)
+        return AudioLatencyCalculator.filePlaybackMetrics(
+            fftSize: currentDSPConfiguration.fftSize,
+            sampleRate: sampleRate,
+            dspLatencySeconds: currentDSPConfiguration.latencySeconds(at: sampleRate),
+            timePitchLatencySeconds: isBypassed ? 0.0 : 0.09,
+            isTimePitchBypassed: isBypassed,
+            outputPresentationLatencySeconds: 0.005
+        )
+    }
+
+    func updateDSPConfiguration(_ configuration: DSPConfiguration) throws {
+        lock.lock()
+        currentDSPConfiguration = configuration
+        lock.unlock()
     }
 
     var hasEventHandler: Bool {

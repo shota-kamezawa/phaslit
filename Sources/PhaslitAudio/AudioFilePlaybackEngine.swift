@@ -22,10 +22,10 @@ public final class AudioFilePlaybackEngine: @unchecked Sendable {
         self.init(
             backend: AVAudioFilePlaybackBackend(
                 dspConfiguration: dspConfiguration,
-                spectralProcessorFactory: { sampleRate in
+                configuredSpectralProcessorFactory: { configuration, sampleRate in
                     let analyzer = spectrumBuffer.map {
                         SpatialSpectrumAnalyzer(
-                            fftSize: dspConfiguration.fftSize,
+                            fftSize: configuration.fftSize,
                             sampleRate: sampleRate,
                             buffer: $0
                         )
@@ -34,7 +34,7 @@ public final class AudioFilePlaybackEngine: @unchecked Sendable {
                         parameterStore: parameterStore,
                         smoothingFactor: smoothingFactor,
                         spectrumAnalyzer: analyzer,
-                        fftSize: dspConfiguration.fftSize
+                        fftSize: configuration.fftSize
                     )
                 }
             )
@@ -74,6 +74,16 @@ public final class AudioFilePlaybackEngine: @unchecked Sendable {
         backend.loopRange
     }
 
+    /// Active STFT / DSP configuration used by the playback graph.
+    public var dspConfiguration: DSPConfiguration {
+        backend.dspConfiguration
+    }
+
+    /// Current output pipeline latency metrics, or `nil` when playback is inactive.
+    public var latencyMetrics: FilePlaybackLatencyMetrics? {
+        backend.latencyMetrics
+    }
+
     public func setEventHandler(_ handler: (@Sendable (AudioFilePlaybackEvent) -> Void)?) {
         backend.setEventHandler(handler)
     }
@@ -109,6 +119,11 @@ public final class AudioFilePlaybackEngine: @unchecked Sendable {
     /// Applies or clears (`nil`) the active A-B loop interval.
     public func setLoopRange(_ range: AudioFileLoopRange?) throws {
         try backend.setLoopRange(range)
+    }
+
+    /// Updates the STFT / DSP configuration and reinitializes the audio graph safely if active.
+    public func updateDSPConfiguration(_ configuration: DSPConfiguration) throws {
+        try backend.updateDSPConfiguration(configuration)
     }
 
     /// Stops playback and releases audio I/O resources while preserving the loaded file.
@@ -251,6 +266,8 @@ public final class AVAudioFilePlaybackBackend: AudioFilePlaybackBackend, @unchec
         let engine: AVAudioEngine
         let player: AVAudioPlayerNode
         let timePitch: AVAudioUnitTimePitch
+        let effect: AVAudioUnitEffect
+        let dspConfiguration: DSPConfiguration
         let resetHandle: PipelineResetHandle
         let processingFormat: AVAudioFormat
         let configurationObserver: (any NSObjectProtocol)?
@@ -266,14 +283,14 @@ public final class AVAudioFilePlaybackBackend: AudioFilePlaybackBackend, @unchec
 
     public static let defaultMaxBufferedLoopDuration: TimeInterval = 10.0
 
-    private let dspConfiguration: DSPConfiguration
-    private let spectralProcessorFactory: @Sendable (Double) -> (any StereoSpectralProcessor)?
+    private let spectralProcessorFactory: @Sendable (DSPConfiguration, Double) -> (any StereoSpectralProcessor)?
     private let manualRendering: ManualRenderingConfiguration?
     private let outputDeviceProvider: @Sendable () -> AudioOutputDevice?
     private let maxBufferedLoopDuration: TimeInterval
     private let completionQueue = DispatchQueue(label: "io.github.shota-kamezawa.phaslit.audio-file-playback")
 
     private let lock = NSLock()
+    private var currentDSPConfiguration: DSPConfiguration
     private var file: AVAudioFile?
     private var graph: Graph?
     private var currentState: AudioFilePlaybackState = .idle
@@ -295,8 +312,26 @@ public final class AVAudioFilePlaybackBackend: AudioFilePlaybackBackend, @unchec
         },
         maxBufferedLoopDuration: TimeInterval = AVAudioFilePlaybackBackend.defaultMaxBufferedLoopDuration
     ) {
-        self.dspConfiguration = dspConfiguration
-        self.spectralProcessorFactory = spectralProcessorFactory
+        self.currentDSPConfiguration = dspConfiguration
+        self.spectralProcessorFactory = { _, sampleRate in spectralProcessorFactory(sampleRate) }
+        self.manualRendering = manualRendering
+        self.outputDeviceProvider = outputDeviceProvider
+        self.maxBufferedLoopDuration = max(0, maxBufferedLoopDuration)
+    }
+
+    public init(
+        dspConfiguration: DSPConfiguration = DSPConfiguration(),
+        configuredSpectralProcessorFactory:
+            @escaping @Sendable (DSPConfiguration, Double) ->
+            (any StereoSpectralProcessor)?,
+        manualRendering: ManualRenderingConfiguration? = nil,
+        outputDeviceProvider: @escaping @Sendable () -> AudioOutputDevice? = {
+            try? CoreAudioHAL.defaultOutputDevice()
+        },
+        maxBufferedLoopDuration: TimeInterval = AVAudioFilePlaybackBackend.defaultMaxBufferedLoopDuration
+    ) {
+        self.currentDSPConfiguration = dspConfiguration
+        self.spectralProcessorFactory = configuredSpectralProcessorFactory
         self.manualRendering = manualRendering
         self.outputDeviceProvider = outputDeviceProvider
         self.maxBufferedLoopDuration = max(0, maxBufferedLoopDuration)
@@ -339,6 +374,33 @@ public final class AVAudioFilePlaybackBackend: AudioFilePlaybackBackend, @unchec
         lock.lock()
         defer { lock.unlock() }
         return currentLoopRange
+    }
+
+    public var dspConfiguration: DSPConfiguration {
+        lock.lock()
+        defer { lock.unlock() }
+        return currentDSPConfiguration
+    }
+
+    public var latencyMetrics: FilePlaybackLatencyMetrics? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard currentState.isPlaying, let graph else {
+            return nil
+        }
+        let sampleRate = graph.processingFormat.sampleRate
+        let dspLatency = graph.effect.latency
+        let isBypassed = graph.timePitch.bypass
+        let timePitchLatency = isBypassed ? 0.0 : graph.timePitch.latency
+        let outputPresentationLatency = manualRendering != nil ? 0.0 : graph.engine.outputNode.presentationLatency
+        return AudioLatencyCalculator.filePlaybackMetrics(
+            fftSize: graph.dspConfiguration.fftSize,
+            sampleRate: sampleRate,
+            dspLatencySeconds: dspLatency,
+            timePitchLatencySeconds: timePitchLatency,
+            isTimePitchBypassed: isBypassed,
+            outputPresentationLatencySeconds: outputPresentationLatency
+        )
     }
 
     public func setEventHandler(_ handler: (@Sendable (AudioFilePlaybackEvent) -> Void)?) {
@@ -544,6 +606,51 @@ public final class AVAudioFilePlaybackBackend: AudioFilePlaybackBackend, @unchec
             } catch {
                 currentLoopRange = previousLoopRange
                 throw error
+            }
+        }
+    }
+
+    public func updateDSPConfiguration(_ configuration: DSPConfiguration) throws {
+        guard configuration.supportsPerfectReconstruction else {
+            throw AudioFilePlaybackError.engineSetupFailed(
+                description:
+                    "Invalid DSP configuration (fftSize: \(configuration.fftSize), hopSize: \(configuration.hopSize))"
+            )
+        }
+        try transactThrowing { events in
+            let previousConfiguration = currentDSPConfiguration
+            guard configuration != previousConfiguration else {
+                return
+            }
+
+            let wasPlaying = currentState.isPlaying
+            let metadata = currentState.loadedFile
+            let resumeFrame = file.map { currentFrameLocked(file: $0) } ?? pausedFrame
+
+            currentDSPConfiguration = configuration
+
+            guard let file, let metadata else {
+                detachGraphLocked()
+                return
+            }
+
+            if wasPlaying {
+                pausedFrame = resumeFrame
+                playbackGeneration &+= 1
+                detachGraphLocked()
+                do {
+                    try startPlaybackLocked(file: file, from: resumeFrame)
+                    setStateLocked(.playing(file: metadata, outputDevice: outputDeviceLocked()), events: &events)
+                } catch {
+                    currentDSPConfiguration = previousConfiguration
+                    detachGraphLocked()
+                    setStateLocked(.stopped(file: metadata), events: &events)
+                    throw AudioFilePlaybackError.wrap(error)
+                }
+            } else if graph != nil {
+                pausedFrame = resumeFrame
+                playbackGeneration &+= 1
+                detachGraphLocked()
             }
         }
     }
@@ -768,9 +875,12 @@ public final class AVAudioFilePlaybackBackend: AudioFilePlaybackBackend, @unchec
         timePitch.rate = currentPlaybackRate
         timePitch.pitch = 0.0
         timePitch.bypass = AudioFilePlaybackSpeed.isDefault(currentPlaybackRate)
+        let activeDSPConfiguration = currentDSPConfiguration
         let (effect, resetHandle) = SpatialIsolationAudioUnit.makeEffectNode(
-            dspConfiguration: dspConfiguration,
-            spectralProcessorFactory: spectralProcessorFactory
+            dspConfiguration: activeDSPConfiguration,
+            spectralProcessorFactory: { [spectralProcessorFactory] sampleRate in
+                spectralProcessorFactory(activeDSPConfiguration, sampleRate)
+            }
         )
 
         engine.attach(player)
@@ -819,6 +929,8 @@ public final class AVAudioFilePlaybackBackend: AudioFilePlaybackBackend, @unchec
             engine: engine,
             player: player,
             timePitch: timePitch,
+            effect: effect,
+            dspConfiguration: activeDSPConfiguration,
             resetHandle: resetHandle,
             processingFormat: processingFormat,
             configurationObserver: observer

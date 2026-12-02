@@ -1,4 +1,5 @@
 import Foundation
+import PhaslitDSP
 
 /// Audio input source selected by the user.
 public enum AudioInputMode: String, Codable, Equatable, Hashable, CaseIterable, Sendable {
@@ -47,6 +48,50 @@ public final class AudioInputCoordinator: @unchecked Sendable {
             return
         }
         tearDown(previousMode)
+    }
+
+    /// Active STFT / DSP configuration applied across both engines.
+    public var dspConfiguration: DSPConfiguration {
+        switch mode {
+        case .liveCapture:
+            return liveEngine.dspConfiguration
+        case .filePlayback:
+            return fileEngine.dspConfiguration
+        }
+    }
+
+    /// Latest latency metrics for the active input mode, or `nil` when inactive.
+    public var currentLatencyMetrics: AudioLatencyMetrics? {
+        switch mode {
+        case .liveCapture:
+            return liveEngine.latencyMetrics.map { .liveCapture($0) }
+        case .filePlayback:
+            return fileEngine.latencyMetrics.map { .filePlayback($0) }
+        }
+    }
+
+    /// Updates the STFT / DSP configuration on both engines, reinitializing whichever engine is active.
+    public func updateDSPConfiguration(_ configuration: DSPConfiguration) throws {
+        let previousLive = liveEngine.dspConfiguration
+        let previousFile = fileEngine.dspConfiguration
+        switch mode {
+        case .liveCapture:
+            try fileEngine.updateDSPConfiguration(configuration)
+            do {
+                try liveEngine.updateDSPConfiguration(configuration)
+            } catch {
+                try? fileEngine.updateDSPConfiguration(previousFile)
+                throw error
+            }
+        case .filePlayback:
+            try liveEngine.updateDSPConfiguration(configuration)
+            do {
+                try fileEngine.updateDSPConfiguration(configuration)
+            } catch {
+                try? liveEngine.updateDSPConfiguration(previousLive)
+                throw error
+            }
+        }
     }
 
     // MARK: - Live Capture

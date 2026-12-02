@@ -65,6 +65,7 @@ public enum AudioReconfigurationReason: Equatable, Sendable {
     case sampleRateChanged(previous: Double, current: Double)
     case outputDeviceDisconnected
     case streamConfigurationChanged
+    case dspConfigurationChanged
 }
 
 /// Current operational state of the passthrough engine.

@@ -45,7 +45,8 @@ struct SettingsPersistenceTests {
             menuBarResidentEnabled: true,
             hideDockIconWhenWindowClosed: true,
             inputMode: .filePlayback,
-            isFrequencyFilterExpanded: false
+            isFrequencyFilterExpanded: false,
+            fftPreset: .lowLatency
         )
 
         store.save(expected)
@@ -56,6 +57,7 @@ struct SettingsPersistenceTests {
         #expect(loaded.hideDockIconWhenWindowClosed)
         #expect(loaded.inputMode == .filePlayback)
         #expect(!loaded.isFrequencyFilterExpanded)
+        #expect(loaded.fftPreset == .lowLatency)
     }
 
     @Test("UserDefaultsSettingsStore falls back safely on empty, invalid, and partially corrupted payloads")
@@ -424,5 +426,20 @@ struct SettingsPersistenceTests {
         #expect(throws: PresetValidationError.presetNotFound) {
             try library.deleteUserPreset(id: created.id)
         }
+    }
+
+    @Test("PersistedAppSettings decodes missing or invalid fftPreset safely as standard")
+    func persistedFFTPresetBackwardCompatibility() throws {
+        let missingKeyJSON = Data(#"{"schemaVersion":1,"inputMode":"liveCapture"}"#.utf8)
+        let decodedMissing = try JSONDecoder().decode(PersistedAppSettings.self, from: missingKeyJSON)
+        #expect(decodedMissing.fftPreset == .standard)
+
+        let invalidValueJSON = Data(#"{"schemaVersion":1,"fftPreset":"ultraFast"}"#.utf8)
+        let decodedInvalid = try JSONDecoder().decode(PersistedAppSettings.self, from: invalidValueJSON)
+        #expect(decodedInvalid.fftPreset == .standard)
+
+        let validLowLatencyJSON = Data(#"{"schemaVersion":1,"fftPreset":"lowLatency"}"#.utf8)
+        let decodedLowLatency = try JSONDecoder().decode(PersistedAppSettings.self, from: validLowLatencyJSON)
+        #expect(decodedLowLatency.fftPreset == .lowLatency)
     }
 }

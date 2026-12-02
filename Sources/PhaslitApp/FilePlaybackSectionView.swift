@@ -96,11 +96,19 @@ struct FilePlaybackSectionView: View {
 
             loopControlSection
 
-            if let outputDeviceName = viewModel.activeOutputDeviceName {
-                Label(outputDeviceSummary(name: outputDeviceName), systemImage: "speaker.wave.2")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+            if viewModel.activeOutputDeviceName != nil || viewModel.latencyMetrics != nil {
+                HStack(spacing: 8) {
+                    if let outputDeviceName = viewModel.activeOutputDeviceName {
+                        Label(outputDeviceSummary(name: outputDeviceName), systemImage: "speaker.wave.2")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
+                    if let latencyMetrics = viewModel.latencyMetrics {
+                        LatencyBadgeView(metrics: latencyMetrics, uiState: viewModel.latencyUIState)
+                    }
+                }
             }
         }
         .padding(10)

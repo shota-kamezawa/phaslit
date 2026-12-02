@@ -30,15 +30,16 @@ struct AudioFilePlaybackEngineTests {
             let spectrum = spectrum
             backend = AVAudioFilePlaybackBackend(
                 dspConfiguration: dsp,
-                spectralProcessorFactory: { sampleRate in
+                configuredSpectralProcessorFactory: { configuration, sampleRate in
                     SpatialIsolationProcessor(
                         parameterStore: store,
                         smoothingFactor: 1.0,
                         spectrumAnalyzer: SpatialSpectrumAnalyzer(
-                            fftSize: dsp.fftSize,
+                            fftSize: configuration.fftSize,
                             sampleRate: sampleRate,
                             buffer: spectrum
-                        )
+                        ),
+                        fftSize: configuration.fftSize
                     )
                 },
                 manualRendering: ManualRenderingConfiguration(
@@ -1278,6 +1279,82 @@ struct AudioFilePlaybackEngineTests {
         harness.backend.unloadFile()
         #expect(harness.backend.loopRange == nil)
         #expect(harness.backend.playbackRate == 1.25)
+    }
+
+    @Test("File playback latency tracks FFT size switch and TimePitch bypass state during active rendering")
+    func latencyMetricsAndDynamicFFTSwitchDuringPlayback() throws {
+        let harness = try Harness(parameters: SpatialParameters(bypass: true))
+        defer { harness.cleanup() }
+        let url = try TestAudioFile.write(
+            in: harness.directory,
+            name: "fft-switch",
+            duration: 2.0,
+            tones: [TestAudioFile.Tone(frequencyHz: 1_000), TestAudioFile.Tone(frequencyHz: 2_500)]
+        )
+        let metadata = try harness.backend.loadFile(at: url)
+        #expect(harness.backend.latencyMetrics == nil)
+        #expect(harness.backend.dspConfiguration == .standard)
+
+        // Start playback at 1.0x with standard FFT (2048).
+        try harness.backend.play()
+        let stdMetrics = try #require(harness.backend.latencyMetrics)
+        #expect(stdMetrics.fftSize == 2048)
+        #expect(!stdMetrics.isTimePitchActive)
+        #expect(stdMetrics.timePitchLatencySeconds == 0.0)
+        #expect(abs(stdMetrics.dspLatencySeconds - (2048.0 / 48_000.0)) < 1e-6)
+
+        // Render part of the audio before switching.
+        let beforeSwitch = try harness.backend.renderOffline(frames: 16_384)
+        #expect(beforeSwitch.left.count == 16_384)
+
+        // Enabling variable speed (0.75x) activates TimePitch tracking immediately.
+        // Note: In `.offline` manual rendering mode AVAudioUnitTimePitch reports 0 lookahead latency,
+        // whereas real-time playback reports ~99.6 ms; we verify active state and non-negative reporting here.
+        harness.backend.setPlaybackRate(0.75)
+        let slowedMetrics = try #require(harness.backend.latencyMetrics)
+        #expect(slowedMetrics.isTimePitchActive)
+        #expect(slowedMetrics.timePitchLatencySeconds >= 0.0)
+        #expect(slowedMetrics.totalOutputLatencySeconds >= stdMetrics.dspLatencySeconds)
+
+        // Returning to 1.0x zeroes TimePitch latency again.
+        harness.backend.setPlaybackRate(1.0)
+        let restoredMetrics = try #require(harness.backend.latencyMetrics)
+        #expect(!restoredMetrics.isTimePitchActive)
+        #expect(restoredMetrics.timePitchLatencySeconds == 0.0)
+
+        // Switch FFT 2048 -> 1024 while playing with active A-B loop; graph rebuilds seamlessly.
+        let loop = try AudioFileLoopRange(start: 0.2, end: 1.2, fileDuration: metadata.duration)
+        try harness.backend.setLoopRange(loop)
+        try harness.backend.updateDSPConfiguration(.lowLatency)
+
+        #expect(harness.backend.state.isPlaying)
+        #expect(harness.backend.dspConfiguration == .lowLatency)
+        #expect(harness.backend.loopRange == loop)
+
+        let lowMetrics = try #require(harness.backend.latencyMetrics)
+        #expect(lowMetrics.fftSize == 1024)
+        #expect(abs(lowMetrics.dspLatencySeconds - (1024.0 / 48_000.0)) < 1e-6)
+        let deltaMs = (stdMetrics.dspLatencySeconds - lowMetrics.dspLatencySeconds) * 1_000.0
+        #expect(abs(deltaMs - 21.333_333) < 1e-3)
+
+        // Verify audio continues rendering cleanly after live FFT switch.
+        let afterSwitch = try harness.backend.renderOffline(frames: 24_000)
+        let tonePower = ToneAnalysis.power(
+            afterSwitch.left,
+            sampleRate: afterSwitch.sampleRate,
+            frequencyHz: 1_000,
+            range: 4_096..<20_000
+        )
+        #expect(tonePower > 0.01)
+
+        // Invalid DSP configuration is rejected without stopping playback.
+        #expect(throws: AudioFilePlaybackError.self) {
+            try harness.backend.updateDSPConfiguration(DSPConfiguration(fftSize: 1500, hopSize: 256))
+        }
+        #expect(harness.backend.dspConfiguration == .lowLatency)
+
+        harness.backend.stop()
+        #expect(harness.backend.latencyMetrics == nil)
     }
 }
 

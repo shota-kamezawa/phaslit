@@ -94,6 +94,38 @@ uint64_t phaslit_atomic_generation_increment(PhaslitAtomicGeneration *gen);
 
 uint64_t phaslit_atomic_generation_load(const PhaslitAtomicGeneration *gen);
 
+/// Wait-free seqlock-protected I/O latency measurement snapshot backed by C11 atomics.
+///
+/// The real-time Core Audio IOProc publishes measured timestamp deltas (`inOutputTime - inInputTime`
+/// in samples), active sample rate, and callback buffer frame count using release semantics without
+/// locking or allocating. Non-real-time readers perform a wait-free acquire check to obtain a
+/// consistent snapshot.
+typedef struct {
+    _Atomic uint64_t sequence;
+    _Atomic uint64_t io_delta_frames_bits;
+    _Atomic uint64_t sample_rate_bits;
+    _Atomic uint32_t io_buffer_frames;
+    _Atomic uint32_t valid;
+} PhaslitAtomicLatencySnapshot;
+
+void phaslit_atomic_latency_init(PhaslitAtomicLatencySnapshot *snapshot);
+
+void phaslit_atomic_latency_store(
+    PhaslitAtomicLatencySnapshot *snapshot,
+    double io_delta_frames,
+    double sample_rate,
+    uint32_t io_buffer_frames,
+    bool valid
+);
+
+bool phaslit_atomic_latency_try_load(
+    const PhaslitAtomicLatencySnapshot *snapshot,
+    double *out_io_delta_frames,
+    double *out_sample_rate,
+    uint32_t *out_io_buffer_frames,
+    bool *out_valid
+);
+
 #ifdef __cplusplus
 }
 #endif
