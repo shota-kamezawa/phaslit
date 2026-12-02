@@ -98,12 +98,22 @@ jobs:
 
   ci-result:
     name: CI
+    # 将来ジョブを追加する場合（ジョブ間に needs 連鎖がある場合を含む）は、
+    # 連鎖スキップの上流異常を取りこぼさないよう、すべての通常ジョブを needs に列挙すること。
     needs:
       - lint
       - build-and-test
-    if: always() && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
+    if: always()
     runs-on: ubuntu-slim
     timeout-minutes: 5
     steps:
-      - name: Fail when any required job failed or was cancelled
-        run: exit 1
+      - name: Verify all CI jobs succeeded or were skipped
+        shell: bash
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result | tojson)"' <<< "${NEEDS_JSON}"
+          if ! jq -e 'type == "object" and (length > 0) and all(.[]; type == "object" and (.result == "success" or .result == "skipped"))' <<< "${NEEDS_JSON}" > /dev/null; then
+            echo "::error::One or more CI jobs did not succeed or skip."
+            exit 1
+          fi
