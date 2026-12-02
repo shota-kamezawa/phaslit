@@ -13,3 +13,11 @@ xcuserdata/
 
 # macOS
 .DS_Store
+
+# Audio files (local verification assets)
+*.mp3
+*.wav
+*.m4a
+*.flac
+*.aiff
+*.aac

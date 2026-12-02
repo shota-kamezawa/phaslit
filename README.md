@@ -94,11 +94,12 @@ open build/Phaslit.app
 
 ## セキュリティ・ワークフロー検証
 
+- **開発ガードレール**: `AGENTS.md`（Apple 規約・著作権・知財・OSS ライセンス方針）および `.github/pull_request_template.md`（PR チェックリスト）に加え、`./scripts/check-compliance.sh` で非公開 API 参照（`PrivateFrameworks` / `dlopen` / `dlsym`）および音声ファイル混入を検知
 - **ツールバージョン固定**: `mise.toml`（パッチバージョン固定・`minimum_release_age = "3d"`）+ `mise.lock`（ツール更新後は `mise lock` で同期、CI で `mise lock --check` を検証）
 - **ツール月次自動更新**: `.github/workflows/update-mise.yml`（毎月1日 09:00 JST および手動実行で `mise upgrade --bump --no-global` を実行し、署名済み更新 PR を自動作成。`GITHUB_TOKEN` 作成のため CI は PR 画面で **Approve and run** を承認して実行）
 - **GitHub Actions 依存固定**: `.github/workflows/actions.lock`（ワークフロー変更後は `gh actions-lock` を実行）+ `.github/dependabot.yml`（月次・3 日クールダウン）
 - **Git フック（`lefthook.yml`）**:
-  - `pre-commit`: `gitleaks` / `jactionlint` / `shellcheck` / `swift format lint` / `./scripts/run-tests.sh`
+  - `pre-commit`: `./scripts/check-compliance.sh --staged` / `gitleaks` / `jactionlint` / `shellcheck` / `swift format lint` / `./scripts/run-tests.sh`
   - `pre-push`: `swift build` / `./scripts/build-app.sh debug`
 
 ## モジュール構成

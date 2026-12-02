@@ -50,6 +50,9 @@ jobs:
           fi
           shellcheck "${sh_files[@]}"
 
+      - name: Run compliance checks
+        run: ./scripts/check-compliance.sh
+
       - name: Scan secrets with gitleaks
         run: gitleaks git --redact --verbose
 
