@@ -132,6 +132,7 @@ struct PersistedAppSettings: Codable, Equatable, Sendable {
     var menuBarResidentEnabled: Bool
     var hideDockIconWhenWindowClosed: Bool
     var inputMode: AudioInputMode
+    var isFrequencyFilterExpanded: Bool
 
     init(
         schemaVersion: Int = PersistedAppSettings.currentSchemaVersion,
@@ -142,7 +143,8 @@ struct PersistedAppSettings: Codable, Equatable, Sendable {
         userPresets: [SpatialPreset] = [],
         menuBarResidentEnabled: Bool = false,
         hideDockIconWhenWindowClosed: Bool = false,
-        inputMode: AudioInputMode = .liveCapture
+        inputMode: AudioInputMode = .liveCapture,
+        isFrequencyFilterExpanded: Bool = true
     ) {
         self.schemaVersion = schemaVersion
         self.parameters = parameters
@@ -159,6 +161,7 @@ struct PersistedAppSettings: Codable, Equatable, Sendable {
         self.menuBarResidentEnabled = menuBarResidentEnabled
         self.hideDockIconWhenWindowClosed = hideDockIconWhenWindowClosed
         self.inputMode = inputMode
+        self.isFrequencyFilterExpanded = isFrequencyFilterExpanded
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -171,6 +174,7 @@ struct PersistedAppSettings: Codable, Equatable, Sendable {
         case menuBarResidentEnabled
         case hideDockIconWhenWindowClosed
         case inputMode
+        case isFrequencyFilterExpanded
     }
 
     private struct LossyPresetEntry: Decodable {
@@ -214,6 +218,8 @@ struct PersistedAppSettings: Codable, Equatable, Sendable {
         } else {
             decodedInputMode = .liveCapture
         }
+        let decodedFrequencyFilterExpanded =
+            (try? container.decodeIfPresent(Bool.self, forKey: .isFrequencyFilterExpanded)) ?? true
 
         self.init(
             schemaVersion: decodedSchemaVersion,
@@ -224,7 +230,8 @@ struct PersistedAppSettings: Codable, Equatable, Sendable {
             userPresets: decodedUserPresets,
             menuBarResidentEnabled: decodedMenuBarResidentEnabled,
             hideDockIconWhenWindowClosed: decodedHideDockIconWhenWindowClosed,
-            inputMode: decodedInputMode
+            inputMode: decodedInputMode,
+            isFrequencyFilterExpanded: decodedFrequencyFilterExpanded
         )
     }
 }

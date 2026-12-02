@@ -72,7 +72,7 @@ struct FilePlaybackSectionView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .center, spacing: 8) {
                 fileInfo
                 Spacer(minLength: 8)
@@ -103,7 +103,7 @@ struct FilePlaybackSectionView: View {
                     .lineLimit(1)
             }
         }
-        .padding(12)
+        .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
         .overlay {
@@ -181,7 +181,7 @@ struct FilePlaybackSectionView: View {
     // MARK: - Playback Speed Controls
 
     private var speedControlSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {
                 Label("再生速度", systemImage: "gauge.with.needle")
                     .font(.caption.weight(.medium))
@@ -270,7 +270,7 @@ struct FilePlaybackSectionView: View {
     private var loopControlSection: some View {
         let hasFile = viewModel.loadedAudioFile != nil
 
-        return VStack(alignment: .leading, spacing: 6) {
+        return VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {
                 Label("A-B ループ", systemImage: "repeat")
                     .font(.caption.weight(.medium))

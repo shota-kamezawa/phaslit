@@ -15,49 +15,19 @@ struct ContentView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             headerSection
-                .padding(.horizontal, 16)
-                .padding(.top, 14)
-                .padding(.bottom, 12)
+                .padding(.horizontal, MainWindowLayoutMetrics.contentHorizontalPadding)
+                .padding(.vertical, 10)
             Divider()
-            ScrollView(.vertical) {
-                VStack(alignment: .leading, spacing: 14) {
-                    if viewModel.shouldShowPermissionGuidance {
-                        PermissionGuidanceView(
-                            detailMessage: viewModel.errorMessage,
-                            onOpenSettings: { viewModel.openAudioCaptureSettings() },
-                            onRetry: { viewModel.retryAfterPermissionGrant() }
-                        )
-                    }
-                    inputModeSection
-                    switch viewModel.inputMode {
-                    case .liveCapture:
-                        sourceSection
-                    case .filePlayback:
-                        FilePlaybackSectionView(viewModel: viewModel)
-                    }
-                    PresetBarView(viewModel: viewModel)
-                    spatialControlsSection
-                    frequencyFilterSection
-                    residencySection
-                    if let statusNotice = viewModel.statusNotice {
-                        noticeBanner(message: statusNotice)
-                    }
-                    if !viewModel.shouldShowPermissionGuidance, let errorMessage = viewModel.errorMessage {
-                        errorBanner(
-                            message: errorMessage,
-                            recoverySuggestion: viewModel.errorRecoverySuggestion
-                        )
-                    }
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
-            }
+            mainContentArea
             Divider()
             footerActionSection
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
+                .padding(.horizontal, MainWindowLayoutMetrics.contentHorizontalPadding)
+                .padding(.vertical, 10)
         }
-        .frame(minWidth: 420, minHeight: 520)
+        .frame(
+            minWidth: MainWindowLayoutMetrics.minWidth,
+            minHeight: MainWindowLayoutMetrics.minHeight
+        )
         .onDrop(of: [.fileURL], isTargeted: fileDropTargetedBinding) { providers in
             handleFileDrop(providers)
         }
@@ -86,16 +56,38 @@ struct ContentView: View {
     // MARK: - Header & Status
 
     private var headerSection: some View {
-        HStack(alignment: .center) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Phaslit")
-                    .font(.title2.weight(.semibold))
-                Text("ステレオ定位 抽出 / 除去")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .center, spacing: 12) {
+                headerBrand
+                    .fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: 12)
+                inputModePicker
+                    .frame(width: 210)
+                Spacer(minLength: 12)
+                statusBadge
+                    .fixedSize(horizontal: true, vertical: false)
             }
-            Spacer()
-            statusBadge
+            .frame(maxWidth: .infinity)
+
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .center) {
+                    headerBrand
+                    Spacer()
+                    statusBadge
+                }
+                inputModePicker
+            }
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    private var headerBrand: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text("Phaslit")
+                .font(.title3.weight(.semibold))
+            Text("ステレオ定位 抽出 / 除去")
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
     }
 
@@ -148,9 +140,127 @@ struct ContentView: View {
         }
     }
 
+    // MARK: - Main Responsive Content
+
+    private var mainContentArea: some View {
+        GeometryReader { viewport in
+            let contentWidth = max(
+                1,
+                viewport.size.width - MainWindowLayoutMetrics.contentHorizontalPadding * 2
+            )
+            let isTwoColumn = MainWindowLayoutMetrics.isTwoColumn(contentWidth: contentWidth)
+            let minTwoColumnHeight: CGFloat =
+                hasTopBanner
+                ? 0
+                : max(0, viewport.size.height - MainWindowLayoutMetrics.contentVerticalPadding * 2)
+
+            ScrollView(.vertical) {
+                VStack(alignment: .leading, spacing: 10) {
+                    topBannersSection
+
+                    AdaptiveTwoColumnLayout(
+                        minTwoColumnHeight: minTwoColumnHeight
+                    ) {
+                        leadingColumn(isTwoColumn: isTwoColumn)
+                        trailingColumn(isTwoColumn: isTwoColumn)
+                    }
+                }
+                .padding(.horizontal, MainWindowLayoutMetrics.contentHorizontalPadding)
+                .padding(.vertical, MainWindowLayoutMetrics.contentVerticalPadding)
+                .frame(width: viewport.size.width, alignment: .topLeading)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+        }
+        .overlay {
+            if viewModel.inputMode == .liveCapture && viewModel.filePlaybackUIState.isDropTargeted {
+                liveModeDropOverlay
+            }
+        }
+    }
+
+    private var hasTopBanner: Bool {
+        viewModel.shouldShowPermissionGuidance
+            || viewModel.statusNotice != nil
+            || (!viewModel.shouldShowPermissionGuidance && viewModel.errorMessage != nil)
+    }
+
+    @ViewBuilder
+    private var topBannersSection: some View {
+        if viewModel.shouldShowPermissionGuidance {
+            PermissionGuidanceView(
+                detailMessage: viewModel.errorMessage,
+                onOpenSettings: { viewModel.openAudioCaptureSettings() },
+                onRetry: { viewModel.retryAfterPermissionGrant() }
+            )
+        }
+        if let statusNotice = viewModel.statusNotice {
+            noticeBanner(message: statusNotice)
+        }
+        if !viewModel.shouldShowPermissionGuidance, let errorMessage = viewModel.errorMessage {
+            errorBanner(
+                message: errorMessage,
+                recoverySuggestion: viewModel.errorRecoverySuggestion
+            )
+        }
+    }
+
+    private func leadingColumn(isTwoColumn: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            switch viewModel.inputMode {
+            case .liveCapture:
+                sourceSection
+            case .filePlayback:
+                FilePlaybackSectionView(viewModel: viewModel)
+            }
+
+            visualizationSection(expandsVertically: isTwoColumn)
+
+            if isTwoColumn && viewModel.visualizationMode == .curve1D {
+                Spacer(minLength: 0)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+    }
+
+    private func trailingColumn(isTwoColumn: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            presetSection
+            spatialControlsSection
+            frequencyFilterSection
+            residencySection
+            if isTwoColumn {
+                Spacer(minLength: 0)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+    }
+
+    private var liveModeDropOverlay: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 12)
+                .fill(Color.accentColor.opacity(0.08))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 12)
+                        .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
+                }
+                .padding(10)
+
+            Label("ドロップして音声ファイルを読み込む", systemImage: "waveform.badge.plus")
+                .font(.subheadline.weight(.medium))
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(.regularMaterial, in: Capsule())
+                .overlay {
+                    Capsule()
+                        .strokeBorder(Color.accentColor.opacity(0.6), lineWidth: 1)
+                }
+        }
+        .allowsHitTesting(false)
+    }
+
     // MARK: - Input Mode
 
-    private var inputModeSection: some View {
+    private var inputModePicker: some View {
         Picker("入力", selection: inputModeBinding) {
             Text("ライブ入力").tag(AudioInputMode.liveCapture)
             Text("ファイル再生").tag(AudioInputMode.filePlayback)
@@ -206,29 +316,27 @@ struct ContentView: View {
                 .buttonStyle(.borderless)
             }
 
-            HStack(spacing: 8) {
-                Picker("音声ソース", selection: sourceSelectionBinding) {
-                    Text(AudioCaptureSource.systemAudio.displayName)
-                        .tag(AudioCaptureSource.systemAudio)
+            Picker("音声ソース", selection: sourceSelectionBinding) {
+                Text(AudioCaptureSource.systemAudio.displayName)
+                    .tag(AudioCaptureSource.systemAudio)
 
-                    if !viewModel.processes.isEmpty || viewModel.orphanedSelectedProcess != nil {
-                        Divider()
-                    }
-
-                    ForEach(viewModel.processes) { process in
-                        Text(processPickerLabel(for: process))
-                            .tag(AudioCaptureSource.process(process))
-                    }
-
-                    if let orphaned = viewModel.orphanedSelectedProcess {
-                        Text("\(orphaned.name)（リスト外）")
-                            .tag(AudioCaptureSource.process(orphaned))
-                    }
+                if !viewModel.processes.isEmpty || viewModel.orphanedSelectedProcess != nil {
+                    Divider()
                 }
-                .labelsHidden()
-                .pickerStyle(.menu)
-                .frame(maxWidth: .infinity)
+
+                ForEach(viewModel.processes) { process in
+                    Text(processPickerLabel(for: process))
+                        .tag(AudioCaptureSource.process(process))
+                }
+
+                if let orphaned = viewModel.orphanedSelectedProcess {
+                    Text("\(orphaned.name)（リスト外）")
+                        .tag(AudioCaptureSource.process(orphaned))
+                }
             }
+            .labelsHidden()
+            .pickerStyle(.menu)
+            .frame(maxWidth: .infinity)
 
             if viewModel.isReconfiguring {
                 HStack(spacing: 6) {
@@ -256,6 +364,9 @@ struct ContentView: View {
                     .foregroundStyle(.secondary)
             }
         }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
     }
 
     private func outputDeviceSummary(name: String) -> String {
@@ -272,48 +383,12 @@ struct ContentView: View {
         )
     }
 
-    // MARK: - Spatial DSP Controls
+    // MARK: - Visualization Section
 
-    private var spatialControlsSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("Mode")
-                    .font(.subheadline.weight(.medium))
-                Spacer()
-                Picker("Mode", selection: $viewModel.mode) {
-                    Text("Isolate").tag(SpatialIsolationMode.isolate)
-                    Text("Cut").tag(SpatialIsolationMode.cut)
-                }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-                .frame(width: 190)
-            }
+    private func visualizationSection(expandsVertically: Bool) -> some View {
+        let shouldExpandCard = expandsVertically && viewModel.visualizationMode == .map2D
 
-            visualizationSection
-
-            panControlRow
-            widthControlRow
-            depthControlRow
-
-            Divider()
-
-            Toggle(isOn: $viewModel.monoMonitor) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Mono Monitor")
-                        .font(.subheadline.weight(.medium))
-                    Text("処理後出力をモノラル合算して両耳からモニター")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .toggleStyle(.switch)
-        }
-        .padding(12)
-        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
-    }
-
-    private var visualizationSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        return VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text("スペクトル分布")
                     .font(.caption.weight(.medium))
@@ -340,7 +415,11 @@ struct ContentView: View {
                     isRenderingActive: viewModel.isSpectrumRenderingActive,
                     onPanChange: { viewModel.pan = $0 },
                     onResetPan: { viewModel.resetPan() },
-                    onVisibilityAttachedChange: { viewModel.setVisualizationAttached($0) }
+                    onVisibilityAttachedChange: { viewModel.setVisualizationAttached($0) },
+                    minPlotHeight: expandsVertically
+                        ? MainWindowLayoutMetrics.spectrumMapMinHeight
+                        : MainWindowLayoutMetrics.spectrumMapCompactHeight,
+                    expandsVertically: expandsVertically
                 )
             case .curve1D:
                 SpatialFieldMeterView(
@@ -350,10 +429,66 @@ struct ContentView: View {
                 )
             }
         }
+        .padding(10)
+        .frame(
+            maxWidth: .infinity,
+            maxHeight: shouldExpandCard ? .infinity : nil,
+            alignment: .topLeading
+        )
+        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    // MARK: - Preset Section
+
+    private var presetSection: some View {
+        PresetBarView(viewModel: viewModel)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    // MARK: - Spatial DSP Controls
+
+    private var spatialControlsSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Mode")
+                    .font(.subheadline.weight(.medium))
+                Spacer()
+                Picker("Mode", selection: $viewModel.mode) {
+                    Text("Isolate").tag(SpatialIsolationMode.isolate)
+                    Text("Cut").tag(SpatialIsolationMode.cut)
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .frame(width: 170)
+            }
+
+            panControlRow
+            widthControlRow
+            depthControlRow
+
+            Divider()
+
+            Toggle(isOn: $viewModel.monoMonitor) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Mono Monitor")
+                        .font(.subheadline.weight(.medium))
+                    Text("処理後出力をモノラル合算して両耳からモニター")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .toggleStyle(.switch)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
     }
 
     private var panControlRow: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 8) {
                 Text("Pan")
                     .font(.subheadline.weight(.medium))
@@ -375,11 +510,12 @@ struct ContentView: View {
                 value: $viewModel.pan,
                 in: SpatialParameters.panRange
             )
+            .controlSize(.small)
         }
     }
 
     private var widthControlRow: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 2) {
             HStack {
                 Text("Width")
                     .font(.subheadline.weight(.medium))
@@ -393,11 +529,12 @@ struct ContentView: View {
                 value: $viewModel.width,
                 in: SpatialParameters.widthRange
             )
+            .controlSize(.small)
         }
     }
 
     private var depthControlRow: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 2) {
             HStack {
                 Text("Depth")
                     .font(.subheadline.weight(.medium))
@@ -411,60 +548,91 @@ struct ContentView: View {
                 value: $viewModel.depth,
                 in: SpatialParameters.depthRange
             )
+            .controlSize(.small)
         }
     }
 
     // MARK: - Frequency Band Filter Controls (HPF / LPF)
 
     private var frequencyFilterSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("周波数帯域フィルタ")
-                        .font(.subheadline.weight(.medium))
-                    Text("定位マスクの適用帯域を制限（24 dB/oct）")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .center, spacing: 8) {
+                Button {
+                    viewModel.isFrequencyFilterExpanded.toggle()
+                } label: {
+                    HStack(alignment: .center, spacing: 6) {
+                        Image(systemName: viewModel.isFrequencyFilterExpanded ? "chevron.down" : "chevron.right")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 10)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("周波数帯域フィルタ")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.primary)
+                            if viewModel.isFrequencyFilterExpanded {
+                                Text("定位マスクの適用帯域を制限（24 dB/oct）")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .contentShape(Rectangle())
                 }
-                Spacer()
-                Button("リセット") {
-                    viewModel.resetFilters()
+                .buttonStyle(.plain)
+                .help(viewModel.isFrequencyFilterExpanded ? "周波数帯域フィルタを折りたたむ" : "周波数帯域フィルタを展開")
+
+                Spacer(minLength: 4)
+
+                if !viewModel.isFrequencyFilterExpanded {
+                    Text(viewModel.frequencyFilterSummary)
+                        .font(.caption2.monospacedDigit().weight(.medium))
+                        .foregroundStyle(viewModel.isFrequencyFilterActive ? Color.accentColor : .secondary)
+                        .lineLimit(1)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.mini)
-                .disabled(viewModel.isFilterDefault)
-                .help("HPF / LPF を初期状態にリセット")
+
+                if viewModel.isFrequencyFilterExpanded || !viewModel.isFilterDefault {
+                    Button("リセット") {
+                        viewModel.resetFilters()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .disabled(viewModel.isFilterDefault)
+                    .help("HPF / LPF を初期状態にリセット")
+                }
             }
 
-            frequencyControlRow(
-                title: "HPF",
-                isEnabled: $viewModel.hpfEnabled,
-                sliderValue: $viewModel.hpfSliderValue,
-                formattedFrequency: viewModel.formattedHPFFrequency,
-                helpText: "指定周波数より低い帯域を 24 dB/oct で減衰"
-            )
+            if viewModel.isFrequencyFilterExpanded {
+                frequencyControlRow(
+                    title: "HPF",
+                    isEnabled: $viewModel.hpfEnabled,
+                    sliderValue: $viewModel.hpfSliderValue,
+                    formattedFrequency: viewModel.formattedHPFFrequency,
+                    helpText: "指定周波数より低い帯域を 24 dB/oct で減衰"
+                )
 
-            frequencyControlRow(
-                title: "LPF",
-                isEnabled: $viewModel.lpfEnabled,
-                sliderValue: $viewModel.lpfSliderValue,
-                formattedFrequency: viewModel.formattedLPFFrequency,
-                helpText: "指定周波数より高い帯域を 24 dB/oct で減衰"
-            )
+                frequencyControlRow(
+                    title: "LPF",
+                    isEnabled: $viewModel.lpfEnabled,
+                    sliderValue: $viewModel.lpfSliderValue,
+                    formattedFrequency: viewModel.formattedLPFFrequency,
+                    helpText: "指定周波数より高い帯域を 24 dB/oct で減衰"
+                )
 
-            HStack {
-                Text("20 Hz")
-                Spacer()
-                Text("200 Hz")
-                Spacer()
-                Text("2 kHz")
-                Spacer()
-                Text("20 kHz")
+                HStack {
+                    Text("20 Hz")
+                    Spacer()
+                    Text("200 Hz")
+                    Spacer()
+                    Text("2 kHz")
+                    Spacer()
+                    Text("20 kHz")
+                }
+                .font(.system(size: 10, weight: .medium, design: .monospaced))
+                .foregroundStyle(.secondary)
             }
-            .font(.system(size: 10, weight: .medium, design: .monospaced))
-            .foregroundStyle(.secondary)
         }
-        .padding(12)
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
     }
 
@@ -475,7 +643,7 @@ struct ContentView: View {
         formattedFrequency: String,
         helpText: String
     ) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 8) {
                 Toggle(title, isOn: isEnabled)
                     .toggleStyle(.switch)
@@ -490,6 +658,7 @@ struct ContentView: View {
             }
 
             Slider(value: sliderValue, in: 0.0...1.0)
+                .controlSize(.small)
                 .opacity(isEnabled.wrappedValue ? 1.0 : 0.55)
         }
     }
@@ -497,14 +666,15 @@ struct ContentView: View {
     // MARK: - Menu Bar Residency Controls
 
     private var residencySection: some View {
-        HStack(spacing: 12) {
-            Toggle("メニューバーに常駐", isOn: $viewModel.isMenuBarResidentEnabled)
-                .toggleStyle(.switch)
-                .controlSize(.mini)
-                .font(.caption.weight(.medium))
-                .help("メインウィンドウを閉じてもキャプチャとアプリ動作を継続します")
-
-            Spacer(minLength: 8)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Toggle("メニューバーに常駐", isOn: $viewModel.isMenuBarResidentEnabled)
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+                    .font(.caption.weight(.medium))
+                    .help("メインウィンドウを閉じてもキャプチャとアプリ動作を継続します")
+                Spacer(minLength: 0)
+            }
 
             Toggle("閉じたとき Dock を隠す", isOn: $viewModel.hideDockIconWhenWindowClosed)
                 .toggleStyle(.checkbox)
@@ -512,10 +682,12 @@ struct ContentView: View {
                 .font(.caption)
                 .foregroundStyle(viewModel.isMenuBarResidentEnabled ? .primary : .secondary)
                 .disabled(!viewModel.isMenuBarResidentEnabled)
+                .padding(.leading, 4)
                 .help("常駐モードでメインウィンドウを閉じている間、Dock アイコンを非表示にします")
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 10)
         .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
     }
 

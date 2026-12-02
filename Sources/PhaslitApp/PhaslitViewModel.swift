@@ -123,6 +123,13 @@ final class PhaslitViewModel {
             }
         }
     }
+    var isFrequencyFilterExpanded: Bool = true {
+        didSet {
+            if !isInitializing && isFrequencyFilterExpanded != oldValue {
+                persistSettings()
+            }
+        }
+    }
     private(set) var isWindowVisible: Bool = true
     private(set) var isVisualizationAttached: Bool = false
 
@@ -226,6 +233,7 @@ final class PhaslitViewModel {
         self.visualizationMode = persisted.visualizationMode
         self.isMenuBarResidentEnabled = persisted.menuBarResidentEnabled
         self.hideDockIconWhenWindowClosed = persisted.hideDockIconWhenWindowClosed
+        self.isFrequencyFilterExpanded = persisted.isFrequencyFilterExpanded
         self.persistedSelectedSource = persisted.selectedSource
         self.hasPendingSourceRestoration = persisted.selectedSource != .systemAudio
         self.engineState = engine.state
@@ -532,6 +540,23 @@ final class PhaslitViewModel {
 
     var formattedLPFFrequency: String {
         Self.formatFrequency(parameters.lpfFrequencyHz)
+    }
+
+    var isFrequencyFilterActive: Bool {
+        parameters.hpfEnabled || parameters.lpfEnabled
+    }
+
+    var frequencyFilterSummary: String {
+        switch (parameters.hpfEnabled, parameters.lpfEnabled) {
+        case (false, false):
+            return "OFF"
+        case (true, false):
+            return "HPF \(formattedHPFFrequency)"
+        case (false, true):
+            return "LPF \(formattedLPFFrequency)"
+        case (true, true):
+            return "HPF \(formattedHPFFrequency) / LPF \(formattedLPFFrequency)"
+        }
     }
 
     func resetPan() {
@@ -1282,7 +1307,8 @@ final class PhaslitViewModel {
             userPresets: presetLibrary.userPresets,
             menuBarResidentEnabled: isMenuBarResidentEnabled,
             hideDockIconWhenWindowClosed: hideDockIconWhenWindowClosed,
-            inputMode: inputMode
+            inputMode: inputMode,
+            isFrequencyFilterExpanded: isFrequencyFilterExpanded
         )
         settingsStore.save(snapshot)
     }
