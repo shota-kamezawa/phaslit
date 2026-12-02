@@ -9,6 +9,7 @@ let package = Package(
     ],
     products: [
         .executable(name: "PhaslitApp", targets: ["PhaslitApp"]),
+        .executable(name: "phaslit-analyze", targets: ["PhaslitBenchmark"]),
         .library(name: "PhaslitAudio", targets: ["PhaslitAudio"]),
         .library(name: "PhaslitDSP", targets: ["PhaslitDSP"]),
     ],
@@ -28,6 +29,10 @@ let package = Package(
             name: "PhaslitApp",
             dependencies: ["PhaslitAudio", "PhaslitDSP"]
         ),
+        .executableTarget(
+            name: "PhaslitBenchmark",
+            dependencies: ["PhaslitDSP"]
+        ),
         .testTarget(
             name: "PhaslitDSPTests",
             dependencies: ["PhaslitDSP"]
@@ -39,6 +44,10 @@ let package = Package(
         .testTarget(
             name: "PhaslitAppTests",
             dependencies: ["PhaslitApp", "PhaslitAudio", "PhaslitDSP"]
+        ),
+        .testTarget(
+            name: "PhaslitBenchmarkTests",
+            dependencies: ["PhaslitBenchmark", "PhaslitDSP"]
         ),
     ]
 )

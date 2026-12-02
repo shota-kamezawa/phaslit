@@ -79,6 +79,21 @@ swift format format --in-place -r Sources Tests Package.swift
 open build/Phaslit.app
 ```
 
+## オフライン DSP 定量解析 CLI（開発用）
+
+任意のローカル音声ファイル（MP3 / WAV / AIFF / FLAC / M4A 等、`AVAudioFile` 対応形式）に対して `PhaslitDSP` をオフライン実行し、分離性能や 2D スペクトル分布の定量メトリクスを標準出力へ集計表示する開発専用 CLI（`phaslit-analyze`、配布用 `.app` バンドルには含まれません）を利用できます。音声ファイルの書き出し・保存は行いません。
+
+```bash
+# デフォルト設定（FFT=2048, Hop=512）で解析
+swift run phaslit-analyze /path/to/local-audio.mp3
+
+# FFT サイズを切り替えて比較（--hop-size 未指定時は fftSize/4 を自動適用）
+swift run phaslit-analyze /path/to/local-audio.mp3 --fft-size 1024
+
+# 解析区間（秒）やホップサイズを指定して解析
+swift run phaslit-analyze /path/to/local-audio.mp3 --fft-size 2048 --hop-size 512 --section 30-60
+```
+
 ## バージョニング・リリース運用
 
 - **バージョンの正（Single Source of Truth）**: `Resources/Info.plist`
@@ -111,9 +126,11 @@ open build/Phaslit.app
 - `PhaslitApp`: SwiftUI エントリポイント・UI
 - `PhaslitAudio`: Core Audio Process Tap による音声キャプチャ・出力制御
 - `PhaslitDSP`: リアルタイム DSP（STFT / ISTFT・定位ベース抽出／除去）
+- `PhaslitBenchmark`: 開発用オフライン DSP 定量解析 CLI（`phaslit-analyze`、配布バンドル外）
 - `PhaslitAppTests`: `PhaslitApp`（ViewModel・UI ロジック）の単体テスト
 - `PhaslitAudioTests`: `PhaslitAudio` の単体テスト
 - `PhaslitDSPTests`: `PhaslitDSP` の単体テスト
+- `PhaslitBenchmarkTests`: `PhaslitBenchmark` の単体テスト
 
 ## ライセンス
 
