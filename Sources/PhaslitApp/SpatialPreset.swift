@@ -103,8 +103,8 @@ struct SpatialPreset: Identifiable, Codable, Equatable, Sendable {
             id: "builtin.left-guitar",
             name: "Left Guitar",
             parameters: SpatialParameters(
-                pan: -0.65,
-                width: 0.40,
+                pan: -0.90,
+                width: 0.60,
                 mode: .isolate,
                 depth: 1.0,
                 monoMonitor: false,
@@ -120,8 +120,8 @@ struct SpatialPreset: Identifiable, Codable, Equatable, Sendable {
             id: "builtin.right-guitar",
             name: "Right Guitar",
             parameters: SpatialParameters(
-                pan: 0.65,
-                width: 0.40,
+                pan: 0.90,
+                width: 0.60,
                 mode: .isolate,
                 depth: 1.0,
                 monoMonitor: false,

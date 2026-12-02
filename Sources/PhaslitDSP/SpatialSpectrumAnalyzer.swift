@@ -2,13 +2,17 @@ import Foundation
 
 /// Real-time safe stereo STFT analyzer that aggregates complex bin energies into a 2D
 /// pan-by-logarithmic-frequency grid and publishes frames lock-free into a `SpatialSpectrumBuffer`.
+///
+/// Uses the same temporally (EMA) and spectrally (3-bin neighborhood) smoothed stereo covariance
+/// and in-phase coherence decomposition as `SpatialIsolationProcessor` so correlated panned sources
+/// appear at their estimated pan column while independent L/R components (such as double-tracked
+/// hard-L/R instruments and stereo ambience) map cleanly to the left and right edges.
 public final class SpatialSpectrumAnalyzer: @unchecked Sendable {
     public static let defaultAttackFactor: Float = 0.65
     public static let defaultReleaseFactor: Float = 0.18
 
     private static let silenceEnergyFloor: Float = 1e-20
     private static let powerSnapFloor: Float = 1e-12
-    private static let angleToPanScale: Float = 4.0 / Float.pi
 
     private struct BandMapping {
         let startBin: Int
@@ -29,9 +33,11 @@ public final class SpatialSpectrumAnalyzer: @unchecked Sendable {
     private let cellCount: Int
     private let precomputedFFTSize: Int
 
+    private let covarianceEstimator: StereoCovarianceEstimator
     private let bandMappings: UnsafeMutablePointer<BandMapping>
     private let framePowerGrid: UnsafeMutablePointer<Float>
     private let smoothedPowerGrid: UnsafeMutablePointer<Float>
+    private var wasConsumerActive: Bool = false
 
     public init(
         fftSize: Int = DSPConfiguration.defaultFFTSize,
@@ -60,11 +66,12 @@ public final class SpatialSpectrumAnalyzer: @unchecked Sendable {
         self.releaseFactor =
             releaseFactor.isFinite ? min(max(releaseFactor, 0.01), 1.0) : Self.defaultReleaseFactor
 
+        let maxBinCount = validFFTSize / 2 + 1
+        self.covarianceEstimator = StereoCovarianceEstimator(maxBinCount: maxBinCount)
         self.bandMappings = UnsafeMutablePointer<BandMapping>.allocate(capacity: frequencyBands)
         self.framePowerGrid = UnsafeMutablePointer<Float>.allocate(capacity: cellCount)
         self.smoothedPowerGrid = UnsafeMutablePointer<Float>.allocate(capacity: cellCount)
 
-        let maxBinCount = validFFTSize / 2 + 1
         let emptyMapping = BandMapping(
             startBin: 0,
             endBin: 0,
@@ -98,6 +105,7 @@ public final class SpatialSpectrumAnalyzer: @unchecked Sendable {
     /// Executes with zero heap allocations, zero locks, and zero ARC traffic.
     public func analyze(_ spectrum: StereoSpectrumBuffers) {
         guard buffer.isConsumerActive else {
+            wasConsumerActive = false
             return
         }
         guard spectrum.fftSize > 0, spectrum.binCount > 1,
@@ -105,6 +113,12 @@ public final class SpatialSpectrumAnalyzer: @unchecked Sendable {
         else {
             return
         }
+
+        if !wasConsumerActive {
+            covarianceEstimator.reset()
+            wasConsumerActive = true
+        }
+        covarianceEstimator.update(from: spectrum)
 
         let frameGrid = framePowerGrid
         let smoothedGrid = smoothedPowerGrid
@@ -118,11 +132,13 @@ public final class SpatialSpectrumAnalyzer: @unchecked Sendable {
             spectrum.fftSize == precomputedFFTSize
             && abs(spectrum.sampleRate - sampleRate) < 1e-6
 
+        let binCount = spectrum.binCount
         let leftReal = spectrum.leftReal
         let leftImag = spectrum.leftImag
         let rightReal = spectrum.rightReal
         let rightImag = spectrum.rightImag
         let cols = panColumns
+        let estimator = covarianceEstimator
 
         for band in 0..<frequencyBands {
             let mapping: BandMapping
@@ -133,36 +149,40 @@ public final class SpatialSpectrumAnalyzer: @unchecked Sendable {
                     for: band,
                     configuration: configuration,
                     fftSize: spectrum.fftSize,
-                    binCount: spectrum.binCount,
+                    binCount: binCount,
                     sampleRate: spectrum.sampleRate
                 )
             }
 
             let rowOffset = band * cols
             if mapping.isInterpolated {
-                if mapping.primaryWeight > 0.0, mapping.startBin < spectrum.binCount {
+                if mapping.primaryWeight > 0.0, mapping.startBin < binCount {
                     Self.accumulateBin(
                         mapping.startBin,
+                        binCount: binCount,
                         weight: mapping.primaryWeight,
                         invFullScalePower: invFullScalePower,
                         leftReal: leftReal,
                         leftImag: leftImag,
                         rightReal: rightReal,
                         rightImag: rightImag,
+                        covarianceEstimator: estimator,
                         panColumns: cols,
                         rowOffset: rowOffset,
                         frameGrid: frameGrid
                     )
                 }
-                if mapping.secondaryWeight > 0.0, mapping.endBin < spectrum.binCount {
+                if mapping.secondaryWeight > 0.0, mapping.endBin < binCount {
                     Self.accumulateBin(
                         mapping.endBin,
+                        binCount: binCount,
                         weight: mapping.secondaryWeight,
                         invFullScalePower: invFullScalePower,
                         leftReal: leftReal,
                         leftImag: leftImag,
                         rightReal: rightReal,
                         rightImag: rightImag,
+                        covarianceEstimator: estimator,
                         panColumns: cols,
                         rowOffset: rowOffset,
                         frameGrid: frameGrid
@@ -172,12 +192,14 @@ public final class SpatialSpectrumAnalyzer: @unchecked Sendable {
                 for bin in mapping.startBin..<mapping.endBin {
                     Self.accumulateBin(
                         bin,
+                        binCount: binCount,
                         weight: 1.0,
                         invFullScalePower: invFullScalePower,
                         leftReal: leftReal,
                         leftImag: leftImag,
                         rightReal: rightReal,
                         rightImag: rightImag,
+                        covarianceEstimator: estimator,
                         panColumns: cols,
                         rowOffset: rowOffset,
                         frameGrid: frameGrid
@@ -213,8 +235,11 @@ public final class SpatialSpectrumAnalyzer: @unchecked Sendable {
         }
     }
 
-    /// Clears internal temporal smoothing state and publishes a silent frame.
+    /// Clears internal temporal smoothing and covariance state and publishes a silent frame.
     public func reset() {
+        covarianceEstimator.reset()
+        wasConsumerActive = false
+
         let totalCells = cellCount
         let byteCount = totalCells * MemoryLayout<Float>.size
         memset(framePowerGrid, 0, byteCount)
@@ -232,12 +257,14 @@ public final class SpatialSpectrumAnalyzer: @unchecked Sendable {
     @inline(__always)
     private static func accumulateBin(
         _ bin: Int,
+        binCount: Int,
         weight: Float,
         invFullScalePower: Float,
         leftReal: UnsafeMutablePointer<Float>,
         leftImag: UnsafeMutablePointer<Float>,
         rightReal: UnsafeMutablePointer<Float>,
         rightImag: UnsafeMutablePointer<Float>,
+        covarianceEstimator: StereoCovarianceEstimator,
         panColumns: Int,
         rowOffset: Int,
         frameGrid: UnsafeMutablePointer<Float>
@@ -254,40 +281,38 @@ public final class SpatialSpectrumAnalyzer: @unchecked Sendable {
             return
         }
 
-        let power = eTotal * invFullScalePower * weight
-        let magL = sqrt(eL)
-        let magR = sqrt(eR)
-        let pan = atan2(magR, magL) * angleToPanScale - 1.0
-
-        let denom = magL * magR
-        let inPhaseWeight: Float
-        if denom > silenceEnergyFloor {
-            let dot = lRe * rRe + lIm * rIm
-            let phaseCos = min(max(dot / denom, -1.0), 1.0)
-            inPhaseWeight = (phaseCos + 1.0) * 0.5
-        } else {
-            inPhaseWeight = 1.0
-        }
+        let scale = invFullScalePower * weight
+        let (coherence, correlatedPan) = covarianceEstimator.decompose(
+            bin: bin,
+            binCount: binCount,
+            fallbackLeftReal: lRe,
+            fallbackLeftImag: lIm,
+            fallbackRightReal: rRe,
+            fallbackRightImag: rIm
+        )
 
         let maxCol = panColumns - 1
-        let inPower = power * inPhaseWeight
-        let panNorm = min(max((pan + 1.0) * 0.5, 0.0), 1.0)
-        let colPos = panNorm * Float(maxCol)
-        let c0 = min(max(Int(colPos), 0), maxCol)
-        let c1 = min(c0 + 1, maxCol)
-        let frac = colPos - Float(c0)
+        if coherence > 0.0 {
+            let correlatedPower = eTotal * scale * coherence
+            let panNorm = min(max((correlatedPan + 1.0) * 0.5, 0.0), 1.0)
+            let colPos = panNorm * Float(maxCol)
+            let c0 = min(max(Int(colPos), 0), maxCol)
+            let c1 = min(c0 + 1, maxCol)
+            let frac = colPos - Float(c0)
 
-        if c0 == c1 {
-            frameGrid[rowOffset + c0] += inPower
-        } else {
-            frameGrid[rowOffset + c0] += inPower * (1.0 - frac)
-            frameGrid[rowOffset + c1] += inPower * frac
+            if c0 == c1 {
+                frameGrid[rowOffset + c0] += correlatedPower
+            } else {
+                frameGrid[rowOffset + c0] += correlatedPower * (1.0 - frac)
+                frameGrid[rowOffset + c1] += correlatedPower * frac
+            }
         }
 
-        let sidePower = power - inPower
-        if sidePower > 0.0 {
-            frameGrid[rowOffset] += sidePower * (eL / eTotal)
-            frameGrid[rowOffset + maxCol] += sidePower * (eR / eTotal)
+        let uncorrelatedWeight = 1.0 - coherence
+        if uncorrelatedWeight > 0.0 {
+            let uncorrScale = scale * uncorrelatedWeight
+            frameGrid[rowOffset] += eL * uncorrScale
+            frameGrid[rowOffset + maxCol] += eR * uncorrScale
         }
     }
 

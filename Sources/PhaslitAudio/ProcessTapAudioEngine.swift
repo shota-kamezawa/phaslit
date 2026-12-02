@@ -547,7 +547,8 @@ public final class CoreAudioPassthroughBackend: AudioPassthroughBackend {
             return SpatialIsolationProcessor(
                 parameterStore: parameterStore,
                 smoothingFactor: smoothingFactor,
-                spectrumAnalyzer: analyzer
+                spectrumAnalyzer: analyzer,
+                fftSize: dspConfiguration.fftSize
             )
         }
     }
