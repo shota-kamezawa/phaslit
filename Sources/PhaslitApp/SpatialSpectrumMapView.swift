@@ -151,12 +151,16 @@ struct SpatialMapCoordinateMapper: Sendable, Equatable {
 @MainActor
 final class SpectrumRenderCache {
     var snapshot: SpatialSpectrumSnapshot
+    private(set) var lastRenderDate: Date?
 
     init(configuration: SpatialSpectrumGridConfiguration) {
         self.snapshot = SpatialSpectrumSnapshot.silent(configuration: configuration)
     }
 
-    func pullLatest(from buffer: SpatialSpectrumBuffer) {
+    func pullLatest(from buffer: SpatialSpectrumBuffer, at renderDate: Date? = nil) {
+        if let renderDate {
+            lastRenderDate = renderDate
+        }
         _ = buffer.readLatest(into: &snapshot)
     }
 
@@ -197,10 +201,13 @@ struct SpatialSpectrumMapView: View {
             GeometryReader { geometry in
                 let plotRect = Self.plotRect(for: geometry.size)
 
-                TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isRenderingActive)) { _ in
+                TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isRenderingActive)) { timeline in
                     Canvas { context, size in
+                        // Reference `timeline.date` inside the Canvas renderer so SwiftUI treats each
+                        // timeline tick as a fresh draw input and re-invokes `pullLatest`.
+                        let frameDate = timeline.date
                         if isRenderingActive {
-                            renderCache.pullLatest(from: spectrumBuffer)
+                            renderCache.pullLatest(from: spectrumBuffer, at: frameDate)
                         }
                         let canvasPlotRect = Self.plotRect(for: size)
                         drawMap(
