@@ -10,7 +10,7 @@ import Testing
 struct SettingsPersistenceTests {
     @Test("UserDefaultsSettingsStore round-trips all settings fields accurately")
     func userDefaultsStoreRoundTrip() throws {
-        let suiteName = "dev.phaslit.tests.\(UUID().uuidString)"
+        let suiteName = "io.github.shota-kamezawa.phaslit.tests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
@@ -60,7 +60,7 @@ struct SettingsPersistenceTests {
 
     @Test("UserDefaultsSettingsStore falls back safely on empty, invalid, and partially corrupted payloads")
     func userDefaultsStoreCorruptedPayloadsFallback() throws {
-        let suiteName = "dev.phaslit.tests.\(UUID().uuidString)"
+        let suiteName = "io.github.shota-kamezawa.phaslit.tests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
@@ -163,7 +163,7 @@ struct SettingsPersistenceTests {
 
     @Test("PersistedAppSettings decodes legacy v1 payloads without menu bar residency fields")
     func decodesLegacyV1PayloadWithoutMenuBarFields() throws {
-        let suiteName = "dev.phaslit.tests.\(UUID().uuidString)"
+        let suiteName = "io.github.shota-kamezawa.phaslit.tests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
@@ -201,6 +201,99 @@ struct SettingsPersistenceTests {
         #expect(!loaded.hideDockIconWhenWindowClosed)
         #expect(loaded.inputMode == .liveCapture)
         #expect(loaded.isFrequencyFilterExpanded)
+    }
+
+    @Test("UserDefaultsSettingsStore migrates settings one-way from legacy domain and prefers primary key afterward")
+    func migratesFromLegacyDomainOneWay() throws {
+        let primarySuite = "io.github.shota-kamezawa.phaslit.tests.primary.\(UUID().uuidString)"
+        let legacySuite = "io.github.shota-kamezawa.phaslit.tests.legacy.\(UUID().uuidString)"
+        let primaryDefaults = try #require(UserDefaults(suiteName: primarySuite))
+        let legacyDefaults = try #require(UserDefaults(suiteName: legacySuite))
+        defer {
+            primaryDefaults.removePersistentDomain(forName: primarySuite)
+            legacyDefaults.removePersistentDomain(forName: legacySuite)
+        }
+
+        let legacyPreset = SpatialPreset(
+            id: "user.legacy-1",
+            name: "Legacy Vocal",
+            parameters: SpatialParameters(pan: 0.15, width: 0.3, mode: .isolate, depth: 0.85),
+            isBuiltIn: false
+        )
+        let legacySettings = PersistedAppSettings(
+            parameters: SpatialParameters(pan: -0.35, width: 0.45, mode: .cut, depth: 0.75, monoMonitor: true),
+            selectedSource: .process(bundleID: "com.apple.Music", name: "Music"),
+            visualizationMode: .curve1D,
+            selectedPresetID: legacyPreset.id,
+            userPresets: [legacyPreset],
+            menuBarResidentEnabled: true,
+            hideDockIconWhenWindowClosed: true,
+            inputMode: .filePlayback,
+            isFrequencyFilterExpanded: false
+        )
+
+        let legacyData = try JSONEncoder().encode(legacySettings)
+        legacyDefaults.set(legacyData, forKey: UserDefaultsSettingsStore.legacyStorageKey)
+
+        let store = UserDefaultsSettingsStore(
+            userDefaults: primaryDefaults,
+            legacyUserDefaults: legacyDefaults
+        )
+
+        // First load falls back to legacy domain and migrates into primary storage key.
+        let migrated = store.load()
+        #expect(migrated == legacySettings)
+        #expect(primaryDefaults.data(forKey: UserDefaultsSettingsStore.defaultStorageKey) != nil)
+        #expect(legacyDefaults.data(forKey: UserDefaultsSettingsStore.legacyStorageKey) == legacyData)
+
+        // Subsequent changes to legacy domain do not override migrated primary settings.
+        let overwrittenLegacy = PersistedAppSettings(
+            parameters: SpatialParameters(pan: 0.9, width: 0.2, mode: .isolate, depth: 0.5)
+        )
+        legacyDefaults.set(
+            try JSONEncoder().encode(overwrittenLegacy),
+            forKey: UserDefaultsSettingsStore.legacyStorageKey
+        )
+        #expect(store.load() == legacySettings)
+    }
+
+    @Test(
+        "UserDefaultsSettingsStore migrates from legacy storage key in the same domain and ignores corrupted legacy data"
+    )
+    func migratesFromSameDomainLegacyKeyAndHandlesCorruption() throws {
+        let primarySuite = "io.github.shota-kamezawa.phaslit.tests.primary.\(UUID().uuidString)"
+        let legacySuite = "io.github.shota-kamezawa.phaslit.tests.legacy.\(UUID().uuidString)"
+        let primaryDefaults = try #require(UserDefaults(suiteName: primarySuite))
+        let legacyDefaults = try #require(UserDefaults(suiteName: legacySuite))
+        defer {
+            primaryDefaults.removePersistentDomain(forName: primarySuite)
+            legacyDefaults.removePersistentDomain(forName: legacySuite)
+        }
+
+        // Corrupted legacy data falls back cleanly to defaults without writing to primary key.
+        legacyDefaults.set(Data("{broken".utf8), forKey: UserDefaultsSettingsStore.legacyStorageKey)
+        let store = UserDefaultsSettingsStore(
+            userDefaults: primaryDefaults,
+            legacyUserDefaults: legacyDefaults
+        )
+        #expect(store.load() == PersistedAppSettings())
+        #expect(primaryDefaults.object(forKey: UserDefaultsSettingsStore.defaultStorageKey) == nil)
+
+        // Same-domain legacy key is migrated when primary key is absent.
+        let sameDomainSettings = PersistedAppSettings(
+            parameters: SpatialParameters(pan: 0.6, width: 0.25, mode: .isolate, depth: 0.9),
+            visualizationMode: .curve1D
+        )
+        primaryDefaults.set(
+            try JSONEncoder().encode(sameDomainSettings),
+            forKey: UserDefaultsSettingsStore.legacyStorageKey
+        )
+        #expect(store.load() == sameDomainSettings)
+        #expect(primaryDefaults.data(forKey: UserDefaultsSettingsStore.defaultStorageKey) != nil)
+
+        // When primary key already exists but is corrupted, do not revert to legacy data.
+        primaryDefaults.set(Data("corrupted".utf8), forKey: UserDefaultsSettingsStore.defaultStorageKey)
+        #expect(store.load() == PersistedAppSettings())
     }
 
     @Test("PersistedAudioCaptureSource resolves by bundleID, prioritizes active output, and falls back to name")

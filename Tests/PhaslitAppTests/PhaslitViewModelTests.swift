@@ -674,7 +674,7 @@ struct PhaslitViewModelTests {
 
     @Test("Persists parameters, source, visualization mode, and presets across app restarts")
     func persistenceRestoresStateAcrossRestart() throws {
-        let suiteName = "dev.phaslit.tests.\(UUID().uuidString)"
+        let suiteName = "io.github.shota-kamezawa.phaslit.tests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
@@ -837,7 +837,7 @@ struct PhaslitViewModelTests {
 
     @Test("Convenience initializer restores persisted parameters and falls back safely on corrupted UserDefaults")
     func convenienceInitRestoresAndRecoversFromCorruption() throws {
-        let suiteName = "dev.phaslit.tests.\(UUID().uuidString)"
+        let suiteName = "io.github.shota-kamezawa.phaslit.tests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
 

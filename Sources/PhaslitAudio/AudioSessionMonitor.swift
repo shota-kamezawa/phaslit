@@ -73,7 +73,7 @@ private final class CoreAudioSessionMonitor: AudioSessionMonitoring, @unchecked 
     private let source: AudioCaptureSource
     private let outputDevice: AudioOutputDevice
     private let onEvent: @Sendable (AudioSessionMonitorEvent) -> Void
-    private let queue = DispatchQueue(label: "dev.phaslit.session-monitor")
+    private let queue = DispatchQueue(label: "io.github.shota-kamezawa.phaslit.session-monitor")
     private let lock = NSLock()
 
     private var listeners: [RegisteredListener] = []

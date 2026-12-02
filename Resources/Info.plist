@@ -9,7 +9,7 @@
     <key>CFBundleExecutable</key>
     <string>Phaslit</string>
     <key>CFBundleIdentifier</key>
-    <string>dev.phaslit.app</string>
+    <string>io.github.shota-kamezawa.phaslit</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
