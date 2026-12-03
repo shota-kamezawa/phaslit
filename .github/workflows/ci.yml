@@ -90,11 +90,11 @@ jobs:
       - name: Build
         run: swift build
 
-      - name: Run tests
-        run: ./scripts/run-tests.sh
-
       - name: Verify .app bundle build
         run: ./scripts/build-app.sh debug
+
+      - name: Run tests with coverage
+        run: ./scripts/run-coverage.sh
 
   ci-result:
     name: CI
