@@ -37,7 +37,7 @@
 # Swift フォーマット & リント
 swift format lint --strict -r Sources Tests Package.swift
 
-# 単体テスト
+# 単体テスト（カバレッジ計測付きで確認する場合は ./scripts/run-coverage.sh）
 ./scripts/run-tests.sh
 
 # シェルスクリプト・GitHub Actions 検証

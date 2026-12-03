@@ -56,6 +56,9 @@ swift build
 # 単体テスト（macOS Command Line Tools + Swift 6.4 系での TestingMacros 解決回避込み）
 ./scripts/run-tests.sh
 
+# 単体テスト + カバレッジ計測（Sources/ 配下の全体・ターゲット別・ファイル別を集計出力）
+./scripts/run-coverage.sh
+
 # フォーマット & リント検査（Apple 公式 swift format）
 swift format lint --strict -r Sources Tests Package.swift
 
