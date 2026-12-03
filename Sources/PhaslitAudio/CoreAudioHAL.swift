@@ -35,6 +35,139 @@ public enum CoreAudioHAL {
         return AudioOutputDevice(id: deviceID, uid: uid, name: name, sampleRate: sampleRate)
     }
 
+    /// Lists all Core Audio device IDs currently registered with the HAL.
+    public static func allDeviceIDs() throws -> [AudioDeviceID] {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDevices,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var dataSize: UInt32 = 0
+        let sizeStatus = AudioObjectGetPropertyDataSize(
+            AudioObjectID(kAudioObjectSystemObject),
+            &address,
+            0,
+            nil,
+            &dataSize
+        )
+        guard sizeStatus == noErr else {
+            throw AudioCaptureError.devicePropertyUnavailable(
+                property: "kAudioHardwarePropertyDevices",
+                status: sizeStatus
+            )
+        }
+        let count = Int(dataSize) / MemoryLayout<AudioDeviceID>.size
+        guard count > 0 else {
+            return []
+        }
+
+        var deviceIDs = [AudioDeviceID](repeating: kAudioObjectUnknown, count: count)
+        let status = deviceIDs.withUnsafeMutableBytes { rawBuffer in
+            guard let baseAddress = rawBuffer.baseAddress else {
+                return kAudioHardwareUnspecifiedError
+            }
+            return AudioObjectGetPropertyData(
+                AudioObjectID(kAudioObjectSystemObject),
+                &address,
+                0,
+                nil,
+                &dataSize,
+                baseAddress
+            )
+        }
+        guard status == noErr else {
+            throw AudioCaptureError.devicePropertyUnavailable(
+                property: "kAudioHardwarePropertyDevices",
+                status: status
+            )
+        }
+        let actualCount = Int(dataSize) / MemoryLayout<AudioDeviceID>.size
+        return Array(deviceIDs.prefix(actualCount))
+    }
+
+    /// Reads the current system default input device ID.
+    public static func defaultInputDeviceID() throws -> AudioDeviceID {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultInputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var deviceID = AudioDeviceID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        let status = AudioObjectGetPropertyData(
+            AudioObjectID(kAudioObjectSystemObject),
+            &address,
+            0,
+            nil,
+            &size,
+            &deviceID
+        )
+        guard status == noErr, deviceID != kAudioObjectUnknown else {
+            throw AudioCaptureError.noDefaultInputDevice
+        }
+        return deviceID
+    }
+
+    /// Reads the current default input device with its UID, name, input channel count, sample rate, and transport type.
+    public static func defaultInputDevice() throws -> AudioInputDevice {
+        let deviceID = try defaultInputDeviceID()
+        return try inputDevice(for: deviceID, isDefault: true)
+    }
+
+    /// Builds an `AudioInputDevice` snapshot for a specific Core Audio device ID.
+    public static func inputDevice(
+        for deviceID: AudioDeviceID,
+        isDefault: Bool = false
+    ) throws -> AudioInputDevice {
+        let channels = inputChannelCount(for: deviceID)
+        guard channels > 0 else {
+            throw AudioCaptureError.devicePropertyUnavailable(
+                property: "kAudioDevicePropertyStreamConfiguration",
+                status: kAudioHardwareBadDeviceError
+            )
+        }
+        let uid = try deviceUID(for: deviceID)
+        let name = deviceName(for: deviceID, fallback: "Unknown Input Device")
+        let sampleRate = nominalSampleRate(for: deviceID) ?? 0
+        let transportType = AudioDeviceTransportType(rawTransportType: deviceTransportType(for: deviceID))
+        return AudioInputDevice(
+            id: deviceID,
+            uid: uid,
+            name: name,
+            inputChannelCount: channels,
+            sampleRate: sampleRate,
+            transportType: transportType,
+            isDefault: isDefault
+        )
+    }
+
+    /// Lists all active audio input devices sorted deterministically with the default input device first.
+    public static func inputDevices() throws -> [AudioInputDevice] {
+        try AudioInputDeviceCatalog.fetchInputDevices()
+    }
+
+    /// Reads the transport type (`kAudioDevicePropertyTransportType`) of an audio device.
+    public static func deviceTransportType(for deviceID: AudioDeviceID) -> UInt32? {
+        readPODProperty(
+            objectID: deviceID,
+            selector: kAudioDevicePropertyTransportType,
+            scope: kAudioObjectPropertyScopeGlobal,
+            as: UInt32.self
+        )
+    }
+
+    /// Reads the total number of input channels available on an audio device.
+    public static func inputChannelCount(for deviceID: AudioDeviceID) -> Int {
+        streamConfigurationChannelCounts(for: deviceID, scope: kAudioDevicePropertyScopeInput)
+            .reduce(0, +)
+    }
+
+    /// Reads the total number of output channels available on an audio device.
+    public static func outputChannelCount(for deviceID: AudioDeviceID) -> Int {
+        streamConfigurationChannelCounts(for: deviceID, scope: kAudioDevicePropertyScopeOutput)
+            .reduce(0, +)
+    }
+
     /// Reads the nominal sample rate of an audio device in Hz.
     public static func nominalSampleRate(for deviceID: AudioDeviceID) -> Double? {
         readPODProperty(
@@ -74,12 +207,19 @@ public enum CoreAudioHAL {
     }
 
     /// Reads the human-readable name of an audio device.
-    public static func deviceName(for deviceID: AudioDeviceID) -> String {
-        readCFStringProperty(
+    public static func deviceName(
+        for deviceID: AudioDeviceID,
+        fallback: String = "Unknown Output Device"
+    ) -> String {
+        let name = readCFStringProperty(
             objectID: deviceID,
             selector: kAudioObjectPropertyName,
             scope: kAudioObjectPropertyScopeGlobal
-        ) ?? "Unknown Output Device"
+        )?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let name, !name.isEmpty else {
+            return fallback
+        }
+        return name
     }
 
     /// Lists all Core Audio process object IDs registered with the HAL.
