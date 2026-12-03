@@ -5,6 +5,7 @@ import Foundation
 public enum AudioCaptureError: Error, LocalizedError, Sendable, Equatable {
     case permissionDenied(status: OSStatus?)
     case noDefaultOutputDevice
+    case noDefaultInputDevice
     case outputDeviceUnavailable(name: String)
     case devicePropertyUnavailable(property: String, status: OSStatus)
     case selfProcessNotFound
@@ -42,6 +43,7 @@ public enum AudioCaptureError: Error, LocalizedError, Sendable, Equatable {
         case .permissionDenied, .selfProcessNotFound, .processNotFound:
             return false
         case .noDefaultOutputDevice,
+            .noDefaultInputDevice,
             .outputDeviceUnavailable,
             .devicePropertyUnavailable,
             .tapCreationFailed,
@@ -71,6 +73,8 @@ public enum AudioCaptureError: Error, LocalizedError, Sendable, Equatable {
             return "システムオーディオ録音の権限が許可されていません。"
         case .noDefaultOutputDevice:
             return "デフォルトのオーディオ出力デバイスが見つかりません。"
+        case .noDefaultInputDevice:
+            return "デフォルトのオーディオ入力デバイスが見つかりません。"
         case .outputDeviceUnavailable(let name):
             return "出力デバイス「\(name)」が利用できない状態です。"
         case .devicePropertyUnavailable(let property, let status):
@@ -100,6 +104,8 @@ public enum AudioCaptureError: Error, LocalizedError, Sendable, Equatable {
             return "システム設定の「プライバシーとセキュリティ」＞「画面収録とシステムオーディオ録音」で Phaslit を許可し、再試行してください。"
         case .noDefaultOutputDevice, .outputDeviceUnavailable:
             return "ヘッドホンやスピーカーなどの出力デバイスが接続されているか確認し、再度開始してください。"
+        case .noDefaultInputDevice:
+            return "オーディオインターフェースやマイクなどの入力デバイスが接続されているか確認し、再度お試しください。"
         case .devicePropertyUnavailable, .aggregateDeviceCreationFailed, .ioProcCreationFailed, .ioStartFailed:
             return "出力デバイスの接続状態を確認のうえ、もう一度開始をお試しください。"
         case .selfProcessNotFound:
