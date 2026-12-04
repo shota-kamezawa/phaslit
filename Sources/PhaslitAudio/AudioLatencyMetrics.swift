@@ -195,6 +195,76 @@ public struct FilePlaybackLatencyMetrics: Equatable, Sendable {
     }
 }
 
+/// Round-trip latency breakdown for low-latency hardware input monitoring
+/// (physical input jack to physical output jack, without STFT DSP delay).
+///
+/// `totalRoundTripLatencySeconds` sums the three non-overlapping segments along the signal path:
+/// - `inputDeviceLatencySeconds`: hardware/driver input device + stream latency (`A/D + input driver`)
+/// - `audioIOBufferLatencySeconds`: Core Audio I/O buffer and safety cycle
+///   (`inOutputTime - inInputTime` when measured, or HAL `2 * buffer + safety` fallback)
+/// - `outputDeviceLatencySeconds`: hardware/driver output device + stream latency (`output driver + D/A`)
+public struct InputMonitorLatencyMetrics: Equatable, Sendable {
+    /// Hardware/driver input latency (`inputDeviceLatency + inputStreamLatency`) in seconds.
+    public let inputDeviceLatencySeconds: TimeInterval
+    /// Core Audio I/O buffering and safety-offset cycle latency in seconds.
+    public let audioIOBufferLatencySeconds: TimeInterval
+    /// Hardware/driver output latency (`outputDeviceLatency + outputStreamLatency`) in seconds.
+    public let outputDeviceLatencySeconds: TimeInterval
+    /// Active audio sample rate in Hz.
+    public let sampleRate: Double
+    /// Active Core Audio I/O buffer size in frames (`0` when unavailable).
+    public let ioBufferFrameSize: Int
+    /// `true` when monitoring spans distinct input/output hardware devices via a Private Aggregate
+    /// Device; `false` when running directly on a single full-duplex device.
+    public let isAggregateDevice: Bool
+    /// `true` when `audioIOBufferLatencySeconds` reflects live IOProc timestamp measurements;
+    /// `false` when computed from HAL property fallback before the first callback completes.
+    public let isMeasured: Bool
+
+    public init(
+        inputDeviceLatencySeconds: TimeInterval,
+        audioIOBufferLatencySeconds: TimeInterval,
+        outputDeviceLatencySeconds: TimeInterval,
+        sampleRate: Double,
+        ioBufferFrameSize: Int,
+        isAggregateDevice: Bool,
+        isMeasured: Bool
+    ) {
+        self.inputDeviceLatencySeconds = inputDeviceLatencySeconds
+        self.audioIOBufferLatencySeconds = audioIOBufferLatencySeconds
+        self.outputDeviceLatencySeconds = outputDeviceLatencySeconds
+        self.sampleRate = sampleRate
+        self.ioBufferFrameSize = max(0, ioBufferFrameSize)
+        self.isAggregateDevice = isAggregateDevice
+        self.isMeasured = isMeasured
+    }
+
+    /// Total physical input-to-output round-trip latency in seconds.
+    public var totalRoundTripLatencySeconds: TimeInterval {
+        inputDeviceLatencySeconds + audioIOBufferLatencySeconds + outputDeviceLatencySeconds
+    }
+
+    /// Total physical input-to-output round-trip latency in milliseconds.
+    public var totalRoundTripLatencyMilliseconds: Double {
+        totalRoundTripLatencySeconds * 1_000.0
+    }
+
+    /// Hardware/driver input latency in milliseconds.
+    public var inputDeviceLatencyMilliseconds: Double {
+        inputDeviceLatencySeconds * 1_000.0
+    }
+
+    /// Core Audio I/O buffer and safety-offset latency in milliseconds.
+    public var audioIOBufferLatencyMilliseconds: Double {
+        audioIOBufferLatencySeconds * 1_000.0
+    }
+
+    /// Hardware/driver output latency in milliseconds.
+    public var outputDeviceLatencyMilliseconds: Double {
+        outputDeviceLatencySeconds * 1_000.0
+    }
+}
+
 /// Unified latency metrics for the currently active playback mode.
 public enum AudioLatencyMetrics: Equatable, Sendable {
     case liveCapture(LiveCaptureLatencyMetrics)
@@ -357,6 +427,200 @@ public enum AudioLatencyCalculator {
             fftSize: validFFTSize,
             isTimePitchActive: !isTimePitchBypassed
         )
+    }
+
+    /// Computes hardware input monitoring round-trip latency metrics for a single full-duplex device
+    /// (or pre-aggregated `CoreAudioDeviceLatencyInfo`), combining HAL hardware latency properties
+    /// with live IOProc timestamp deltas (`inOutputTime - inInputTime`) or a HAL fallback estimate.
+    public static func inputMonitorMetrics(
+        sampleRate: Double,
+        halInfo: CoreAudioDeviceLatencyInfo,
+        isAggregateDevice: Bool = false,
+        measuredSnapshot: MeasuredIOLatencySnapshot? = nil
+    ) -> InputMonitorLatencyMetrics {
+        let resolvedRate = resolveSampleRate(
+            measuredSampleRate: measuredSnapshot?.sampleRate,
+            preferredSampleRate: sampleRate,
+            fallbackRates: [halInfo.sampleRate]
+        )
+
+        let fallbackBufferFrames = Int(halInfo.bufferFrameSize)
+        guard resolvedRate > 0 else {
+            return InputMonitorLatencyMetrics(
+                inputDeviceLatencySeconds: 0,
+                audioIOBufferLatencySeconds: 0,
+                outputDeviceLatencySeconds: 0,
+                sampleRate: 0,
+                ioBufferFrameSize: fallbackBufferFrames,
+                isAggregateDevice: isAggregateDevice,
+                isMeasured: false
+            )
+        }
+
+        let inputHardwareSeconds =
+            (Double(halInfo.inputDeviceLatency) + Double(halInfo.inputStreamLatency)) / resolvedRate
+        let outputHardwareSeconds =
+            (Double(halInfo.outputDeviceLatency) + Double(halInfo.outputStreamLatency)) / resolvedRate
+
+        let audioIOBufferSeconds: TimeInterval
+        let resolvedBufferFrames: Int
+        let isMeasured: Bool
+
+        if let measured = measuredSnapshot, measured.ioDeltaFrames.isFinite, measured.ioDeltaFrames >= 0 {
+            audioIOBufferSeconds = measured.ioDeltaFrames / resolvedRate
+            resolvedBufferFrames =
+                measured.ioBufferFrames > 0 ? Int(measured.ioBufferFrames) : fallbackBufferFrames
+            isMeasured = true
+        } else {
+            let ioFrames =
+                Double(halInfo.bufferFrameSize) * 2.0
+                + Double(halInfo.inputSafetyOffset)
+                + Double(halInfo.outputSafetyOffset)
+            audioIOBufferSeconds = ioFrames / resolvedRate
+            resolvedBufferFrames = fallbackBufferFrames
+            isMeasured = false
+        }
+
+        return InputMonitorLatencyMetrics(
+            inputDeviceLatencySeconds: clampNonNegative(inputHardwareSeconds),
+            audioIOBufferLatencySeconds: clampNonNegative(audioIOBufferSeconds),
+            outputDeviceLatencySeconds: clampNonNegative(outputHardwareSeconds),
+            sampleRate: resolvedRate,
+            ioBufferFrameSize: resolvedBufferFrames,
+            isAggregateDevice: isAggregateDevice,
+            isMeasured: isMeasured
+        )
+    }
+
+    /// Computes hardware input monitoring round-trip latency metrics for a cross-device Private
+    /// Aggregate Device configuration by combining aggregate I/O timing with the underlying input
+    /// and output hardware sub-device latency properties.
+    ///
+    /// Using sub-device HAL properties avoids misattributing another sub-device's stream latency
+    /// (for example, an output device's built-in microphone) when calculating hardware input/output
+    /// delay, and converts sub-device frame counts using each sub-device's own sample rate when
+    /// running with drift compensation across mismatched rates.
+    public static func inputMonitorMetrics(
+        sampleRate: Double,
+        aggregateHALInfo: CoreAudioDeviceLatencyInfo,
+        inputDeviceHALInfo: CoreAudioDeviceLatencyInfo,
+        outputDeviceHALInfo: CoreAudioDeviceLatencyInfo,
+        measuredSnapshot: MeasuredIOLatencySnapshot? = nil
+    ) -> InputMonitorLatencyMetrics {
+        let resolvedRate = resolveSampleRate(
+            measuredSampleRate: measuredSnapshot?.sampleRate,
+            preferredSampleRate: sampleRate,
+            fallbackRates: [
+                aggregateHALInfo.sampleRate,
+                outputDeviceHALInfo.sampleRate,
+                inputDeviceHALInfo.sampleRate,
+            ]
+        )
+
+        let effectiveBufferFrames: UInt32
+        if aggregateHALInfo.bufferFrameSize > 0 {
+            effectiveBufferFrames = aggregateHALInfo.bufferFrameSize
+        } else if outputDeviceHALInfo.bufferFrameSize > 0 {
+            effectiveBufferFrames = outputDeviceHALInfo.bufferFrameSize
+        } else {
+            effectiveBufferFrames = inputDeviceHALInfo.bufferFrameSize
+        }
+
+        guard resolvedRate > 0 else {
+            return InputMonitorLatencyMetrics(
+                inputDeviceLatencySeconds: 0,
+                audioIOBufferLatencySeconds: 0,
+                outputDeviceLatencySeconds: 0,
+                sampleRate: 0,
+                ioBufferFrameSize: Int(effectiveBufferFrames),
+                isAggregateDevice: true,
+                isMeasured: false
+            )
+        }
+
+        let inputRate =
+            (inputDeviceHALInfo.sampleRate.isFinite && inputDeviceHALInfo.sampleRate > 0)
+            ? inputDeviceHALInfo.sampleRate
+            : resolvedRate
+        let outputRate =
+            (outputDeviceHALInfo.sampleRate.isFinite && outputDeviceHALInfo.sampleRate > 0)
+            ? outputDeviceHALInfo.sampleRate
+            : resolvedRate
+
+        let subInputFrames =
+            Double(inputDeviceHALInfo.inputDeviceLatency) + Double(inputDeviceHALInfo.inputStreamLatency)
+        let inputHardwareSeconds: TimeInterval
+        if subInputFrames > 0 {
+            inputHardwareSeconds = subInputFrames / inputRate
+        } else {
+            inputHardwareSeconds =
+                (Double(aggregateHALInfo.inputDeviceLatency) + Double(aggregateHALInfo.inputStreamLatency))
+                / resolvedRate
+        }
+
+        let subOutputFrames =
+            Double(outputDeviceHALInfo.outputDeviceLatency) + Double(outputDeviceHALInfo.outputStreamLatency)
+        let outputHardwareSeconds: TimeInterval
+        if subOutputFrames > 0 {
+            outputHardwareSeconds = subOutputFrames / outputRate
+        } else {
+            outputHardwareSeconds =
+                (Double(aggregateHALInfo.outputDeviceLatency) + Double(aggregateHALInfo.outputStreamLatency))
+                / resolvedRate
+        }
+
+        let audioIOBufferSeconds: TimeInterval
+        let resolvedBufferFrames: Int
+        let isMeasured: Bool
+
+        if let measured = measuredSnapshot, measured.ioDeltaFrames.isFinite, measured.ioDeltaFrames >= 0 {
+            audioIOBufferSeconds = measured.ioDeltaFrames / resolvedRate
+            resolvedBufferFrames =
+                measured.ioBufferFrames > 0 ? Int(measured.ioBufferFrames) : Int(effectiveBufferFrames)
+            isMeasured = true
+        } else {
+            let inputSafetySeconds = max(
+                Double(aggregateHALInfo.inputSafetyOffset) / resolvedRate,
+                Double(inputDeviceHALInfo.inputSafetyOffset) / inputRate
+            )
+            let outputSafetySeconds = max(
+                Double(aggregateHALInfo.outputSafetyOffset) / resolvedRate,
+                Double(outputDeviceHALInfo.outputSafetyOffset) / outputRate
+            )
+            audioIOBufferSeconds =
+                (Double(effectiveBufferFrames) * 2.0) / resolvedRate
+                + inputSafetySeconds
+                + outputSafetySeconds
+            resolvedBufferFrames = Int(effectiveBufferFrames)
+            isMeasured = false
+        }
+
+        return InputMonitorLatencyMetrics(
+            inputDeviceLatencySeconds: clampNonNegative(inputHardwareSeconds),
+            audioIOBufferLatencySeconds: clampNonNegative(audioIOBufferSeconds),
+            outputDeviceLatencySeconds: clampNonNegative(outputHardwareSeconds),
+            sampleRate: resolvedRate,
+            ioBufferFrameSize: resolvedBufferFrames,
+            isAggregateDevice: true,
+            isMeasured: isMeasured
+        )
+    }
+
+    private static func resolveSampleRate(
+        measuredSampleRate: Double?,
+        preferredSampleRate: Double,
+        fallbackRates: [Double]
+    ) -> Double {
+        if let measuredSampleRate, measuredSampleRate.isFinite, measuredSampleRate > 0 {
+            return measuredSampleRate
+        }
+        if preferredSampleRate.isFinite, preferredSampleRate > 0 {
+            return preferredSampleRate
+        }
+        for candidate in fallbackRates where candidate.isFinite && candidate > 0 {
+            return candidate
+        }
+        return 0
     }
 
     private static func clampNonNegative(_ value: TimeInterval) -> TimeInterval {

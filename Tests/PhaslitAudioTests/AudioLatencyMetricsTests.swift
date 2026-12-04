@@ -219,4 +219,300 @@ struct AudioLatencyMetricsTests {
         #expect(info.outputDeviceLatency == 0)
         #expect(info.outputStreamLatency == 0)
     }
+
+    @Test("CoreAudioHAL buffer frame size range normalization, clamping, and unknown-device safety")
+    func coreAudioHALBufferFrameSizeHelpers() {
+        // Standard hardware range.
+        let standard = CoreAudioHAL.normalizedBufferFrameSizeRange(
+            from: AudioValueRange(mMinimum: 32.0, mMaximum: 4096.0)
+        )
+        #expect(standard == 32...4096)
+
+        // Fractional bounds round inward to valid integer frame counts.
+        let fractional = CoreAudioHAL.normalizedBufferFrameSizeRange(
+            from: AudioValueRange(mMinimum: 64.2, mMaximum: 511.9)
+        )
+        #expect(fractional == 65...511)
+
+        // Degenerate / invalid ranges return nil.
+        #expect(
+            CoreAudioHAL.normalizedBufferFrameSizeRange(
+                from: AudioValueRange(mMinimum: 0.0, mMaximum: 512.0)
+            ) == nil
+        )
+        #expect(
+            CoreAudioHAL.normalizedBufferFrameSizeRange(
+                from: AudioValueRange(mMinimum: 512.0, mMaximum: 128.0)
+            ) == nil
+        )
+        #expect(
+            CoreAudioHAL.normalizedBufferFrameSizeRange(
+                from: AudioValueRange(mMinimum: .nan, mMaximum: 512.0)
+            ) == nil
+        )
+        #expect(
+            CoreAudioHAL.normalizedBufferFrameSizeRange(
+                from: AudioValueRange(mMinimum: 64.0, mMaximum: .infinity)
+            ) == nil
+        )
+        #expect(
+            CoreAudioHAL.normalizedBufferFrameSizeRange(
+                from: AudioValueRange(mMinimum: 64.2, mMaximum: 64.8)
+            ) == nil
+        )
+
+        // Clamping presets against narrower hardware ranges.
+        let narrowRange: ClosedRange<UInt32> = 128...256
+        #expect(
+            CoreAudioHAL.clampedBufferFrameSize(InputMonitorBufferSize.frames64.rawValue, within: narrowRange) == 128
+        )
+        #expect(
+            CoreAudioHAL.clampedBufferFrameSize(InputMonitorBufferSize.frames128.rawValue, within: narrowRange) == 128
+        )
+        #expect(
+            CoreAudioHAL.clampedBufferFrameSize(InputMonitorBufferSize.frames256.rawValue, within: narrowRange) == 256
+        )
+        #expect(
+            CoreAudioHAL.clampedBufferFrameSize(InputMonitorBufferSize.frames512.rawValue, within: narrowRange) == 256
+        )
+        #expect(CoreAudioHAL.clampedBufferFrameSize(0, within: nil) == 1)
+        #expect(CoreAudioHAL.clampedBufferFrameSize(128, within: nil) == 128)
+
+        // Unknown Core Audio device ID fails gracefully.
+        let invalidID = AudioDeviceID(kAudioObjectUnknown)
+        #expect(CoreAudioHAL.bufferFrameSizeRange(for: invalidID) == nil)
+        #expect(!CoreAudioHAL.isBufferFrameSizeSettable(for: invalidID))
+        #expect(throws: AudioCaptureError.self) {
+            try CoreAudioHAL.setBufferFrameSize(.frames128, for: invalidID)
+        }
+        #expect(throws: AudioCaptureError.self) {
+            try CoreAudioHAL.setBufferFrameSize(0, for: invalidID)
+        }
+    }
+
+    @Test("InputMonitorLatencyMetrics computes single-device round-trip latency with measured and HAL fallback")
+    func inputMonitorSingleDeviceLatencyCalculation() {
+        // USB audio interface full-duplex @ 48 kHz, buffer=128:
+        // inDev=40, inStream=20, inSafety=16, outDev=48, outStream=24, outSafety=16.
+        let halInfo = CoreAudioDeviceLatencyInfo(
+            sampleRate: 48_000.0,
+            bufferFrameSize: 128,
+            inputDeviceLatency: 40,
+            inputSafetyOffset: 16,
+            inputStreamLatency: 20,
+            outputDeviceLatency: 48,
+            outputSafetyOffset: 16,
+            outputStreamLatency: 24
+        )
+
+        // HAL fallback: IO = 2*128 + 16 + 16 = 288 frames; inputHW = 60; outputHW = 72; total = 420 frames (8.75 ms).
+        let estimated = AudioLatencyCalculator.inputMonitorMetrics(
+            sampleRate: 48_000.0,
+            halInfo: halInfo,
+            isAggregateDevice: false,
+            measuredSnapshot: nil
+        )
+        #expect(!estimated.isMeasured)
+        #expect(!estimated.isAggregateDevice)
+        #expect(estimated.sampleRate == 48_000.0)
+        #expect(estimated.ioBufferFrameSize == 128)
+        #expect(abs(estimated.inputDeviceLatencySeconds - (60.0 / 48_000.0)) < 1e-9)
+        #expect(abs(estimated.audioIOBufferLatencySeconds - (288.0 / 48_000.0)) < 1e-9)
+        #expect(abs(estimated.outputDeviceLatencySeconds - (72.0 / 48_000.0)) < 1e-9)
+        #expect(abs(estimated.totalRoundTripLatencySeconds - (420.0 / 48_000.0)) < 1e-9)
+        #expect(abs(estimated.totalRoundTripLatencyMilliseconds - 8.75) < 1e-6)
+        #expect(abs(estimated.inputDeviceLatencyMilliseconds - 1.25) < 1e-6)
+        #expect(abs(estimated.audioIOBufferLatencyMilliseconds - 6.0) < 1e-6)
+        #expect(abs(estimated.outputDeviceLatencyMilliseconds - 1.5) < 1e-6)
+
+        // Live IOProc measurement replaces the I/O cycle segment without double-counting hardware latency.
+        let measured = AudioLatencyCalculator.inputMonitorMetrics(
+            sampleRate: 48_000.0,
+            halInfo: halInfo,
+            isAggregateDevice: false,
+            measuredSnapshot: MeasuredIOLatencySnapshot(
+                ioDeltaFrames: 272.0,
+                sampleRate: 48_000.0,
+                ioBufferFrames: 128
+            )
+        )
+        #expect(measured.isMeasured)
+        #expect(!measured.isAggregateDevice)
+        #expect(abs(measured.inputDeviceLatencySeconds - (60.0 / 48_000.0)) < 1e-9)
+        #expect(abs(measured.audioIOBufferLatencySeconds - (272.0 / 48_000.0)) < 1e-9)
+        #expect(abs(measured.outputDeviceLatencySeconds - (72.0 / 48_000.0)) < 1e-9)
+        #expect(abs(measured.totalRoundTripLatencySeconds - (404.0 / 48_000.0)) < 1e-9)
+
+        // Changing sample rate (48 kHz -> 96 kHz) halves time-domain latency in single-device mode.
+        let doubledRate = AudioLatencyCalculator.inputMonitorMetrics(
+            sampleRate: 96_000.0,
+            halInfo: halInfo,
+            isAggregateDevice: false,
+            measuredSnapshot: MeasuredIOLatencySnapshot(
+                ioDeltaFrames: 272.0,
+                sampleRate: 96_000.0,
+                ioBufferFrames: 128
+            )
+        )
+        #expect(abs(doubledRate.totalRoundTripLatencySeconds - measured.totalRoundTripLatencySeconds * 0.5) < 1e-9)
+    }
+
+    @Test("InputMonitorLatencyMetrics computes Private Aggregate Device latency with sub-device rates and fallback")
+    func inputMonitorAggregateDeviceLatencyCalculation() {
+        // Cross-device Private Aggregate Device:
+        // Input: USB guitar interface @ 44.1 kHz (inDev=44, inStream=0, inSafety=22)
+        // Output: Built-in Speakers @ 48 kHz (outDev=69, outStream=425, outSafety=48)
+        // Aggregate device @ 48 kHz, buffer=64, aggregate safety offsets in=32, out=48.
+        let aggregateInfo = CoreAudioDeviceLatencyInfo(
+            sampleRate: 48_000.0,
+            bufferFrameSize: 64,
+            inputDeviceLatency: 999,
+            inputSafetyOffset: 32,
+            inputStreamLatency: 999,
+            outputDeviceLatency: 0,
+            outputSafetyOffset: 48,
+            outputStreamLatency: 0
+        )
+        let inputInfo = CoreAudioDeviceLatencyInfo(
+            sampleRate: 44_100.0,
+            bufferFrameSize: 64,
+            inputDeviceLatency: 44,
+            inputSafetyOffset: 22,
+            inputStreamLatency: 0,
+            outputDeviceLatency: 0,
+            outputSafetyOffset: 0,
+            outputStreamLatency: 0
+        )
+        let outputInfo = CoreAudioDeviceLatencyInfo(
+            sampleRate: 48_000.0,
+            bufferFrameSize: 64,
+            inputDeviceLatency: 0,
+            inputSafetyOffset: 0,
+            inputStreamLatency: 0,
+            outputDeviceLatency: 69,
+            outputSafetyOffset: 48,
+            outputStreamLatency: 425
+        )
+
+        // Sub-device latencies take precedence over unrelated aggregate input latency (999) and use sub-device rates.
+        let estimated = AudioLatencyCalculator.inputMonitorMetrics(
+            sampleRate: 48_000.0,
+            aggregateHALInfo: aggregateInfo,
+            inputDeviceHALInfo: inputInfo,
+            outputDeviceHALInfo: outputInfo,
+            measuredSnapshot: nil
+        )
+        #expect(!estimated.isMeasured)
+        #expect(estimated.isAggregateDevice)
+        #expect(estimated.ioBufferFrameSize == 64)
+        #expect(abs(estimated.inputDeviceLatencySeconds - (44.0 / 44_100.0)) < 1e-9)
+        #expect(abs(estimated.outputDeviceLatencySeconds - (494.0 / 48_000.0)) < 1e-9)
+        let expectedFallbackIO = (128.0 / 48_000.0) + max(32.0 / 48_000.0, 22.0 / 44_100.0) + (48.0 / 48_000.0)
+        #expect(abs(estimated.audioIOBufferLatencySeconds - expectedFallbackIO) < 1e-9)
+
+        // Measured snapshot reflects actual aggregate timestamp delta (including drift-compensation buffering).
+        let measured = AudioLatencyCalculator.inputMonitorMetrics(
+            sampleRate: 48_000.0,
+            aggregateHALInfo: aggregateInfo,
+            inputDeviceHALInfo: inputInfo,
+            outputDeviceHALInfo: outputInfo,
+            measuredSnapshot: MeasuredIOLatencySnapshot(
+                ioDeltaFrames: 240.0,
+                sampleRate: 48_000.0,
+                ioBufferFrames: 64
+            )
+        )
+        #expect(measured.isMeasured)
+        #expect(measured.isAggregateDevice)
+        #expect(abs(measured.audioIOBufferLatencySeconds - (240.0 / 48_000.0)) < 1e-9)
+        #expect(
+            abs(
+                measured.totalRoundTripLatencySeconds
+                    - (44.0 / 44_100.0 + 240.0 / 48_000.0 + 494.0 / 48_000.0)
+            ) < 1e-9
+        )
+
+        // When sub-device latencies are zero, aggregate device latencies act as fallback.
+        let aggregateFallback = AudioLatencyCalculator.inputMonitorMetrics(
+            sampleRate: 48_000.0,
+            aggregateHALInfo: CoreAudioDeviceLatencyInfo(
+                sampleRate: 48_000.0,
+                bufferFrameSize: 128,
+                inputDeviceLatency: 30,
+                inputSafetyOffset: 10,
+                inputStreamLatency: 18,
+                outputDeviceLatency: 40,
+                outputSafetyOffset: 12,
+                outputStreamLatency: 20
+            ),
+            inputDeviceHALInfo: CoreAudioDeviceLatencyInfo(sampleRate: 48_000.0),
+            outputDeviceHALInfo: CoreAudioDeviceLatencyInfo(sampleRate: 48_000.0),
+            measuredSnapshot: nil
+        )
+        #expect(abs(aggregateFallback.inputDeviceLatencySeconds - (48.0 / 48_000.0)) < 1e-9)
+        #expect(abs(aggregateFallback.outputDeviceLatencySeconds - (60.0 / 48_000.0)) < 1e-9)
+    }
+
+    @Test("InputMonitorLatencyMetrics handles invalid sample rates and non-finite/negative measurements safely")
+    func inputMonitorLatencyInvalidValuesTolerance() {
+        let zeroRate = AudioLatencyCalculator.inputMonitorMetrics(
+            sampleRate: 0,
+            halInfo: CoreAudioDeviceLatencyInfo(sampleRate: 0, bufferFrameSize: 128),
+            isAggregateDevice: false,
+            measuredSnapshot: nil
+        )
+        #expect(zeroRate.totalRoundTripLatencySeconds == 0)
+        #expect(zeroRate.sampleRate == 0)
+        #expect(zeroRate.ioBufferFrameSize == 128)
+        #expect(!zeroRate.isMeasured)
+
+        let nanRateAggregate = AudioLatencyCalculator.inputMonitorMetrics(
+            sampleRate: .nan,
+            aggregateHALInfo: CoreAudioDeviceLatencyInfo(sampleRate: -48_000.0, bufferFrameSize: 256),
+            inputDeviceHALInfo: CoreAudioDeviceLatencyInfo(sampleRate: .infinity),
+            outputDeviceHALInfo: CoreAudioDeviceLatencyInfo(sampleRate: 0),
+            measuredSnapshot: nil
+        )
+        #expect(nanRateAggregate.totalRoundTripLatencySeconds == 0)
+        #expect(nanRateAggregate.sampleRate == 0)
+        #expect(nanRateAggregate.ioBufferFrameSize == 256)
+        #expect(nanRateAggregate.isAggregateDevice)
+        #expect(!nanRateAggregate.isMeasured)
+
+        // Negative or NaN measured ioDeltaFrames safely falls back to HAL estimate.
+        let halInfo = CoreAudioDeviceLatencyInfo(
+            sampleRate: 48_000.0,
+            bufferFrameSize: 128,
+            inputDeviceLatency: 10,
+            inputSafetyOffset: 8,
+            inputStreamLatency: 0,
+            outputDeviceLatency: 20,
+            outputSafetyOffset: 8,
+            outputStreamLatency: 0
+        )
+        let negativeMeasured = AudioLatencyCalculator.inputMonitorMetrics(
+            sampleRate: 48_000.0,
+            halInfo: halInfo,
+            measuredSnapshot: MeasuredIOLatencySnapshot(
+                ioDeltaFrames: -50.0,
+                sampleRate: 48_000.0,
+                ioBufferFrames: 128
+            )
+        )
+        #expect(!negativeMeasured.isMeasured)
+        #expect(abs(negativeMeasured.audioIOBufferLatencySeconds - (272.0 / 48_000.0)) < 1e-9)
+
+        let nanMeasured = AudioLatencyCalculator.inputMonitorMetrics(
+            sampleRate: 48_000.0,
+            halInfo: halInfo,
+            measuredSnapshot: MeasuredIOLatencySnapshot(
+                ioDeltaFrames: .nan,
+                sampleRate: 48_000.0,
+                ioBufferFrames: 0
+            )
+        )
+        #expect(!nanMeasured.isMeasured)
+        #expect(nanMeasured.ioBufferFrameSize == 128)
+        #expect(nanMeasured.totalRoundTripLatencySeconds.isFinite)
+    }
 }
