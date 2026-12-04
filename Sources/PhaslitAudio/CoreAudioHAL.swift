@@ -505,6 +505,135 @@ public enum CoreAudioHAL {
         )
     }
 
+    /// Converts a Core Audio `AudioValueRange` (`kAudioDevicePropertyBufferFrameSizeRange`) into a
+    /// valid integer `ClosedRange<UInt32>`, returning `nil` for invalid or empty ranges.
+    public static func normalizedBufferFrameSizeRange(
+        from valueRange: AudioValueRange
+    ) -> ClosedRange<UInt32>? {
+        guard valueRange.mMinimum.isFinite,
+            valueRange.mMaximum.isFinite,
+            valueRange.mMinimum > 0,
+            valueRange.mMaximum >= valueRange.mMinimum
+        else {
+            return nil
+        }
+
+        let maxAllowed = Double(UInt32.max)
+        guard valueRange.mMinimum <= maxAllowed else {
+            return nil
+        }
+
+        let lowerDouble = max(1.0, min(valueRange.mMinimum.rounded(.up), maxAllowed))
+        let upperDouble = max(1.0, min(valueRange.mMaximum.rounded(.down), maxAllowed))
+        guard lowerDouble <= upperDouble else {
+            return nil
+        }
+
+        return UInt32(lowerDouble)...UInt32(upperDouble)
+    }
+
+    /// Clamps `requestedFrameSize` into `range` when available, enforcing a minimum of `1` frame.
+    public static func clampedBufferFrameSize(
+        _ requestedFrameSize: UInt32,
+        within range: ClosedRange<UInt32>?
+    ) -> UInt32 {
+        if let range {
+            return min(max(requestedFrameSize, range.lowerBound), range.upperBound)
+        }
+        return max(1, requestedFrameSize)
+    }
+
+    /// Reads the supported I/O buffer size range (`kAudioDevicePropertyBufferFrameSizeRange`).
+    public static func bufferFrameSizeRange(
+        for deviceID: AudioDeviceID,
+        scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal
+    ) -> ClosedRange<UInt32>? {
+        guard
+            let rawRange = readPODProperty(
+                objectID: deviceID,
+                selector: kAudioDevicePropertyBufferFrameSizeRange,
+                scope: scope,
+                as: AudioValueRange.self
+            )
+        else {
+            return nil
+        }
+        return normalizedBufferFrameSizeRange(from: rawRange)
+    }
+
+    /// Returns whether `kAudioDevicePropertyBufferFrameSize` can be written on `deviceID`.
+    public static func isBufferFrameSizeSettable(
+        for deviceID: AudioDeviceID,
+        scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal
+    ) -> Bool {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyBufferFrameSize,
+            mScope: scope,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var settable: DarwinBoolean = false
+        let status = AudioObjectIsPropertySettable(deviceID, &address, &settable)
+        return status == noErr && settable.boolValue
+    }
+
+    /// Applies `requestedFrameSize` to `kAudioDevicePropertyBufferFrameSize`, clamping safely into
+    /// the device's supported `bufferFrameSizeRange` when reported, and returns the resulting active
+    /// frame size.
+    @discardableResult
+    public static func setBufferFrameSize(
+        _ requestedFrameSize: UInt32,
+        for deviceID: AudioDeviceID,
+        scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal
+    ) throws -> UInt32 {
+        let supportedRange: ClosedRange<UInt32>?
+        if let directRange = bufferFrameSizeRange(for: deviceID, scope: scope) {
+            supportedRange = directRange
+        } else if scope == kAudioObjectPropertyScopeGlobal {
+            supportedRange =
+                bufferFrameSizeRange(for: deviceID, scope: kAudioDevicePropertyScopeOutput)
+                ?? bufferFrameSizeRange(for: deviceID, scope: kAudioDevicePropertyScopeInput)
+        } else {
+            supportedRange = nil
+        }
+
+        if requestedFrameSize == 0, supportedRange == nil {
+            throw AudioCaptureError.devicePropertyUnavailable(
+                property: "kAudioDevicePropertyBufferFrameSize",
+                status: OSStatus(kAudioHardwareIllegalOperationError)
+            )
+        }
+
+        var targetFrameSize = clampedBufferFrameSize(requestedFrameSize, within: supportedRange)
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyBufferFrameSize,
+            mScope: scope,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let size = UInt32(MemoryLayout<UInt32>.size)
+        let status = AudioObjectSetPropertyData(deviceID, &address, 0, nil, size, &targetFrameSize)
+        guard status == noErr else {
+            throw AudioCaptureError.devicePropertyUnavailable(
+                property: "kAudioDevicePropertyBufferFrameSize",
+                status: status
+            )
+        }
+
+        return bufferFrameSize(for: deviceID, scope: scope)
+            ?? bufferFrameSize(for: deviceID, scope: kAudioObjectPropertyScopeGlobal)
+            ?? targetFrameSize
+    }
+
+    /// Applies an `InputMonitorBufferSize` preset (`64` / `128` / `256` / `512` frames), safely
+    /// clamped into the device's supported range, and returns the resulting active frame size.
+    @discardableResult
+    public static func setBufferFrameSize(
+        _ bufferSize: InputMonitorBufferSize,
+        for deviceID: AudioDeviceID,
+        scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal
+    ) throws -> UInt32 {
+        try setBufferFrameSize(bufferSize.rawValue, for: deviceID, scope: scope)
+    }
+
     /// Reads the device-level latency in frames (`kAudioDevicePropertyLatency`) for the given scope.
     public static func deviceLatency(
         for deviceID: AudioDeviceID,
