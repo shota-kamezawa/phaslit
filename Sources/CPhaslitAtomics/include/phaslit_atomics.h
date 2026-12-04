@@ -126,6 +126,88 @@ bool phaslit_atomic_latency_try_load(
     bool *out_valid
 );
 
+#define PHASLIT_INPUT_MONITOR_ROUTING_MONO 0U
+#define PHASLIT_INPUT_MONITOR_ROUTING_STEREO 1U
+#define PHASLIT_INPUT_MONITOR_FLAG_MUTED (1U << 0)
+
+/// Wait-free seqlock-protected input monitor control block backed by C11 atomics.
+///
+/// Writers serialize externally (on non-real-time threads) and publish monitor gain,
+/// channel routing, and mute state atomically using release ordering. Real-time audio
+/// readers perform a single wait-free, lock-free acquire check without spinning or allocating.
+typedef struct {
+    _Atomic uint64_t sequence;
+    _Atomic uint32_t gain_bits;
+    _Atomic uint32_t routing_mode;
+    _Atomic uint32_t primary_channel;
+    _Atomic uint32_t secondary_channel;
+    _Atomic uint32_t flags;
+} PhaslitAtomicInputMonitorControl;
+
+void phaslit_atomic_input_monitor_control_init(
+    PhaslitAtomicInputMonitorControl *control,
+    float gain,
+    uint32_t routing_mode,
+    uint32_t primary_channel,
+    uint32_t secondary_channel,
+    uint32_t flags
+);
+
+void phaslit_atomic_input_monitor_control_store(
+    PhaslitAtomicInputMonitorControl *control,
+    float gain,
+    uint32_t routing_mode,
+    uint32_t primary_channel,
+    uint32_t secondary_channel,
+    uint32_t flags
+);
+
+bool phaslit_atomic_input_monitor_control_try_load(
+    const PhaslitAtomicInputMonitorControl *control,
+    float *out_gain,
+    uint32_t *out_routing_mode,
+    uint32_t *out_primary_channel,
+    uint32_t *out_secondary_channel,
+    uint32_t *out_flags
+);
+
+/// Wait-free seqlock-protected input monitor level meter snapshot backed by C11 atomics.
+///
+/// The real-time Core Audio IOProc publishes peak, RMS, clipping state, and measured frame
+/// count using release semantics without locking or allocating. Non-real-time UI/control
+/// readers perform a wait-free acquire check to obtain a consistent snapshot.
+typedef struct {
+    _Atomic uint64_t sequence;
+    _Atomic uint32_t left_peak_bits;
+    _Atomic uint32_t right_peak_bits;
+    _Atomic uint32_t left_rms_bits;
+    _Atomic uint32_t right_rms_bits;
+    _Atomic uint32_t clipped;
+    _Atomic uint32_t frame_count;
+} PhaslitAtomicInputMonitorLevel;
+
+void phaslit_atomic_input_monitor_level_init(PhaslitAtomicInputMonitorLevel *level);
+
+void phaslit_atomic_input_monitor_level_store(
+    PhaslitAtomicInputMonitorLevel *level,
+    float left_peak,
+    float right_peak,
+    float left_rms,
+    float right_rms,
+    bool clipped,
+    uint32_t frame_count
+);
+
+bool phaslit_atomic_input_monitor_level_try_load(
+    const PhaslitAtomicInputMonitorLevel *level,
+    float *out_left_peak,
+    float *out_right_peak,
+    float *out_left_rms,
+    float *out_right_rms,
+    bool *out_clipped,
+    uint32_t *out_frame_count
+);
+
 #ifdef __cplusplus
 }
 #endif

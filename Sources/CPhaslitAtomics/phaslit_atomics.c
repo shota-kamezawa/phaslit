@@ -1,6 +1,18 @@
 #include "phaslit_atomics.h"
 #include <string.h>
 
+static uint32_t phaslit_float_to_bits(float value) {
+    uint32_t bits = 0U;
+    memcpy(&bits, &value, sizeof(bits));
+    return bits;
+}
+
+static float phaslit_bits_to_float(uint32_t bits) {
+    float value = 0.0f;
+    memcpy(&value, &bits, sizeof(value));
+    return value;
+}
+
 static uint64_t phaslit_double_to_bits(double value) {
     uint64_t bits = 0ULL;
     memcpy(&bits, &value, sizeof(bits));
@@ -211,5 +223,149 @@ bool phaslit_atomic_latency_try_load(
     *out_sample_rate = phaslit_bits_to_double(rate_bits);
     *out_io_buffer_frames = buffer_frames;
     *out_valid = (valid_flag != 0U);
+    return true;
+}
+
+void phaslit_atomic_input_monitor_control_init(
+    PhaslitAtomicInputMonitorControl *control,
+    float gain,
+    uint32_t routing_mode,
+    uint32_t primary_channel,
+    uint32_t secondary_channel,
+    uint32_t flags
+) {
+    atomic_init(&control->sequence, 0ULL);
+    atomic_init(&control->gain_bits, phaslit_float_to_bits(gain));
+    atomic_init(&control->routing_mode, routing_mode);
+    atomic_init(&control->primary_channel, primary_channel);
+    atomic_init(&control->secondary_channel, secondary_channel);
+    atomic_init(&control->flags, flags);
+}
+
+void phaslit_atomic_input_monitor_control_store(
+    PhaslitAtomicInputMonitorControl *control,
+    float gain,
+    uint32_t routing_mode,
+    uint32_t primary_channel,
+    uint32_t secondary_channel,
+    uint32_t flags
+) {
+    uint64_t seq = atomic_load_explicit(&control->sequence, memory_order_relaxed);
+    // Mark write in progress (odd sequence number).
+    atomic_store_explicit(&control->sequence, seq + 1ULL, memory_order_relaxed);
+    atomic_thread_fence(memory_order_release);
+
+    atomic_store_explicit(&control->gain_bits, phaslit_float_to_bits(gain), memory_order_relaxed);
+    atomic_store_explicit(&control->routing_mode, routing_mode, memory_order_relaxed);
+    atomic_store_explicit(&control->primary_channel, primary_channel, memory_order_relaxed);
+    atomic_store_explicit(&control->secondary_channel, secondary_channel, memory_order_relaxed);
+    atomic_store_explicit(&control->flags, flags, memory_order_relaxed);
+
+    // Publish consistent snapshot (even sequence number).
+    atomic_store_explicit(&control->sequence, seq + 2ULL, memory_order_release);
+}
+
+bool phaslit_atomic_input_monitor_control_try_load(
+    const PhaslitAtomicInputMonitorControl *control,
+    float *out_gain,
+    uint32_t *out_routing_mode,
+    uint32_t *out_primary_channel,
+    uint32_t *out_secondary_channel,
+    uint32_t *out_flags
+) {
+    uint64_t s1 = atomic_load_explicit(&control->sequence, memory_order_acquire);
+    if ((s1 & 1ULL) != 0ULL) {
+        return false;
+    }
+
+    uint32_t gain_bits = atomic_load_explicit(&control->gain_bits, memory_order_relaxed);
+    uint32_t routing_mode = atomic_load_explicit(&control->routing_mode, memory_order_relaxed);
+    uint32_t primary_channel = atomic_load_explicit(&control->primary_channel, memory_order_relaxed);
+    uint32_t secondary_channel = atomic_load_explicit(&control->secondary_channel, memory_order_relaxed);
+    uint32_t flags = atomic_load_explicit(&control->flags, memory_order_relaxed);
+
+    atomic_thread_fence(memory_order_acquire);
+    uint64_t s2 = atomic_load_explicit(&control->sequence, memory_order_relaxed);
+    if (s1 != s2) {
+        return false;
+    }
+
+    *out_gain = phaslit_bits_to_float(gain_bits);
+    *out_routing_mode = routing_mode;
+    *out_primary_channel = primary_channel;
+    *out_secondary_channel = secondary_channel;
+    *out_flags = flags;
+    return true;
+}
+
+void phaslit_atomic_input_monitor_level_init(PhaslitAtomicInputMonitorLevel *level) {
+    uint32_t zero_bits = phaslit_float_to_bits(0.0f);
+    atomic_init(&level->sequence, 0ULL);
+    atomic_init(&level->left_peak_bits, zero_bits);
+    atomic_init(&level->right_peak_bits, zero_bits);
+    atomic_init(&level->left_rms_bits, zero_bits);
+    atomic_init(&level->right_rms_bits, zero_bits);
+    atomic_init(&level->clipped, 0U);
+    atomic_init(&level->frame_count, 0U);
+}
+
+void phaslit_atomic_input_monitor_level_store(
+    PhaslitAtomicInputMonitorLevel *level,
+    float left_peak,
+    float right_peak,
+    float left_rms,
+    float right_rms,
+    bool clipped,
+    uint32_t frame_count
+) {
+    uint64_t seq = atomic_load_explicit(&level->sequence, memory_order_relaxed);
+    // Mark write in progress (odd sequence number).
+    atomic_store_explicit(&level->sequence, seq + 1ULL, memory_order_relaxed);
+    atomic_thread_fence(memory_order_release);
+
+    atomic_store_explicit(&level->left_peak_bits, phaslit_float_to_bits(left_peak), memory_order_relaxed);
+    atomic_store_explicit(&level->right_peak_bits, phaslit_float_to_bits(right_peak), memory_order_relaxed);
+    atomic_store_explicit(&level->left_rms_bits, phaslit_float_to_bits(left_rms), memory_order_relaxed);
+    atomic_store_explicit(&level->right_rms_bits, phaslit_float_to_bits(right_rms), memory_order_relaxed);
+    atomic_store_explicit(&level->clipped, clipped ? 1U : 0U, memory_order_relaxed);
+    atomic_store_explicit(&level->frame_count, frame_count, memory_order_relaxed);
+
+    // Publish consistent snapshot (even sequence number).
+    atomic_store_explicit(&level->sequence, seq + 2ULL, memory_order_release);
+}
+
+bool phaslit_atomic_input_monitor_level_try_load(
+    const PhaslitAtomicInputMonitorLevel *level,
+    float *out_left_peak,
+    float *out_right_peak,
+    float *out_left_rms,
+    float *out_right_rms,
+    bool *out_clipped,
+    uint32_t *out_frame_count
+) {
+    uint64_t s1 = atomic_load_explicit(&level->sequence, memory_order_acquire);
+    if ((s1 & 1ULL) != 0ULL) {
+        return false;
+    }
+
+    uint32_t left_peak_bits = atomic_load_explicit(&level->left_peak_bits, memory_order_relaxed);
+    uint32_t right_peak_bits = atomic_load_explicit(&level->right_peak_bits, memory_order_relaxed);
+    uint32_t left_rms_bits = atomic_load_explicit(&level->left_rms_bits, memory_order_relaxed);
+    uint32_t right_rms_bits = atomic_load_explicit(&level->right_rms_bits, memory_order_relaxed);
+    uint32_t clipped = atomic_load_explicit(&level->clipped, memory_order_relaxed);
+    uint32_t frame_count = atomic_load_explicit(&level->frame_count, memory_order_relaxed);
+
+    atomic_thread_fence(memory_order_acquire);
+    uint64_t s2 = atomic_load_explicit(&level->sequence, memory_order_relaxed);
+    if (s1 != s2) {
+        return false;
+    }
+
+    *out_left_peak = phaslit_bits_to_float(left_peak_bits);
+    *out_right_peak = phaslit_bits_to_float(right_peak_bits);
+    *out_left_rms = phaslit_bits_to_float(left_rms_bits);
+    *out_right_rms = phaslit_bits_to_float(right_rms_bits);
+    *out_clipped = (clipped != 0U);
+    *out_frame_count = frame_count;
     return true;
 }
