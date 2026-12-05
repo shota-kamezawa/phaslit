@@ -46,7 +46,14 @@ struct SettingsPersistenceTests {
             hideDockIconWhenWindowClosed: true,
             inputMode: .filePlayback,
             isFrequencyFilterExpanded: false,
-            fftPreset: .lowLatency
+            fftPreset: .lowLatency,
+            inputMonitor: PersistedInputMonitorSettings(
+                selectedInputDeviceUID: "usb-audio-interface-1",
+                channelRouting: .ch1And2Stereo,
+                gain: 1.4,
+                bufferSize: .frames64,
+                isExpanded: true
+            )
         )
 
         store.save(expected)
@@ -58,6 +65,11 @@ struct SettingsPersistenceTests {
         #expect(loaded.inputMode == .filePlayback)
         #expect(!loaded.isFrequencyFilterExpanded)
         #expect(loaded.fftPreset == .lowLatency)
+        #expect(loaded.inputMonitor.selectedInputDeviceUID == "usb-audio-interface-1")
+        #expect(loaded.inputMonitor.channelRouting == .ch1And2Stereo)
+        #expect(abs(loaded.inputMonitor.gain - 1.4) < 1e-5)
+        #expect(loaded.inputMonitor.bufferSize == .frames64)
+        #expect(loaded.inputMonitor.isExpanded)
     }
 
     @Test("UserDefaultsSettingsStore falls back safely on empty, invalid, and partially corrupted payloads")
@@ -441,5 +453,40 @@ struct SettingsPersistenceTests {
         let validLowLatencyJSON = Data(#"{"schemaVersion":1,"fftPreset":"lowLatency"}"#.utf8)
         let decodedLowLatency = try JSONDecoder().decode(PersistedAppSettings.self, from: validLowLatencyJSON)
         #expect(decodedLowLatency.fftPreset == .lowLatency)
+    }
+
+    @Test("PersistedInputMonitorSettings decodes legacy payloads and sanitizes invalid values safely")
+    func persistedInputMonitorBackwardCompatibilityAndSanitization() throws {
+        // Legacy JSON without inputMonitor field falls back to safe defaults (collapsed, 128 samples, unity gain).
+        let legacyJSON = Data(#"{"schemaVersion":1,"inputMode":"liveCapture"}"#.utf8)
+        let decodedLegacy = try JSONDecoder().decode(PersistedAppSettings.self, from: legacyJSON)
+        #expect(decodedLegacy.inputMonitor == PersistedInputMonitorSettings())
+        #expect(decodedLegacy.inputMonitor.selectedInputDeviceUID == nil)
+        #expect(decodedLegacy.inputMonitor.channelRouting == .ch1Mono)
+        #expect(decodedLegacy.inputMonitor.gain == InputMonitorParameters.defaultGain)
+        #expect(decodedLegacy.inputMonitor.bufferSize == .frames128)
+        #expect(!decodedLegacy.inputMonitor.isExpanded)
+
+        // Partially invalid inputMonitor values are sanitized cleanly.
+        let corruptedJSON = Data(
+            """
+            {
+                "schemaVersion": 1,
+                "inputMonitor": {
+                    "selectedInputDeviceUID": "   ",
+                    "channelRouting": { "kind": "unknown" },
+                    "gain": 99.0,
+                    "bufferSize": 999,
+                    "isExpanded": "not-a-bool"
+                }
+            }
+            """.utf8
+        )
+        let decodedCorrupted = try JSONDecoder().decode(PersistedAppSettings.self, from: corruptedJSON)
+        #expect(decodedCorrupted.inputMonitor.selectedInputDeviceUID == nil)
+        #expect(decodedCorrupted.inputMonitor.channelRouting == .ch1Mono)
+        #expect(decodedCorrupted.inputMonitor.gain == InputMonitorParameters.gainRange.upperBound)
+        #expect(decodedCorrupted.inputMonitor.bufferSize == .default)
+        #expect(!decodedCorrupted.inputMonitor.isExpanded)
     }
 }
