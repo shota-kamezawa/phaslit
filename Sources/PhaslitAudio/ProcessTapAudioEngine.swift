@@ -806,7 +806,8 @@ public final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unchec
                 id: baseOutputDevice.id,
                 uid: baseOutputDevice.uid,
                 name: baseOutputDevice.name,
-                sampleRate: resolvedSampleRate
+                sampleRate: resolvedSampleRate,
+                transportType: baseOutputDevice.transportType
             )
 
             return CoreAudioPassthroughSession(

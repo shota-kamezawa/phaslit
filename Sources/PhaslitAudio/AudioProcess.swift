@@ -50,12 +50,20 @@ public struct AudioOutputDevice: Equatable, Sendable {
     public let uid: String
     public let name: String
     public let sampleRate: Double
+    public let transportType: AudioDeviceTransportType
 
-    public init(id: AudioDeviceID, uid: String, name: String, sampleRate: Double = 0) {
+    public init(
+        id: AudioDeviceID,
+        uid: String,
+        name: String,
+        sampleRate: Double = 0,
+        transportType: AudioDeviceTransportType = .other
+    ) {
         self.id = id
         self.uid = uid
         self.name = name
         self.sampleRate = sampleRate
+        self.transportType = transportType
     }
 }
 

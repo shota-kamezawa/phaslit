@@ -355,4 +355,36 @@ struct AudioInputDeviceTests {
         #expect(error.errorDescription?.isEmpty == false)
         #expect(error.recoverySuggestion?.isEmpty == false)
     }
+
+    @Test("AudioOutputDevice preserves backward-compatible default transportType and exposes builtIn hint")
+    func outputDeviceTransportTypeDefaultsAndClassification() {
+        let defaultOutput = AudioOutputDevice(
+            id: 1,
+            uid: "legacy-out",
+            name: "Legacy Output",
+            sampleRate: 48_000
+        )
+        #expect(defaultOutput.transportType == .other)
+        #expect(!defaultOutput.transportType.isBuiltIn)
+
+        let builtInOutput = AudioOutputDevice(
+            id: 2,
+            uid: "builtin-speakers",
+            name: "MacBook Pro Speakers",
+            sampleRate: 48_000,
+            transportType: .builtIn
+        )
+        #expect(builtInOutput.transportType == .builtIn)
+        #expect(builtInOutput.transportType.isBuiltIn)
+
+        let usbOutput = AudioOutputDevice(
+            id: 3,
+            uid: "usb-dac",
+            name: "USB DAC",
+            sampleRate: 96_000,
+            transportType: .usb
+        )
+        #expect(usbOutput.transportType == .usb)
+        #expect(!usbOutput.transportType.isBuiltIn)
+    }
 }

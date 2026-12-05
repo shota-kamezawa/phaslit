@@ -26,13 +26,20 @@ public enum CoreAudioHAL {
         return deviceID
     }
 
-    /// Reads the current default output device with its UID, human-readable name, and nominal sample rate.
+    /// Reads the current default output device with its UID, human-readable name, nominal sample rate, and transport type.
     public static func defaultOutputDevice() throws -> AudioOutputDevice {
         let deviceID = try defaultOutputDeviceID()
         let uid = try deviceUID(for: deviceID)
         let name = deviceName(for: deviceID)
         let sampleRate = nominalSampleRate(for: deviceID) ?? 0
-        return AudioOutputDevice(id: deviceID, uid: uid, name: name, sampleRate: sampleRate)
+        let transportType = AudioDeviceTransportType(rawTransportType: deviceTransportType(for: deviceID))
+        return AudioOutputDevice(
+            id: deviceID,
+            uid: uid,
+            name: name,
+            sampleRate: sampleRate,
+            transportType: transportType
+        )
     }
 
     /// Lists all Core Audio device IDs currently registered with the HAL.
