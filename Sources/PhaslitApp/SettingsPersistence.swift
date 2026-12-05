@@ -119,6 +119,81 @@ enum PersistedAudioCaptureSource: Codable, Equatable, Sendable {
     }
 }
 
+/// Persisted hardware input monitoring preferences.
+///
+/// Monitoring ON/OFF state is intentionally excluded so Phaslit always launches with input
+/// monitoring disabled to prevent unexpected acoustic feedback.
+struct PersistedInputMonitorSettings: Codable, Equatable, Sendable {
+    var selectedInputDeviceUID: String?
+    var channelRouting: InputMonitorChannelRouting
+    var gain: Float
+    var bufferSize: InputMonitorBufferSize
+    var isExpanded: Bool
+
+    init(
+        selectedInputDeviceUID: String? = nil,
+        channelRouting: InputMonitorChannelRouting = .default,
+        gain: Float = InputMonitorParameters.defaultGain,
+        bufferSize: InputMonitorBufferSize = .default,
+        isExpanded: Bool = false
+    ) {
+        let trimmedUID = selectedInputDeviceUID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.selectedInputDeviceUID = (trimmedUID?.isEmpty == false) ? trimmedUID : nil
+        self.channelRouting = channelRouting
+        self.gain = InputMonitorParameters.sanitizeGain(gain)
+        self.bufferSize = bufferSize
+        self.isExpanded = isExpanded
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case selectedInputDeviceUID
+        case channelRouting
+        case gain
+        case bufferSize
+        case isExpanded
+    }
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+
+        let decodedUID = try? container.decodeIfPresent(String.self, forKey: .selectedInputDeviceUID)
+        let decodedRouting =
+            (try? container.decodeIfPresent(InputMonitorChannelRouting.self, forKey: .channelRouting)) ?? .default
+        let decodedGain: Float
+        if let rawGain = try? container.decodeIfPresent(Double.self, forKey: .gain) {
+            decodedGain = Float(rawGain)
+        } else {
+            decodedGain = InputMonitorParameters.defaultGain
+        }
+        let decodedBufferSize: InputMonitorBufferSize
+        if let rawBufferFrames = try? container.decodeIfPresent(UInt32.self, forKey: .bufferSize),
+            let parsedBufferSize = InputMonitorBufferSize(rawValue: rawBufferFrames)
+        {
+            decodedBufferSize = parsedBufferSize
+        } else {
+            decodedBufferSize = .default
+        }
+        let decodedExpanded = (try? container.decodeIfPresent(Bool.self, forKey: .isExpanded)) ?? false
+
+        self.init(
+            selectedInputDeviceUID: decodedUID,
+            channelRouting: decodedRouting,
+            gain: decodedGain,
+            bufferSize: decodedBufferSize,
+            isExpanded: decodedExpanded
+        )
+    }
+
+    func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeIfPresent(selectedInputDeviceUID, forKey: .selectedInputDeviceUID)
+        try container.encode(channelRouting, forKey: .channelRouting)
+        try container.encode(gain, forKey: .gain)
+        try container.encode(bufferSize.rawValue, forKey: .bufferSize)
+        try container.encode(isExpanded, forKey: .isExpanded)
+    }
+}
+
 /// Top-level persisted application settings snapshot stored as JSON in `UserDefaults`.
 struct PersistedAppSettings: Codable, Equatable, Sendable {
     static let currentSchemaVersion = 1
@@ -134,6 +209,7 @@ struct PersistedAppSettings: Codable, Equatable, Sendable {
     var inputMode: AudioInputMode
     var isFrequencyFilterExpanded: Bool
     var fftPreset: DSPFFTPreset
+    var inputMonitor: PersistedInputMonitorSettings
 
     init(
         schemaVersion: Int = PersistedAppSettings.currentSchemaVersion,
@@ -146,7 +222,8 @@ struct PersistedAppSettings: Codable, Equatable, Sendable {
         hideDockIconWhenWindowClosed: Bool = false,
         inputMode: AudioInputMode = .liveCapture,
         isFrequencyFilterExpanded: Bool = true,
-        fftPreset: DSPFFTPreset = .standard
+        fftPreset: DSPFFTPreset = .standard,
+        inputMonitor: PersistedInputMonitorSettings = PersistedInputMonitorSettings()
     ) {
         self.schemaVersion = schemaVersion
         self.parameters = parameters
@@ -165,6 +242,7 @@ struct PersistedAppSettings: Codable, Equatable, Sendable {
         self.inputMode = inputMode
         self.isFrequencyFilterExpanded = isFrequencyFilterExpanded
         self.fftPreset = fftPreset
+        self.inputMonitor = inputMonitor
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -179,6 +257,7 @@ struct PersistedAppSettings: Codable, Equatable, Sendable {
         case inputMode
         case isFrequencyFilterExpanded
         case fftPreset
+        case inputMonitor
     }
 
     private struct LossyPresetEntry: Decodable {
@@ -232,6 +311,9 @@ struct PersistedAppSettings: Codable, Equatable, Sendable {
         } else {
             decodedFFTPreset = .standard
         }
+        let decodedInputMonitor =
+            (try? container.decodeIfPresent(PersistedInputMonitorSettings.self, forKey: .inputMonitor))
+            ?? PersistedInputMonitorSettings()
 
         self.init(
             schemaVersion: decodedSchemaVersion,
@@ -244,7 +326,8 @@ struct PersistedAppSettings: Codable, Equatable, Sendable {
             hideDockIconWhenWindowClosed: decodedHideDockIconWhenWindowClosed,
             inputMode: decodedInputMode,
             isFrequencyFilterExpanded: decodedFrequencyFilterExpanded,
-            fftPreset: decodedFFTPreset
+            fftPreset: decodedFFTPreset,
+            inputMonitor: decodedInputMonitor
         )
     }
 }

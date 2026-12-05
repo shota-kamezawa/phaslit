@@ -784,7 +784,8 @@ public final class AVAudioFilePlaybackBackend: AudioFilePlaybackBackend, @unchec
             id: device.id,
             uid: device.uid,
             name: device.name,
-            sampleRate: graph.processingFormat.sampleRate
+            sampleRate: graph.processingFormat.sampleRate,
+            transportType: device.transportType
         )
     }
 

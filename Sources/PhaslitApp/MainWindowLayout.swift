@@ -15,7 +15,7 @@ enum MainWindowLayoutMetrics {
     static let twoColumnBreakpoint: CGFloat = 700
 
     static let contentHorizontalPadding: CGFloat = 16
-    static let contentVerticalPadding: CGFloat = 12
+    static let contentVerticalPadding: CGFloat = 10
     static let columnSpacing: CGFloat = 14
     static let stackSpacing: CGFloat = 12
     static let leadingColumnWidthRatio: CGFloat = 0.53

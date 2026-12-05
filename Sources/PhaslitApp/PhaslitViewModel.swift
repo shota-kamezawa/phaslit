@@ -139,6 +139,7 @@ final class PhaslitViewModel {
     let parameterStore: SpatialParameterStore
     let spectrumBuffer: SpatialSpectrumBuffer
     let spectrumRenderCache: SpectrumRenderCache
+    let inputMonitor: InputMonitorViewModel
     let presetUIState = PresetUIState()
     let filePlaybackUIState = FilePlaybackUIState()
     let latencyUIState = LatencyBadgeUIState()
@@ -179,13 +180,20 @@ final class PhaslitViewModel {
             parameterStore: store,
             spectrumBuffer: spectrumBuffer
         )
+        let inputMonitor = InputMonitorViewModel(
+            engine: InputMonitorAudioEngine(bufferSize: persisted.inputMonitor.bufferSize),
+            deviceObserverFactory: CoreAudioInputDeviceObserverFactory(),
+            outputDeviceProvider: { try? CoreAudioHAL.defaultOutputDevice() },
+            initialSettings: persisted.inputMonitor
+        )
         self.init(
             engine: engine,
             fileEngine: fileEngine,
             parameterStore: store,
             spectrumBuffer: spectrumBuffer,
             settingsStore: settingsStore,
-            restorePersistedParameters: initialParameters == nil
+            restorePersistedParameters: initialParameters == nil,
+            inputMonitor: inputMonitor
         )
     }
 
@@ -200,7 +208,8 @@ final class PhaslitViewModel {
         observerStarter: @escaping ProcessListObserverStarter = PhaslitViewModel.defaultObserverStarter,
         permissionChecker: any AudioCapturePermissionChecking = CoreAudioCapturePermissionChecker(),
         urlOpener: @escaping URLOpener = { NSWorkspace.shared.open($0) },
-        suddenTerminationController: any SuddenTerminationControlling = ProcessInfoSuddenTerminationController()
+        suddenTerminationController: any SuddenTerminationControlling = ProcessInfoSuddenTerminationController(),
+        inputMonitor: InputMonitorViewModel? = nil
     ) {
         let persisted = settingsStore.load()
         let resolvedParameters: SpatialParameters
@@ -239,6 +248,16 @@ final class PhaslitViewModel {
         self.parameterStore = parameterStore
         self.spectrumBuffer = spectrumBuffer
         self.spectrumRenderCache = SpectrumRenderCache(configuration: spectrumBuffer.configuration)
+        let resolvedInputMonitor =
+            inputMonitor
+            ?? InputMonitorViewModel(
+                engine: InputMonitorAudioEngine(bufferSize: persisted.inputMonitor.bufferSize),
+                deviceObserverFactory: NoOpAudioInputDeviceObserverFactory(),
+                outputDeviceProvider: { nil },
+                urlOpener: urlOpener,
+                initialSettings: persisted.inputMonitor
+            )
+        self.inputMonitor = resolvedInputMonitor
         self.settingsStore = settingsStore
         self.parameters = resolvedParameters
         self.presetLibrary = library
@@ -278,6 +297,12 @@ final class PhaslitViewModel {
             Task { @MainActor [weak self] in
                 self?.handleFileEvent(event)
             }
+        }
+        resolvedInputMonitor.onSettingsChanged = { [weak self] _ in
+            self?.persistSettings()
+        }
+        resolvedInputMonitor.onActiveStateChanged = { [weak self] in
+            self?.syncEngineSideEffects()
         }
     }
 
@@ -364,6 +389,7 @@ final class PhaslitViewModel {
         }
         isWindowVisible = visible
         syncSpectrumConsumerState()
+        inputMonitor.setWindowVisible(visible)
     }
 
     func setVisualizationAttached(_ attached: Bool) {
@@ -713,6 +739,7 @@ final class PhaslitViewModel {
     func handleApplicationDidBecomeActive() {
         refreshPermissionStatus()
         refreshProcesses()
+        inputMonitor.handleApplicationDidBecomeActive()
     }
 
     @discardableResult
@@ -736,6 +763,7 @@ final class PhaslitViewModel {
     func startObservingProcesses() {
         refreshPermissionStatus()
         refreshProcesses()
+        inputMonitor.startObservingDevices()
         guard stopObserver == nil else {
             return
         }
@@ -749,6 +777,7 @@ final class PhaslitViewModel {
     func stopObservingProcesses() {
         stopObserver?()
         stopObserver = nil
+        inputMonitor.stopObservingDevices()
     }
 
     func refreshProcesses() {
@@ -1136,6 +1165,7 @@ final class PhaslitViewModel {
         latencyTimer.stop()
         stopObservingProcesses()
         coordinator.shutdown()
+        inputMonitor.shutdown()
         engineState = .stopped
         filePlaybackState = .idle
         playbackCurrentTime = 0
@@ -1443,7 +1473,7 @@ final class PhaslitViewModel {
 
     private func syncEngineSideEffects() {
         syncSpectrumConsumerState()
-        suddenTerminationGuard.setProtected(engineState.isActive)
+        suddenTerminationGuard.setProtected(engineState.isActive || inputMonitor.isActive)
     }
 
     private func syncSpectrumConsumerState() {
@@ -1479,7 +1509,8 @@ final class PhaslitViewModel {
             hideDockIconWhenWindowClosed: hideDockIconWhenWindowClosed,
             inputMode: inputMode,
             isFrequencyFilterExpanded: isFrequencyFilterExpanded,
-            fftPreset: fftPreset
+            fftPreset: fftPreset,
+            inputMonitor: inputMonitor.persistedSettings
         )
         settingsStore.save(snapshot)
     }

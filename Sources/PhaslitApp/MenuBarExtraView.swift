@@ -24,6 +24,8 @@ struct MenuBarMenuContentView: View {
         Divider()
         captureControlSection
         Divider()
+        inputMonitorSection
+        Divider()
         residencySettingsSection
         Divider()
         windowAndQuitSection
@@ -116,6 +118,29 @@ struct MenuBarMenuContentView: View {
     }
 
     @ViewBuilder
+    private var inputMonitorSection: some View {
+        Toggle(isOn: inputMonitorToggleBinding) {
+            Label(
+                viewModel.inputMonitor.menuBarToggleLabel,
+                systemImage: viewModel.inputMonitor.isActive ? "mic.fill" : "mic"
+            )
+        }
+        .disabled(viewModel.inputMonitor.isRequestingPermission)
+
+        if let detail = viewModel.inputMonitor.menuBarStatusDetail {
+            Text(detail)
+        }
+
+        if viewModel.inputMonitor.shouldShowPermissionGuidance {
+            Button {
+                viewModel.inputMonitor.openMicrophoneSettings()
+            } label: {
+                Label("マイク権限のシステム設定を開く", systemImage: "gearshape")
+            }
+        }
+    }
+
+    @ViewBuilder
     private var residencySettingsSection: some View {
         Toggle("メニューバーに常駐", isOn: $viewModel.isMenuBarResidentEnabled)
         Toggle("閉じたとき Dock から隠す", isOn: $viewModel.hideDockIconWhenWindowClosed)
@@ -140,6 +165,13 @@ struct MenuBarMenuContentView: View {
             Label("Phaslit を終了", systemImage: "power")
         }
         .keyboardShortcut("q")
+    }
+
+    private var inputMonitorToggleBinding: Binding<Bool> {
+        Binding(
+            get: { viewModel.inputMonitor.isMonitoringToggleOn },
+            set: { viewModel.inputMonitor.setMonitoringEnabled($0) }
+        )
     }
 
     private func presetToggleBinding(for preset: SpatialPreset) -> Binding<Bool> {

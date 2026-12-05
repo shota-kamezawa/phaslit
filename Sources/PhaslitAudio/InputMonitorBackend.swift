@@ -518,7 +518,8 @@ public final class CoreAudioInputMonitorBackend: InputMonitorBackend, Sendable {
                     id: baseOutputDevice.id,
                     uid: baseOutputDevice.uid,
                     name: baseOutputDevice.name,
-                    sampleRate: resolvedSampleRate
+                    sampleRate: resolvedSampleRate,
+                    transportType: baseOutputDevice.transportType
                 )
 
                 return CoreAudioInputMonitorSession(

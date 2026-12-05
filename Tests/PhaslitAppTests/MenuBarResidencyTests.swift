@@ -241,6 +241,95 @@ struct MenuBarResidencyTests {
         #expect(controller.enableCount == 2)
     }
 
+    @Test("Menu bar reflects input monitor status/latency and lifecycle tears down monitor safely")
+    func menuBarInputMonitorStateAndLifecycleTeardown() async {
+        let inputDevice = AudioInputDevice(
+            id: 301,
+            uid: "usb-guitar-in",
+            name: "USB Guitar",
+            inputChannelCount: 2,
+            sampleRate: 48_000,
+            transportType: .usb,
+            isDefault: true
+        )
+        let outputDevice = AudioOutputDevice(
+            id: 302,
+            uid: "usb-headphones",
+            name: "Studio Headphones",
+            sampleRate: 48_000,
+            transportType: .usb
+        )
+        let monitorBackend = MockResidencyInputMonitorBackend(
+            outputDevice: outputDevice,
+            latencyMetrics: InputMonitorLatencyMetrics(
+                inputDeviceLatencySeconds: 0.002,
+                audioIOBufferLatencySeconds: 0.0052,
+                outputDeviceLatencySeconds: 0.0012,
+                sampleRate: 48_000,
+                ioBufferFrameSize: 128,
+                isAggregateDevice: false,
+                isMeasured: true
+            )
+        )
+        let permissionChecker = MockResidencyMicrophonePermissionChecker(status: .authorized)
+        let monitorEngine = InputMonitorAudioEngine(
+            backend: monitorBackend,
+            permissionChecker: permissionChecker,
+            deviceCatalog: StaticResidencyInputDeviceCatalog(devices: [inputDevice]),
+            currentOutputDeviceProvider: { outputDevice }
+        )
+        let monitorVM = InputMonitorViewModel(
+            engine: monitorEngine,
+            deviceObserverFactory: NoOpAudioInputDeviceObserverFactory(),
+            outputDeviceProvider: { outputDevice }
+        )
+
+        let harness = makeLifecycleHarness(
+            residentEnabled: true,
+            hideDockWhenClosed: true,
+            inputMonitor: monitorVM
+        )
+        harness.controller.handleApplicationDidFinishLaunching()
+
+        #expect(harness.viewModel.inputMonitor.menuBarToggleLabel == "入力モニター")
+        #expect(harness.viewModel.inputMonitor.menuBarStatusDetail == nil)
+
+        await harness.viewModel.inputMonitor.startMonitoringAsync()
+        #expect(harness.viewModel.inputMonitor.isRunning)
+        #expect(harness.viewModel.inputMonitor.menuBarToggleLabel == "入力モニター: ON (8.4 ms)")
+        #expect(harness.viewModel.inputMonitor.menuBarStatusDetail == "入力: USB Guitar (8.4 ms)")
+        #expect(harness.suddenTermination.disableCount == 1)
+        #expect(harness.suddenTermination.enableCount == 0)
+
+        // Closing main window in resident mode keeps input monitoring active while pausing polling timers.
+        harness.controller.handleMainWindowClosed()
+        #expect(harness.viewModel.inputMonitor.isRunning)
+        #expect(!harness.viewModel.inputMonitor.isLevelPollingTimerActive)
+        #expect(!harness.viewModel.inputMonitor.isLatencyPollingTimerActive)
+        #expect(harness.viewModel.inputMonitor.menuBarToggleLabel == "入力モニター: ON (8.4 ms)")
+
+        // Reconfiguring state updates menu bar summary cleanly.
+        harness.viewModel.inputMonitor.handleEngineEvent(
+            .stateChanged(
+                .reconfiguring(
+                    inputDevice: inputDevice,
+                    bufferSize: .frames128,
+                    reason: .defaultOutputDeviceChanged
+                )
+            )
+        )
+        #expect(harness.viewModel.inputMonitor.menuBarToggleLabel == "入力モニター: 再接続中…")
+        #expect(harness.viewModel.inputMonitor.menuBarStatusDetail == "入力: USB Guitar（再接続中…）")
+
+        // Quitting from menu bar tears down the active input monitor session and releases sudden termination protection.
+        harness.controller.requestQuit()
+        #expect(!harness.viewModel.inputMonitor.isRunning)
+        #expect(monitorBackend.createdSessions.count == 1)
+        #expect(monitorBackend.createdSessions[0].teardownCount == 1)
+        #expect(harness.suddenTermination.disableCount == 1)
+        #expect(harness.suddenTermination.enableCount == 1)
+    }
+
     // MARK: - Helpers
 
     private struct ViewModelFixture {
@@ -299,7 +388,8 @@ struct MenuBarResidencyTests {
 
     private func makeViewModel(
         residentEnabled: Bool = false,
-        hideDockWhenClosed: Bool = false
+        hideDockWhenClosed: Bool = false,
+        inputMonitor: InputMonitorViewModel? = nil
     ) -> ViewModelFixture {
         let backend = MockResidencyAudioBackend()
         let observerStopCount = LockedCounter()
@@ -321,7 +411,8 @@ struct MenuBarResidencyTests {
                     observerStopCount.increment()
                 }
             },
-            suddenTerminationController: suddenTermination
+            suddenTerminationController: suddenTermination,
+            inputMonitor: inputMonitor
         )
         return ViewModelFixture(
             viewModel: viewModel,
@@ -334,11 +425,13 @@ struct MenuBarResidencyTests {
 
     private func makeLifecycleHarness(
         residentEnabled: Bool,
-        hideDockWhenClosed: Bool
+        hideDockWhenClosed: Bool,
+        inputMonitor: InputMonitorViewModel? = nil
     ) -> LifecycleHarness {
         let fixture = makeViewModel(
             residentEnabled: residentEnabled,
-            hideDockWhenClosed: hideDockWhenClosed
+            hideDockWhenClosed: hideDockWhenClosed,
+            inputMonitor: inputMonitor
         )
         return LifecycleHarness(fixture: fixture)
     }
@@ -433,6 +526,91 @@ private final class MockResidencyAudioBackend: AudioPassthroughBackend, @uncheck
                 name: "Studio Headphones",
                 sampleRate: 48_000
             )
+        )
+        lock.lock()
+        _createdSessions.append(session)
+        lock.unlock()
+        return session
+    }
+}
+
+private struct MockResidencyMicrophonePermissionChecker: MicrophonePermissionChecking {
+    let status: MicrophonePermissionStatus
+    var systemSettingsURL: URL? { nil }
+    func checkStatus() -> MicrophonePermissionStatus { status }
+    func requestAccess() async -> MicrophonePermissionStatus { status }
+}
+
+private struct StaticResidencyInputDeviceCatalog: AudioInputDeviceCataloging {
+    let devices: [AudioInputDevice]
+    func fetchInputDevices() throws -> [AudioInputDevice] { devices }
+    func fetchDefaultInputDevice() throws -> AudioInputDevice? { devices.first }
+}
+
+private final class MockResidencyInputMonitorSession: InputMonitorSession, @unchecked Sendable {
+    let inputDevice: AudioInputDevice
+    let outputDevice: AudioOutputDevice
+    let requestedBufferSize: InputMonitorBufferSize
+    let actualBufferFrameSize: UInt32
+    let isAggregateDevice = false
+    let latencyMetrics: InputMonitorLatencyMetrics?
+
+    private let lock = NSLock()
+    private var _teardownCount = 0
+
+    var teardownCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return _teardownCount
+    }
+
+    init(
+        inputDevice: AudioInputDevice,
+        outputDevice: AudioOutputDevice,
+        requestedBufferSize: InputMonitorBufferSize,
+        latencyMetrics: InputMonitorLatencyMetrics?
+    ) {
+        self.inputDevice = inputDevice
+        self.outputDevice = outputDevice
+        self.requestedBufferSize = requestedBufferSize
+        self.actualBufferFrameSize = requestedBufferSize.rawValue
+        self.latencyMetrics = latencyMetrics
+    }
+
+    func teardown() {
+        lock.lock()
+        _teardownCount += 1
+        lock.unlock()
+    }
+}
+
+private final class MockResidencyInputMonitorBackend: InputMonitorBackend, @unchecked Sendable {
+    let outputDevice: AudioOutputDevice
+    let latencyMetrics: InputMonitorLatencyMetrics?
+    private let lock = NSLock()
+    private var _createdSessions: [MockResidencyInputMonitorSession] = []
+
+    var createdSessions: [MockResidencyInputMonitorSession] {
+        lock.lock()
+        defer { lock.unlock() }
+        return _createdSessions
+    }
+
+    init(outputDevice: AudioOutputDevice, latencyMetrics: InputMonitorLatencyMetrics?) {
+        self.outputDevice = outputDevice
+        self.latencyMetrics = latencyMetrics
+    }
+
+    func startSession(
+        inputDevice: AudioInputDevice,
+        bufferSize: InputMonitorBufferSize,
+        controlStore: InputMonitorControlStore
+    ) throws -> any InputMonitorSession {
+        let session = MockResidencyInputMonitorSession(
+            inputDevice: inputDevice,
+            outputDevice: outputDevice,
+            requestedBufferSize: bufferSize,
+            latencyMetrics: latencyMetrics
         )
         lock.lock()
         _createdSessions.append(session)

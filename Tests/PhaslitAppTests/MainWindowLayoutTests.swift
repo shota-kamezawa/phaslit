@@ -234,6 +234,30 @@ struct MainWindowLayoutTests {
         viewModel.filePlaybackUIState.isDropTargeted = false
         host.layoutAndPump()
         #expect(viewModel.isVisualizationAttached)
+
+        // Expanding and collapsing the input monitor card preserves visualization attachment across layouts.
+        viewModel.inputMonitor.isExpanded = true
+        host.layoutAndPump()
+        #expect(viewModel.isVisualizationAttached)
+
+        host.resize(
+            to: CGSize(
+                width: MainWindowLayoutMetrics.minWidth,
+                height: MainWindowLayoutMetrics.minHeight
+            )
+        )
+        host.layoutAndPump()
+        #expect(viewModel.isVisualizationAttached)
+
+        viewModel.inputMonitor.isExpanded = false
+        host.resize(
+            to: CGSize(
+                width: MainWindowLayoutMetrics.defaultWidth,
+                height: MainWindowLayoutMetrics.defaultHeight
+            )
+        )
+        host.layoutAndPump()
+        #expect(viewModel.isVisualizationAttached)
     }
 }
 
