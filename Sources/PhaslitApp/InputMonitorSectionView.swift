@@ -47,7 +47,7 @@ struct InputMonitorSectionView: View {
             }
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, monitor.isExpanded ? 10 : 8)
+        .padding(.vertical, monitor.isExpanded ? 10 : 6)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
     }

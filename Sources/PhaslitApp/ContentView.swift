@@ -223,7 +223,7 @@ struct ContentView: View {
     }
 
     private func trailingColumn(isTwoColumn: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             presetSection
             spatialControlsSection
             frequencyFilterSection
@@ -447,7 +447,7 @@ struct ContentView: View {
     private var presetSection: some View {
         PresetBarView(viewModel: viewModel)
             .padding(.horizontal, 10)
-            .padding(.vertical, 8)
+            .padding(.vertical, 6)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
     }
@@ -455,7 +455,7 @@ struct ContentView: View {
     // MARK: - Spatial DSP Controls
 
     private var spatialControlsSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text("Mode")
                     .font(.subheadline.weight(.medium))
@@ -488,7 +488,8 @@ struct ContentView: View {
 
             processingLatencyRow
         }
-        .padding(10)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
     }
@@ -581,7 +582,7 @@ struct ContentView: View {
     // MARK: - Frequency Band Filter Controls (HPF / LPF)
 
     private var frequencyFilterSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .center, spacing: 8) {
                 Button {
                     viewModel.isFrequencyFilterExpanded.toggle()
@@ -591,21 +592,23 @@ struct ContentView: View {
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(.secondary)
                             .frame(width: 10)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text("周波数帯域フィルタ")
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(.primary)
-                            if viewModel.isFrequencyFilterExpanded {
-                                Text("定位マスクの適用帯域を制限（24 dB/oct）")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
+                        Text("周波数帯域フィルタ")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.primary)
+                        if viewModel.isFrequencyFilterExpanded {
+                            Text("24 dB/oct")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
                         }
                     }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help(viewModel.isFrequencyFilterExpanded ? "周波数帯域フィルタを折りたたむ" : "周波数帯域フィルタを展開")
+                .help(
+                    viewModel.isFrequencyFilterExpanded
+                        ? "定位マスクの適用帯域を制限（24 dB/oct）・クリックで折りたたむ"
+                        : "周波数帯域フィルタを展開"
+                )
 
                 Spacer(minLength: 4)
 
@@ -657,7 +660,8 @@ struct ContentView: View {
                 .foregroundStyle(.secondary)
             }
         }
-        .padding(10)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
     }
@@ -692,29 +696,48 @@ struct ContentView: View {
     // MARK: - Menu Bar Residency Controls
 
     private var residencySection: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                Toggle("メニューバーに常駐", isOn: $viewModel.isMenuBarResidentEnabled)
-                    .toggleStyle(.switch)
-                    .controlSize(.mini)
-                    .font(.caption.weight(.medium))
-                    .help("メインウィンドウを閉じてもキャプチャとアプリ動作を継続します")
-                Spacer(minLength: 0)
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .center, spacing: 10) {
+                residencyMenuBarToggle
+                Spacer(minLength: 4)
+                residencyHideDockToggle
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
 
-            Toggle("閉じたとき Dock を隠す", isOn: $viewModel.hideDockIconWhenWindowClosed)
-                .toggleStyle(.checkbox)
-                .controlSize(.small)
-                .font(.caption)
-                .foregroundStyle(viewModel.isMenuBarResidentEnabled ? .primary : .secondary)
-                .disabled(!viewModel.isMenuBarResidentEnabled)
-                .padding(.leading, 4)
-                .help("常駐モードでメインウィンドウを閉じている間、Dock アイコンを非表示にします")
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    residencyMenuBarToggle
+                    Spacer(minLength: 0)
+                }
+                residencyHideDockToggle
+                    .padding(.leading, 4)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 8)
+        .padding(.vertical, 6)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private var residencyMenuBarToggle: some View {
+        Toggle("メニューバーに常駐", isOn: $viewModel.isMenuBarResidentEnabled)
+            .toggleStyle(.switch)
+            .controlSize(.mini)
+            .font(.caption.weight(.medium))
+            .fixedSize(horizontal: true, vertical: false)
+            .help("メインウィンドウを閉じてもキャプチャとアプリ動作を継続します")
+    }
+
+    private var residencyHideDockToggle: some View {
+        Toggle("閉じたとき Dock を隠す", isOn: $viewModel.hideDockIconWhenWindowClosed)
+            .toggleStyle(.checkbox)
+            .controlSize(.small)
+            .font(.caption)
+            .foregroundStyle(viewModel.isMenuBarResidentEnabled ? .primary : .secondary)
+            .disabled(!viewModel.isMenuBarResidentEnabled)
+            .fixedSize(horizontal: true, vertical: false)
+            .help("常駐モードでメインウィンドウを閉じている間、Dock アイコンを非表示にします")
     }
 
     // MARK: - Notice & Error Banners

@@ -5,7 +5,7 @@ import SwiftUI
 enum MainWindowLayoutMetrics {
     /// Default content size tuned to fit comfortably on 13–14 inch laptop displays without scrolling.
     static let defaultWidth: CGFloat = 860
-    static let defaultHeight: CGFloat = 688
+    static let defaultHeight: CGFloat = 650
 
     /// Minimum resizable window content size; below `twoColumnBreakpoint` the body stacks into one column.
     static let minWidth: CGFloat = 460
@@ -15,7 +15,7 @@ enum MainWindowLayoutMetrics {
     static let twoColumnBreakpoint: CGFloat = 700
 
     static let contentHorizontalPadding: CGFloat = 16
-    static let contentVerticalPadding: CGFloat = 12
+    static let contentVerticalPadding: CGFloat = 10
     static let columnSpacing: CGFloat = 14
     static let stackSpacing: CGFloat = 12
     static let leadingColumnWidthRatio: CGFloat = 0.53
