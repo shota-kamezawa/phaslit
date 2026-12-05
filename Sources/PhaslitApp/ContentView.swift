@@ -227,6 +227,7 @@ struct ContentView: View {
             presetSection
             spatialControlsSection
             frequencyFilterSection
+            InputMonitorSectionView(monitor: viewModel.inputMonitor)
             residencySection
             if isTwoColumn {
                 Spacer(minLength: 0)
