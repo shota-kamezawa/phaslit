@@ -1,0 +1,391 @@
+import CoreAudio
+import Foundation
+import Testing
+
+@testable import PhaslitCoreAudioHAL
+
+private final class MockHALPropertyListenerBackend: HALPropertyListenerBackend, @unchecked Sendable {
+    struct Entry {
+        let token: HALPropertyListenerToken
+        let handler: @Sendable () -> Void
+    }
+
+    private let lock = NSLock()
+    private var failingSelectors: Set<AudioObjectPropertySelector>
+    private var activeEntries: [UUID: Entry] = [:]
+    private(set) var addedAddresses: [AudioObjectPropertyAddress] = []
+    private(set) var removedTokens: [HALPropertyListenerToken] = []
+
+    init(failingSelectors: Set<AudioObjectPropertySelector> = []) {
+        self.failingSelectors = failingSelectors
+    }
+
+    func addListener(
+        objectID: AudioObjectID,
+        address: AudioObjectPropertyAddress,
+        queue: DispatchQueue,
+        handler: @escaping @Sendable () -> Void
+    ) -> HALPropertyListenerToken? {
+        lock.lock()
+        defer { lock.unlock() }
+        addedAddresses.append(address)
+        guard !failingSelectors.contains(address.mSelector) else {
+            return nil
+        }
+        let token = HALPropertyListenerToken(
+            id: UUID(),
+            objectID: objectID,
+            address: address,
+            queue: queue,
+            block: nil
+        )
+        activeEntries[token.id] = Entry(token: token, handler: handler)
+        return token
+    }
+
+    func removeListener(_ token: HALPropertyListenerToken) {
+        lock.lock()
+        defer { lock.unlock() }
+        removedTokens.append(token)
+        activeEntries.removeValue(forKey: token.id)
+    }
+
+    func fire(selector: AudioObjectPropertySelector) {
+        lock.lock()
+        let handlers = activeEntries.values
+            .filter { $0.token.address.mSelector == selector }
+            .map(\.handler)
+        lock.unlock()
+
+        for handler in handlers {
+            handler()
+        }
+    }
+
+    var activeCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return activeEntries.count
+    }
+
+    var addedSelectors: [AudioObjectPropertySelector] {
+        lock.lock()
+        defer { lock.unlock() }
+        return addedAddresses.map(\.mSelector)
+    }
+
+    var removedSelectors: [AudioObjectPropertySelector] {
+        lock.lock()
+        defer { lock.unlock() }
+        return removedTokens.map(\.address.mSelector)
+    }
+}
+
+private final class EventRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var recorded: [AudioInputDeviceChangeEvent] = []
+
+    func append(_ event: AudioInputDeviceChangeEvent) {
+        lock.lock()
+        defer { lock.unlock() }
+        recorded.append(event)
+    }
+
+    var events: [AudioInputDeviceChangeEvent] {
+        lock.lock()
+        defer { lock.unlock() }
+        return recorded
+    }
+}
+
+@Suite("AudioInputDevice Tests")
+struct AudioInputDeviceTests {
+    @Test("Maps Core Audio transport types accurately including built-in detection")
+    func mapsTransportTypes() {
+        #expect(AudioDeviceTransportType(rawTransportType: kAudioDeviceTransportTypeBuiltIn) == .builtIn)
+        #expect(AudioDeviceTransportType(rawTransportType: kAudioDeviceTransportTypeBuiltIn).isBuiltIn)
+        #expect(AudioDeviceTransportType(rawTransportType: kAudioDeviceTransportTypeUSB) == .usb)
+        #expect(!AudioDeviceTransportType(rawTransportType: kAudioDeviceTransportTypeUSB).isBuiltIn)
+        #expect(AudioDeviceTransportType(rawTransportType: kAudioDeviceTransportTypeBluetooth) == .bluetooth)
+        #expect(AudioDeviceTransportType(rawTransportType: kAudioDeviceTransportTypeBluetoothLE) == .bluetooth)
+        #expect(AudioDeviceTransportType(rawTransportType: kAudioDeviceTransportTypeThunderbolt) == .thunderbolt)
+        #expect(AudioDeviceTransportType(rawTransportType: kAudioDeviceTransportTypeVirtual) == .virtual)
+        #expect(AudioDeviceTransportType(rawTransportType: kAudioDeviceTransportTypeAggregate) == .aggregate)
+        #expect(
+            AudioDeviceTransportType(rawTransportType: kAudioDeviceTransportTypeContinuityCaptureWired)
+                == .continuity
+        )
+        #expect(
+            AudioDeviceTransportType(rawTransportType: kAudioDeviceTransportTypeContinuityCaptureWireless)
+                == .continuity
+        )
+        #expect(AudioDeviceTransportType(rawTransportType: nil) == .other)
+        #expect(AudioDeviceTransportType(rawTransportType: kAudioDeviceTransportTypeUnknown) == .other)
+    }
+
+    @Test("Filters out output-only, dead, missing-UID, and internal Phaslit aggregate devices")
+    func filtersIneligibleInputDevices() {
+        let descriptors: [RawAudioInputDeviceDescriptor] = [
+            RawAudioInputDeviceDescriptor(
+                id: 1,
+                uid: "BuiltInSpeaker",
+                name: "MacBook Pro Speakers",
+                inputChannelCount: 0,
+                sampleRate: 48_000,
+                transportType: .builtIn,
+                isAlive: true
+            ),
+            RawAudioInputDeviceDescriptor(
+                id: 2,
+                uid: "DisconnectedUSB",
+                name: "Disconnected Interface",
+                inputChannelCount: 2,
+                sampleRate: 48_000,
+                transportType: .usb,
+                isAlive: false
+            ),
+            RawAudioInputDeviceDescriptor(
+                id: 3,
+                uid: "  ",
+                name: "Missing UID Device",
+                inputChannelCount: 1,
+                sampleRate: 44_100,
+                transportType: .usb,
+                isAlive: true
+            ),
+            RawAudioInputDeviceDescriptor(
+                id: 4,
+                uid: "io.github.shota-kamezawa.phaslit.aggregate.1234",
+                name: "Phaslit Aggregate Device",
+                inputChannelCount: 2,
+                sampleRate: 48_000,
+                transportType: .aggregate,
+                isAlive: true
+            ),
+            RawAudioInputDeviceDescriptor(
+                id: 5,
+                uid: "USB-Audio-Interface-2i2",
+                name: "USB Audio Interface",
+                inputChannelCount: 2,
+                sampleRate: 48_000,
+                transportType: .usb,
+                isAlive: true
+            ),
+            RawAudioInputDeviceDescriptor(
+                id: 6,
+                uid: "BuiltInMicrophoneDevice",
+                name: "MacBook Pro Microphone",
+                inputChannelCount: 1,
+                sampleRate: 48_000,
+                transportType: .builtIn,
+                isAlive: true
+            ),
+        ]
+
+        let devices = AudioInputDeviceCatalog.buildDeviceList(
+            from: descriptors,
+            defaultDeviceID: 5
+        )
+
+        #expect(devices.map(\.id) == [5, 6])
+        #expect(devices[0].isDefault)
+        #expect(devices[0].inputChannelCount == 2)
+        #expect(devices[0].transportType == .usb)
+        #expect(!devices[1].isDefault)
+        #expect(devices[1].inputChannelCount == 1)
+        #expect(devices[1].transportType.isBuiltIn)
+    }
+
+    @Test("Sorts default input device first, then case-insensitively by name, UID, and ID")
+    func sortsInputDevicesDeterministically() {
+        let descriptors: [RawAudioInputDeviceDescriptor] = [
+            RawAudioInputDeviceDescriptor(
+                id: 10,
+                uid: "uid-z",
+                name: "Zeta Interface",
+                inputChannelCount: 4,
+                sampleRate: 96_000,
+                transportType: .usb
+            ),
+            RawAudioInputDeviceDescriptor(
+                id: 11,
+                uid: "uid-b",
+                name: "beta Mic",
+                inputChannelCount: 2,
+                sampleRate: 48_000,
+                transportType: .usb
+            ),
+            RawAudioInputDeviceDescriptor(
+                id: 12,
+                uid: "uid-a",
+                name: "Beta Mic",
+                inputChannelCount: 2,
+                sampleRate: 48_000,
+                transportType: .usb
+            ),
+            RawAudioInputDeviceDescriptor(
+                id: 13,
+                uid: "uid-alpha",
+                name: "Alpha Mic",
+                inputChannelCount: 1,
+                sampleRate: 44_100,
+                transportType: .builtIn
+            ),
+        ]
+
+        let devices = AudioInputDeviceCatalog.buildDeviceList(
+            from: descriptors,
+            defaultDeviceID: 10
+        )
+
+        #expect(devices.map(\.id) == [10, 13, 12, 11])
+        #expect(devices.first?.isDefault == true)
+        #expect(devices.dropFirst().allSatisfy { !$0.isDefault })
+    }
+
+    @Test("Normalizes blank device names and negative sample rates")
+    func normalizesFallbackNameAndSampleRate() {
+        let descriptors: [RawAudioInputDeviceDescriptor] = [
+            RawAudioInputDeviceDescriptor(
+                id: 20,
+                uid: "  uid-blank  ",
+                name: "   ",
+                inputChannelCount: 2,
+                sampleRate: -48_000,
+                transportType: .other
+            )
+        ]
+
+        let devices = AudioInputDeviceCatalog.buildDeviceList(
+            from: descriptors,
+            defaultDeviceID: nil,
+            excludingUIDPrefixes: []
+        )
+
+        #expect(devices.count == 1)
+        #expect(devices[0].uid == "uid-blank")
+        #expect(devices[0].name == "Unknown Input Device")
+        #expect(devices[0].sampleRate == 0)
+        #expect(!devices[0].isDefault)
+    }
+
+    @Test("Observer registers, dispatches, and cleanly removes device list and default input listeners")
+    func observerLifecycleAndEventDispatch() {
+        let backend = MockHALPropertyListenerBackend()
+        let recorder = EventRecorder()
+
+        let observer = CoreAudioInputDeviceObserver(backend: backend) { event in
+            recorder.append(event)
+        }
+
+        observer.start()
+        observer.start()  // Idempotent: must not double-register listeners.
+
+        #expect(
+            backend.addedSelectors
+                == [kAudioHardwarePropertyDevices, kAudioHardwarePropertyDefaultInputDevice]
+        )
+        #expect(backend.activeCount == 2)
+
+        backend.fire(selector: kAudioHardwarePropertyDevices)
+        backend.fire(selector: kAudioHardwarePropertyDefaultInputDevice)
+        #expect(recorder.events == [.deviceListChanged, .defaultInputDeviceChanged])
+
+        observer.stop()
+        observer.stop()  // Idempotent: must not double-remove listeners.
+
+        #expect(backend.activeCount == 0)
+        #expect(
+            backend.removedSelectors
+                == [kAudioHardwarePropertyDevices, kAudioHardwarePropertyDefaultInputDevice]
+        )
+
+        // Firing after stop should not emit further events.
+        backend.fire(selector: kAudioHardwarePropertyDevices)
+        #expect(recorder.events == [.deviceListChanged, .defaultInputDeviceChanged])
+    }
+
+    @Test("Observer automatically unregisters listeners on deinit")
+    func observerReleasesListenersOnDeinit() {
+        let backend = MockHALPropertyListenerBackend()
+        do {
+            let observer = CoreAudioInputDeviceObserver(backend: backend) { _ in }
+            observer.start()
+            #expect(backend.activeCount == 2)
+        }
+        #expect(backend.activeCount == 0)
+        #expect(backend.removedSelectors.count == 2)
+    }
+
+    @Test("Observer tolerates partial listener registration failure and cleans up registered ones")
+    func observerHandlesPartialRegistrationFailure() {
+        let backend = MockHALPropertyListenerBackend(
+            failingSelectors: [kAudioHardwarePropertyDefaultInputDevice]
+        )
+        let recorder = EventRecorder()
+
+        let observer = CoreAudioInputDeviceObserver(backend: backend) { event in
+            recorder.append(event)
+        }
+
+        observer.start()
+        #expect(backend.activeCount == 1)
+
+        backend.fire(selector: kAudioHardwarePropertyDevices)
+        backend.fire(selector: kAudioHardwarePropertyDefaultInputDevice)
+        #expect(recorder.events == [.deviceListChanged])
+
+        observer.stop()
+        #expect(backend.activeCount == 0)
+        #expect(backend.removedSelectors == [kAudioHardwarePropertyDevices])
+    }
+
+    @Test("NoOpAudioInputDeviceObserverFactory returns an inert observer")
+    func noOpObserverFactoryIsSafe() {
+        let factory = NoOpAudioInputDeviceObserverFactory()
+        let observer = factory.makeObserver { _ in }
+        observer.start()
+        observer.stop()
+    }
+
+    @Test("AudioCaptureError.noDefaultInputDevice exposes user-facing description and retry policy")
+    func noDefaultInputDeviceErrorMetadata() {
+        let error = AudioCaptureError.noDefaultInputDevice
+        #expect(error.isRetryableOnReconfiguration)
+        #expect(!error.isLikelyPermissionError)
+        #expect(error.errorDescription?.isEmpty == false)
+        #expect(error.recoverySuggestion?.isEmpty == false)
+    }
+
+    @Test("AudioOutputDevice preserves backward-compatible default transportType and exposes builtIn hint")
+    func outputDeviceTransportTypeDefaultsAndClassification() {
+        let defaultOutput = AudioOutputDevice(
+            id: 1,
+            uid: "legacy-out",
+            name: "Legacy Output",
+            sampleRate: 48_000
+        )
+        #expect(defaultOutput.transportType == .other)
+        #expect(!defaultOutput.transportType.isBuiltIn)
+
+        let builtInOutput = AudioOutputDevice(
+            id: 2,
+            uid: "builtin-speakers",
+            name: "MacBook Pro Speakers",
+            sampleRate: 48_000,
+            transportType: .builtIn
+        )
+        #expect(builtInOutput.transportType == .builtIn)
+        #expect(builtInOutput.transportType.isBuiltIn)
+
+        let usbOutput = AudioOutputDevice(
+            id: 3,
+            uid: "usb-dac",
+            name: "USB DAC",
+            sampleRate: 96_000,
+            transportType: .usb
+        )
+        #expect(usbOutput.transportType == .usb)
+        #expect(!usbOutput.transportType.isBuiltIn)
+    }
+}

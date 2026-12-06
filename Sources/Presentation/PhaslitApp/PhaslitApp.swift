@@ -1,0 +1,197 @@
+import AppKit
+import PhaslitApplication
+import PhaslitDSP
+import SwiftUI
+
+@main
+struct PhaslitApp: App {
+    static let mainWindowID = "main"
+
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+
+    var body: some Scene {
+        Window("Phaslit", id: Self.mainWindowID) {
+            ContentView(
+                viewModel: appDelegate.viewModel,
+                onRegisterMainWindowOpener: { opener in
+                    appDelegate.registerMainWindowOpener(opener)
+                },
+                onMainWindowAttached: { window in
+                    appDelegate.handleMainWindowAttached(window)
+                },
+                onMainWindowClosed: { window in
+                    appDelegate.handleMainWindowClosed(window)
+                }
+            )
+        }
+        .defaultSize(
+            width: MainWindowLayoutMetrics.defaultWidth,
+            height: MainWindowLayoutMetrics.defaultHeight
+        )
+        .windowResizability(.contentMinSize)
+
+        MenuBarExtra {
+            MenuBarMenuContentView(
+                viewModel: appDelegate.viewModel,
+                onOpenMainWindow: { openMainWindow in
+                    appDelegate.openMainWindow(using: openMainWindow)
+                },
+                onQuit: {
+                    appDelegate.quitApplication()
+                }
+            )
+        } label: {
+            MenuBarStatusLabelView(viewModel: appDelegate.viewModel)
+        }
+        .menuBarExtraStyle(.menu)
+    }
+}
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    let viewModel: PhaslitViewModel
+    let lifecycleController: AppLifecycleController
+
+    private weak var mainWindow: NSWindow?
+    private var swiftUIOpenMainWindow: (@MainActor () -> Void)?
+    private var pendingMainWindowOpener: (@MainActor () -> Void)?
+    private nonisolated(unsafe) var powerOffObserverToken: (any NSObjectProtocol)?
+
+    override init() {
+        let viewModel = PhaslitViewModel()
+        self.viewModel = viewModel
+        self.lifecycleController = AppLifecycleController(
+            viewModel: viewModel,
+            actions: AppLifecycleActions(
+                applyActivationPolicy: { policy in
+                    NSApp.setActivationPolicy(policy.nsActivationPolicy)
+                },
+                activateApplication: {
+                    NSApp.activate()
+                },
+                revealMainWindow: {},
+                terminateApplication: {
+                    NSApp.terminate(nil)
+                }
+            )
+        )
+        super.init()
+
+        lifecycleController.updateActions { [weak self] actions in
+            actions.revealMainWindow = { [weak self] in
+                self?.performRevealMainWindow()
+            }
+        }
+    }
+
+    deinit {
+        if let token = powerOffObserverToken {
+            NSWorkspace.shared.notificationCenter.removeObserver(token)
+        }
+    }
+
+    func registerMainWindowOpener(_ opener: @escaping @MainActor () -> Void) {
+        swiftUIOpenMainWindow = opener
+    }
+
+    func handleMainWindowAttached(_ window: NSWindow) {
+        let isNewWindow = mainWindow !== window
+        mainWindow = window
+        if isNewWindow || !lifecycleController.isMainWindowOpen {
+            lifecycleController.handleMainWindowOpened()
+        }
+    }
+
+    func handleMainWindowClosed(_ window: NSWindow) {
+        guard mainWindow === window else {
+            return
+        }
+        mainWindow = nil
+        lifecycleController.handleMainWindowClosed()
+    }
+
+    func openMainWindow(using opener: (@MainActor () -> Void)? = nil) {
+        if let opener {
+            swiftUIOpenMainWindow = opener
+            pendingMainWindowOpener = opener
+        }
+        lifecycleController.openMainWindow()
+        pendingMainWindowOpener = nil
+    }
+
+    func quitApplication() {
+        lifecycleController.requestQuit()
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        observeSystemPowerOff()
+        lifecycleController.handleApplicationDidFinishLaunching()
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        lifecycleController.handleApplicationDidBecomeActive()
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        lifecycleController.handleApplicationShouldTerminate()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        if let token = powerOffObserverToken {
+            NSWorkspace.shared.notificationCenter.removeObserver(token)
+            powerOffObserverToken = nil
+        }
+        lifecycleController.handleApplicationWillTerminate()
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        lifecycleController.handleApplicationShouldTerminateAfterLastWindowClosed()
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        lifecycleController.handleApplicationShouldHandleReopen(hasVisibleWindows: flag)
+    }
+
+    // MARK: - Private Helpers
+
+    private func performRevealMainWindow() {
+        if let existingWindow = mainWindow {
+            if existingWindow.isMiniaturized {
+                existingWindow.deminiaturize(nil)
+            }
+            existingWindow.makeKeyAndOrderFront(nil)
+        } else {
+            let opener = pendingMainWindowOpener ?? swiftUIOpenMainWindow
+            opener?()
+        }
+
+        // Ensure frontmost focus after an accessory -> regular activation policy switch.
+        Task { @MainActor [weak self] in
+            NSApp.activate()
+            self?.mainWindow?.makeKeyAndOrderFront(nil)
+        }
+    }
+
+    private func observeSystemPowerOff() {
+        guard powerOffObserverToken == nil else {
+            return
+        }
+        powerOffObserverToken = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.willPowerOffNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    self?.lifecycleController.handleSystemWillPowerOff()
+                }
+            } else {
+                DispatchQueue.main.sync {
+                    MainActor.assumeIsolated {
+                        self?.lifecycleController.handleSystemWillPowerOff()
+                    }
+                }
+            }
+        }
+    }
+}

@@ -10,40 +10,110 @@ let package = Package(
     products: [
         .executable(name: "PhaslitApp", targets: ["PhaslitApp"]),
         .executable(name: "phaslit-analyze", targets: ["PhaslitBenchmark"]),
-        .library(name: "PhaslitAudio", targets: ["PhaslitAudio"]),
         .library(name: "PhaslitDSP", targets: ["PhaslitDSP"]),
     ],
     targets: [
+        // MARK: - Core Layer
         .target(
-            name: "CPhaslitAtomics"
+            name: "CPhaslitAtomics",
+            path: "Sources/Core/CPhaslitAtomics"
         ),
         .target(
             name: "PhaslitDSP",
-            dependencies: ["CPhaslitAtomics"]
+            dependencies: ["CPhaslitAtomics"],
+            path: "Sources/Core/PhaslitDSP"
+        ),
+
+        // MARK: - Audio Layer
+        .target(
+            name: "PhaslitCoreAudioHAL",
+            dependencies: ["CPhaslitAtomics"],
+            path: "Sources/Audio/PhaslitCoreAudioHAL"
         ),
         .target(
-            name: "PhaslitAudio",
-            dependencies: ["CPhaslitAtomics", "PhaslitDSP"]
+            name: "PhaslitLiveCapture",
+            dependencies: ["CPhaslitAtomics", "PhaslitDSP", "PhaslitCoreAudioHAL"],
+            path: "Sources/Audio/PhaslitLiveCapture"
         ),
+        .target(
+            name: "PhaslitFilePlayback",
+            dependencies: ["CPhaslitAtomics", "PhaslitDSP", "PhaslitCoreAudioHAL"],
+            path: "Sources/Audio/PhaslitFilePlayback"
+        ),
+        .target(
+            name: "PhaslitInputMonitor",
+            dependencies: ["CPhaslitAtomics", "PhaslitCoreAudioHAL"],
+            path: "Sources/Audio/PhaslitInputMonitor"
+        ),
+
+        // MARK: - Application Layer
+        .target(
+            name: "PhaslitApplication",
+            dependencies: [
+                "PhaslitDSP",
+                "PhaslitCoreAudioHAL",
+                "PhaslitLiveCapture",
+                "PhaslitFilePlayback",
+                "PhaslitInputMonitor",
+            ],
+            path: "Sources/Application/PhaslitApplication"
+        ),
+
+        // MARK: - Presentation Layer
         .executableTarget(
             name: "PhaslitApp",
-            dependencies: ["PhaslitAudio", "PhaslitDSP"]
+            dependencies: ["PhaslitApplication", "PhaslitDSP"],
+            path: "Sources/Presentation/PhaslitApp"
         ),
         .executableTarget(
             name: "PhaslitBenchmark",
-            dependencies: ["PhaslitDSP"]
+            dependencies: ["PhaslitDSP"],
+            path: "Sources/Presentation/PhaslitBenchmark"
         ),
+
+        // MARK: - Tests
         .testTarget(
             name: "PhaslitDSPTests",
             dependencies: ["PhaslitDSP"]
         ),
         .testTarget(
-            name: "PhaslitAudioTests",
-            dependencies: ["PhaslitAudio", "PhaslitDSP"]
+            name: "PhaslitCoreAudioHALTests",
+            dependencies: ["PhaslitCoreAudioHAL", "PhaslitDSP"]
+        ),
+        .testTarget(
+            name: "PhaslitLiveCaptureTests",
+            dependencies: ["PhaslitLiveCapture", "PhaslitCoreAudioHAL", "PhaslitDSP"]
+        ),
+        .testTarget(
+            name: "PhaslitFilePlaybackTests",
+            dependencies: ["PhaslitFilePlayback", "PhaslitCoreAudioHAL", "PhaslitDSP"]
+        ),
+        .testTarget(
+            name: "PhaslitInputMonitorTests",
+            dependencies: ["PhaslitInputMonitor", "PhaslitCoreAudioHAL", "CPhaslitAtomics"]
+        ),
+        .testTarget(
+            name: "PhaslitApplicationTests",
+            dependencies: [
+                "PhaslitApplication",
+                "PhaslitCoreAudioHAL",
+                "PhaslitLiveCapture",
+                "PhaslitFilePlayback",
+                "PhaslitInputMonitor",
+                "PhaslitDSP",
+            ]
         ),
         .testTarget(
             name: "PhaslitAppTests",
-            dependencies: ["PhaslitApp", "PhaslitAudio", "PhaslitDSP"]
+            dependencies: [
+                "PhaslitApp",
+                "PhaslitApplication",
+                "PhaslitCoreAudioHAL",
+                "PhaslitLiveCapture",
+                "PhaslitFilePlayback",
+                "PhaslitInputMonitor",
+                "PhaslitDSP",
+            ]
         ),
         .testTarget(
             name: "PhaslitBenchmarkTests",

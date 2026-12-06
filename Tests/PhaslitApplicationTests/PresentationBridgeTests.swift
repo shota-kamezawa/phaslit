@@ -1,0 +1,226 @@
+import Foundation
+import PhaslitCoreAudioHAL
+import PhaslitDSP
+import PhaslitFilePlayback
+import PhaslitInputMonitor
+import PhaslitLiveCapture
+import Testing
+
+@testable import PhaslitApplication
+
+@Suite("Presentation Bridge & Models Tests")
+@MainActor
+struct PresentationBridgeTests {
+    @Test("LatencyBadgePresentation formats live capture, file playback, and input monitor metrics accurately")
+    func latencyBadgePresentationFormatting() {
+        let livePresentation = LatencyBadgePresentation(
+            audioLatency: .liveCapture(
+                LiveCaptureLatencyMetrics(
+                    dspLatencySeconds: 2048.0 / 48_000.0,
+                    audioIOBufferLatencySeconds: 1024.0 / 48_000.0,
+                    outputDeviceLatencySeconds: 480.0 / 48_000.0,
+                    sampleRate: 48_000.0,
+                    fftSize: 2048,
+                    ioBufferFrameSize: 512,
+                    isMeasured: true
+                )
+            )
+        )
+        #expect(livePresentation.popoverTitle == "Phaslit 付加レイテンシー")
+        #expect(livePresentation.headlineValue.hasPrefix("+"))
+        #expect(livePresentation.primaryRows.count == 2)
+        #expect(livePresentation.primaryRows[0].label == "DSP (STFT 2048)")
+        #expect(livePresentation.primaryRows[1].label.contains("実測"))
+        #expect(livePresentation.primaryRows[1].label.contains("512 frames"))
+        #expect(livePresentation.secondaryRow?.label == "出力デバイス遅延（参考）")
+        #expect(livePresentation.footnote != nil)
+
+        let filePresentation = LatencyBadgePresentation(
+            audioLatency: .filePlayback(
+                FilePlaybackLatencyMetrics(
+                    dspLatencySeconds: 2048.0 / 48_000.0,
+                    timePitchLatencySeconds: 0.0,
+                    outputPresentationLatencySeconds: 0.005,
+                    sampleRate: 48_000.0,
+                    fftSize: 2048,
+                    isTimePitchActive: false
+                )
+            )
+        )
+        #expect(filePresentation.popoverTitle == "出力レイテンシー")
+        #expect(filePresentation.primaryRows.count == 3)
+        #expect(filePresentation.primaryRows[1].label == "速度変換（バイパス中）")
+        #expect(filePresentation.primaryRows[1].isSecondary)
+        #expect(filePresentation.secondaryRow == nil)
+
+        let monitorPresentation = LatencyBadgePresentation(
+            inputMonitorLatency: InputMonitorLatencyMetrics(
+                inputDeviceLatencySeconds: 0.0022,
+                audioIOBufferLatencySeconds: 0.0054,
+                outputDeviceLatencySeconds: 0.0018,
+                sampleRate: 48_000.0,
+                ioBufferFrameSize: 128,
+                isAggregateDevice: true,
+                isMeasured: true
+            )
+        )
+        #expect(monitorPresentation.compactText == "9.4 ms")
+        #expect(monitorPresentation.popoverTitle == "入力モニター 往復レイテンシー")
+        #expect(monitorPresentation.primaryRows.count == 3)
+        #expect(monitorPresentation.secondaryRow?.value.contains("Private Aggregate") == true)
+        #expect(monitorPresentation.secondaryRow?.value.contains("48 kHz") == true)
+        #expect(monitorPresentation.footnote != nil)
+    }
+
+    @Test("PhaslitViewModel presentation bridge exposes audio-free source selection and playback metadata")
+    func viewModelPresentationBridge() {
+        let playingProcess = AudioProcess(
+            id: 101,
+            pid: 5001,
+            bundleID: "com.example.Player",
+            name: "Player",
+            isRunning: true,
+            isRunningOutput: true
+        )
+        let idleProcess = AudioProcess(
+            id: 102,
+            pid: 5002,
+            bundleID: "com.example.Idle",
+            name: "IdleApp",
+            isRunning: true,
+            isRunningOutput: false
+        )
+        let fileBackend = MockFilePlaybackBackend()
+        let viewModel = PhaslitViewModel(
+            engine: ProcessTapAudioEngine(backend: PresentationStubLiveBackend()),
+            fileEngine: AudioFilePlaybackEngine(backend: fileBackend),
+            parameterStore: SpatialParameterStore(),
+            processFetcher: { [playingProcess, idleProcess] },
+            observerStarter: { _ in {} }
+        )
+
+        viewModel.refreshProcesses()
+        #expect(viewModel.systemAudioSourceOption.isSystemAudio)
+        #expect(viewModel.processSourceOptions.count == 2)
+        #expect(viewModel.processSourceOptions[0].label == "Player（再生中）")
+        #expect(viewModel.processSourceOptions[1].label == "IdleApp")
+        #expect(viewModel.selectedSourceOptionID == viewModel.systemAudioSourceOption.id)
+
+        let targetOptionID = viewModel.processSourceOptions[0].id
+        viewModel.selectSource(optionID: targetOptionID)
+        #expect(viewModel.selectedSource == .process(playingProcess))
+        #expect(viewModel.selectedSourceOptionID == targetOptionID)
+
+        viewModel.selectSource(optionID: viewModel.systemAudioSourceOption.id)
+        #expect(viewModel.selectedSource == .systemAudio)
+
+        #expect(!viewModel.hasLoadedAudioFile)
+        #expect(!viewModel.isFilePlaying)
+        #expect(viewModel.loadedFileName == nil)
+        #expect(viewModel.loadedFileSummary == nil)
+        #expect(!viewModel.hasAnyLoopPoint)
+
+        viewModel.loadAudioFile(at: URL(fileURLWithPath: "/tmp/track.wav"))
+        #expect(viewModel.hasLoadedAudioFile)
+        #expect(viewModel.loadedFileName == "track.wav")
+        #expect(viewModel.loadedFileSummary != nil)
+        #expect(PhaslitViewModel.playbackSpeedRange == AudioFilePlaybackSpeed.range)
+        #expect(PhaslitViewModel.playbackSpeedPresets == AudioFilePlaybackSpeed.presets)
+    }
+
+    @Test("InputMonitorViewModel presentation bridge maps devices, channels, buffer sizes, and level display")
+    func inputMonitorPresentationBridge() {
+        let usb = AudioInputDevice(
+            id: 42,
+            uid: "usb-interface",
+            name: "USB Audio",
+            inputChannelCount: 4,
+            sampleRate: 48_000,
+            transportType: .usb,
+            isDefault: true
+        )
+        let engine = InputMonitorAudioEngine(
+            backend: PresentationStubMonitorBackend(),
+            permissionChecker: PresentationStubMicChecker(),
+            deviceCatalog: PresentationStubInputCatalog(devices: [usb], defaultDevice: usb)
+        )
+        let monitor = InputMonitorViewModel(
+            engine: engine,
+            deviceObserverFactory: NoOpAudioInputDeviceObserverFactory(),
+            outputDeviceProvider: { nil }
+        )
+        monitor.refreshInputDevices()
+
+        #expect(InputMonitorViewModel.gainRange == InputMonitorParameters.gainRange)
+        #expect(InputMonitorViewModel.bufferSizeOptions.map(\.id) == [64, 128, 256, 512])
+        #expect(monitor.deviceOptions.count == 1)
+        #expect(monitor.deviceOptions[0].id == "usb-interface")
+        #expect(monitor.resolvedSelectedInputDeviceUID == "usb-interface")
+        #expect(!monitor.channelOptions.isEmpty)
+
+        if let secondChannel = monitor.channelOptions.dropFirst().first {
+            monitor.selectChannelOption(id: secondChannel.id)
+            #expect(monitor.selectedChannelOptionID == secondChannel.id)
+        }
+
+        monitor.selectBufferSize(frames: 256)
+        #expect(monitor.selectedBufferSizeFrames == 256)
+        #expect(monitor.inactiveBufferEstimateText.contains("256 samples"))
+        #expect(monitor.inactiveBufferEstimateText.contains("48 kHz"))
+
+        let display = InputMonitorLevelDisplay(snapshot: .silent)
+        #expect(InputMonitorLevelMeterMath.formatPeakDecibels(display, isRunning: true) == "-∞ dB")
+    }
+}
+
+private final class PresentationStubLiveSession: AudioPassthroughSession, @unchecked Sendable {
+    let outputDevice = AudioOutputDevice(id: 1, uid: "out", name: "Speakers", sampleRate: 48_000)
+    func teardown() {}
+}
+
+private final class PresentationStubLiveBackend: AudioPassthroughBackend, @unchecked Sendable {
+    func startSession(for source: AudioCaptureSource) throws -> any AudioPassthroughSession {
+        PresentationStubLiveSession()
+    }
+}
+
+private struct PresentationStubMicChecker: MicrophonePermissionChecking {
+    func checkStatus() -> MicrophonePermissionStatus { .authorized }
+    func requestAccess() async -> MicrophonePermissionStatus { .authorized }
+    var systemSettingsURL: URL? { nil }
+}
+
+private struct PresentationStubInputCatalog: AudioInputDeviceCataloging {
+    let devices: [AudioInputDevice]
+    let defaultDevice: AudioInputDevice?
+    func fetchInputDevices() throws -> [AudioInputDevice] { devices }
+    func fetchDefaultInputDevice() throws -> AudioInputDevice? { defaultDevice }
+}
+
+private final class PresentationStubMonitorSession: InputMonitorSession, @unchecked Sendable {
+    let inputDevice: AudioInputDevice
+    let outputDevice = AudioOutputDevice(id: 2, uid: "out", name: "Out", sampleRate: 48_000)
+    let requestedBufferSize: InputMonitorBufferSize
+    let actualBufferFrameSize: UInt32
+    let isAggregateDevice = true
+    let levelSnapshot: InputMonitorLevelSnapshot = .silent
+    let latencyMetrics: InputMonitorLatencyMetrics? = nil
+
+    init(inputDevice: AudioInputDevice, bufferSize: InputMonitorBufferSize) {
+        self.inputDevice = inputDevice
+        self.requestedBufferSize = bufferSize
+        self.actualBufferFrameSize = bufferSize.rawValue
+    }
+
+    func teardown() {}
+}
+
+private final class PresentationStubMonitorBackend: InputMonitorBackend, @unchecked Sendable {
+    func startSession(
+        inputDevice: AudioInputDevice,
+        bufferSize: InputMonitorBufferSize,
+        controlStore: InputMonitorControlStore
+    ) throws -> any InputMonitorSession {
+        PresentationStubMonitorSession(inputDevice: inputDevice, bufferSize: bufferSize)
+    }
+}

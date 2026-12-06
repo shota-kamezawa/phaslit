@@ -1,0 +1,744 @@
+import AppKit
+import Foundation
+import Observation
+import PhaslitCoreAudioHAL
+import PhaslitDSP
+import PhaslitFilePlayback
+import PhaslitInputMonitor
+import PhaslitLiveCapture
+
+/// High-level operational status displayed in the main window.
+package enum OperationalStatus: Equatable, Sendable {
+    case stopped
+    case active
+    case bypassed
+    case reconfiguring
+    case paused
+
+    package var label: String {
+        switch self {
+        case .stopped:
+            return "停止中"
+        case .active:
+            return "稼働中"
+        case .bypassed:
+            return "バイパス中"
+        case .reconfiguring:
+            return "再接続中…"
+        case .paused:
+            return "一時停止"
+        }
+    }
+}
+
+/// Main window state and real-time DSP parameter coordinator.
+///
+/// Delegates live capture discovery/control to `LiveCaptureController`, local file playback/looping
+/// to `FilePlaybackController`, and preset management to `SpatialPresetController`. All parameter
+/// mutations are sanitized via `SpatialParameters` and published lock-free to `SpatialParameterStore`
+/// so the real-time audio IO thread picks them up without blocking.
+@MainActor
+@Observable
+package final class PhaslitViewModel {
+    package typealias ProcessListFetcher = @Sendable () throws -> [AudioProcess]
+    package typealias ProcessListObserverStarter = @MainActor (@escaping @Sendable () -> Void) -> () -> Void
+    package typealias URLOpener = @MainActor (URL) -> Bool
+
+    package static let playbackPollingInterval: TimeInterval = 0.05
+    package static let latencyPollingInterval: TimeInterval = 0.25
+    package static let loopNudgeStep: TimeInterval = 0.1
+
+    package private(set) var inputMode: AudioInputMode = .liveCapture
+    package private(set) var statusNotice: String?
+    package private(set) var errorMessage: String?
+    package private(set) var errorRecoverySuggestion: String?
+    package private(set) var parameters: SpatialParameters
+    package private(set) var fftPreset: DSPFFTPreset
+    package private(set) var latencyMetrics: AudioLatencyMetrics?
+    package var visualizationMode: SpatialVisualizationMode = .map2D {
+        didSet {
+            syncSpectrumConsumerState()
+            if !isInitializing && visualizationMode != oldValue {
+                persistSettings()
+            }
+        }
+    }
+    package var isMenuBarResidentEnabled: Bool = false {
+        didSet {
+            if !isInitializing && isMenuBarResidentEnabled != oldValue {
+                persistSettings()
+                onResidencySettingsChanged?()
+            }
+        }
+    }
+    package var hideDockIconWhenWindowClosed: Bool = false {
+        didSet {
+            if !isInitializing && hideDockIconWhenWindowClosed != oldValue {
+                persistSettings()
+                onResidencySettingsChanged?()
+            }
+        }
+    }
+    package var isFrequencyFilterExpanded: Bool = true {
+        didSet {
+            if !isInitializing && isFrequencyFilterExpanded != oldValue {
+                persistSettings()
+            }
+        }
+    }
+    package private(set) var isWindowVisible: Bool = true
+    package private(set) var isVisualizationAttached: Bool = false
+
+    package let parameterStore: SpatialParameterStore
+    package let spectrumBuffer: SpatialSpectrumBuffer
+    package let spectrumRenderCache: SpectrumRenderCache
+    let liveCapture: LiveCaptureController
+    let filePlayback: FilePlaybackController
+    let presetController: SpatialPresetController
+    package let inputMonitor: InputMonitorViewModel
+    package let presetUIState = PresetUIState()
+    package let filePlaybackUIState = FilePlaybackUIState()
+    package let latencyUIState = LatencyBadgeUIState()
+
+    @ObservationIgnored package var onResidencySettingsChanged: (@MainActor () -> Void)?
+
+    private let coordinator: AudioInputCoordinator
+    private let settingsStore: any SettingsPersisting
+    private let suddenTerminationGuard: SuddenTerminationGuard
+    @ObservationIgnored private let latencyTimer = PlaybackPositionTimer()
+    private var isInitializing: Bool = true
+
+    package convenience init(
+        dspConfiguration: DSPConfiguration? = nil,
+        initialParameters: SpatialParameters? = nil,
+        settingsStore: any SettingsPersisting = UserDefaultsSettingsStore()
+    ) {
+        let persisted = settingsStore.load()
+        let resolvedDSPConfiguration = dspConfiguration ?? persisted.fftPreset.configuration
+        let resolvedInitial = initialParameters ?? persisted.parameters
+        let store = SpatialParameterStore(initial: resolvedInitial)
+        let spectrumBuffer = SpatialSpectrumBuffer()
+        let engine = ProcessTapAudioEngine(
+            dspConfiguration: resolvedDSPConfiguration,
+            parameterStore: store,
+            spectrumBuffer: spectrumBuffer
+        )
+        let fileEngine = AudioFilePlaybackEngine(
+            dspConfiguration: resolvedDSPConfiguration,
+            parameterStore: store,
+            spectrumBuffer: spectrumBuffer
+        )
+        let inputMonitor = InputMonitorViewModel(
+            engine: InputMonitorAudioEngine(bufferSize: persisted.inputMonitor.bufferSize),
+            deviceObserverFactory: CoreAudioInputDeviceObserverFactory(),
+            outputDeviceProvider: { try? CoreAudioHAL.defaultOutputDevice() },
+            initialSettings: persisted.inputMonitor
+        )
+        self.init(
+            engine: engine,
+            fileEngine: fileEngine,
+            parameterStore: store,
+            spectrumBuffer: spectrumBuffer,
+            settingsStore: settingsStore,
+            restorePersistedParameters: initialParameters == nil,
+            inputMonitor: inputMonitor
+        )
+    }
+
+    package init(
+        engine: ProcessTapAudioEngine,
+        fileEngine: AudioFilePlaybackEngine? = nil,
+        parameterStore: SpatialParameterStore,
+        spectrumBuffer: SpatialSpectrumBuffer = SpatialSpectrumBuffer(),
+        settingsStore: any SettingsPersisting = InMemorySettingsStore(),
+        restorePersistedParameters: Bool = false,
+        processFetcher: @escaping ProcessListFetcher = {
+            try AudioProcessCatalog.fetchProcesses(
+                metadataProvider: AppKitRunningApplicationMetadataProvider()
+            )
+        },
+        observerStarter: @escaping ProcessListObserverStarter = PhaslitViewModel.defaultObserverStarter,
+        permissionChecker: any AudioCapturePermissionChecking = CoreAudioCapturePermissionChecker(),
+        urlOpener: @escaping URLOpener = { NSWorkspace.shared.open($0) },
+        suddenTerminationController: any SuddenTerminationControlling = ProcessInfoSuddenTerminationController(),
+        inputMonitor: InputMonitorViewModel? = nil
+    ) {
+        let persisted = settingsStore.load()
+        let resolvedParameters: SpatialParameters
+        if restorePersistedParameters {
+            resolvedParameters = persisted.parameters
+            parameterStore.store(resolvedParameters)
+        } else {
+            resolvedParameters = parameterStore.load()
+        }
+
+        let resolvedFFTPreset: DSPFFTPreset
+        if restorePersistedParameters {
+            resolvedFFTPreset = persisted.fftPreset
+        } else {
+            resolvedFFTPreset = engine.dspConfiguration.preset ?? persisted.fftPreset
+        }
+
+        let resolvedFileEngine =
+            fileEngine
+            ?? AudioFilePlaybackEngine(
+                dspConfiguration: resolvedFFTPreset.configuration,
+                parameterStore: parameterStore,
+                spectrumBuffer: spectrumBuffer
+            )
+        let coordinator = AudioInputCoordinator(liveEngine: engine, fileEngine: resolvedFileEngine)
+        coordinator.switchMode(to: persisted.inputMode)
+        if restorePersistedParameters {
+            try? coordinator.updateDSPConfiguration(resolvedFFTPreset.configuration)
+        }
+
+        let liveCapture = LiveCaptureController(
+            coordinator: coordinator,
+            persistedSelectedSource: persisted.selectedSource,
+            processFetcher: processFetcher,
+            observerStarter: observerStarter,
+            permissionChecker: permissionChecker,
+            urlOpener: urlOpener
+        )
+        let filePlayback = FilePlaybackController(
+            coordinator: coordinator,
+            pollingInterval: Self.playbackPollingInterval
+        )
+        let presetController = SpatialPresetController(
+            userPresets: persisted.userPresets,
+            persistedSelectedPresetID: persisted.selectedPresetID,
+            resolvedParameters: resolvedParameters
+        )
+        let resolvedInputMonitor =
+            inputMonitor
+            ?? InputMonitorViewModel(
+                engine: InputMonitorAudioEngine(bufferSize: persisted.inputMonitor.bufferSize),
+                deviceObserverFactory: NoOpAudioInputDeviceObserverFactory(),
+                outputDeviceProvider: { nil },
+                urlOpener: urlOpener,
+                initialSettings: persisted.inputMonitor
+            )
+
+        self.coordinator = coordinator
+        self.inputMode = persisted.inputMode
+        self.parameterStore = parameterStore
+        self.spectrumBuffer = spectrumBuffer
+        self.spectrumRenderCache = SpectrumRenderCache(configuration: spectrumBuffer.configuration)
+        self.liveCapture = liveCapture
+        self.filePlayback = filePlayback
+        self.presetController = presetController
+        self.inputMonitor = resolvedInputMonitor
+        self.settingsStore = settingsStore
+        self.parameters = resolvedParameters
+        self.fftPreset = resolvedFFTPreset
+        self.latencyMetrics = coordinator.currentLatencyMetrics
+        self.visualizationMode = persisted.visualizationMode
+        self.isMenuBarResidentEnabled = persisted.menuBarResidentEnabled
+        self.hideDockIconWhenWindowClosed = persisted.hideDockIconWhenWindowClosed
+        self.isFrequencyFilterExpanded = persisted.isFrequencyFilterExpanded
+        self.suddenTerminationGuard = SuddenTerminationGuard(controller: suddenTerminationController)
+        self.isInitializing = false
+
+        bindSubControllers()
+        updateLatencyTimer()
+        syncEngineSideEffects()
+
+        engine.setEventHandler { [weak self] event in
+            Task { @MainActor [weak self] in
+                self?.handleEngineEvent(event)
+            }
+        }
+        resolvedFileEngine.setEventHandler { [weak self] event in
+            Task { @MainActor [weak self] in
+                self?.handleFileEvent(event)
+            }
+        }
+    }
+
+    // MARK: - Derived Status
+
+    package var isRunning: Bool {
+        inputMode == .liveCapture ? engineState.isRunning : filePlaybackState.isPlaying
+    }
+
+    package var isReconfiguring: Bool {
+        inputMode == .liveCapture && engineState.isReconfiguring
+    }
+
+    package var isActive: Bool {
+        inputMode == .liveCapture ? engineState.isActive : filePlaybackState.isPlaying
+    }
+
+    package var isSpectrumRenderingActive: Bool {
+        isRunning && visualizationMode == .map2D && isWindowVisible && isVisualizationAttached
+    }
+
+    package func setWindowVisible(_ visible: Bool) {
+        guard isWindowVisible != visible else {
+            return
+        }
+        isWindowVisible = visible
+        syncSpectrumConsumerState()
+        inputMonitor.setWindowVisible(visible)
+    }
+
+    package func setVisualizationAttached(_ attached: Bool) {
+        guard isVisualizationAttached != attached else {
+            return
+        }
+        isVisualizationAttached = attached
+        syncSpectrumConsumerState()
+    }
+
+    package var shouldShowPermissionGuidance: Bool {
+        inputMode == .liveCapture && permissionStatus == .denied
+    }
+
+    package var operationalStatus: OperationalStatus {
+        switch inputMode {
+        case .liveCapture:
+            switch engineState {
+            case .stopped:
+                return .stopped
+            case .reconfiguring:
+                return .reconfiguring
+            case .running:
+                return parameters.bypass ? .bypassed : .active
+            }
+        case .filePlayback:
+            switch filePlaybackState {
+            case .idle, .stopped:
+                return .stopped
+            case .paused:
+                return .paused
+            case .playing:
+                return parameters.bypass ? .bypassed : .active
+            }
+        }
+    }
+
+    package var menuBarIconPresentation: MenuBarIconPresentation {
+        MenuBarIconPresentation(status: operationalStatus)
+    }
+
+    package var menuBarSourceSummary: String {
+        switch inputMode {
+        case .liveCapture:
+            return activeSourceName ?? selectedSource.displayName
+        case .filePlayback:
+            return loadedAudioFile?.fileName ?? "ファイル未選択"
+        }
+    }
+
+    package var activeOutputDevice: AudioOutputDevice? {
+        switch inputMode {
+        case .liveCapture:
+            return liveCapture.activeOutputDevice
+        case .filePlayback:
+            return filePlayback.activeOutputDevice
+        }
+    }
+
+    package var activeOutputDeviceName: String? {
+        activeOutputDevice?.name
+    }
+
+    package var activeOutputSampleRateText: String? {
+        guard let outputDevice = activeOutputDevice, outputDevice.sampleRate > 0 else {
+            return nil
+        }
+        return PhaslitFormatting.formatSampleRate(outputDevice.sampleRate)
+    }
+
+    package var selectedFFTPreset: DSPFFTPreset {
+        get { fftPreset }
+        set { selectFFTPreset(newValue) }
+    }
+
+    package var compactLatencyText: String? {
+        latencyMetrics.map { PhaslitFormatting.formatCompactLatency($0) }
+    }
+
+    package var latencyBreakdownText: String? {
+        latencyMetrics.map { PhaslitFormatting.formatLatencyBreakdown($0) }
+    }
+
+    package var fftPresetHelpText: String {
+        let sampleRate =
+            activeOutputDevice?.sampleRate
+            ?? loadedAudioFile?.sampleRate
+            ?? StereoSTFTPipeline.defaultSampleRate
+        let resolvedRate = sampleRate > 0 ? sampleRate : StereoSTFTPipeline.defaultSampleRate
+        return PhaslitFormatting.formatFFTPresetHelp(preset: fftPreset, sampleRate: resolvedRate)
+    }
+
+    package var isLatencyTimerActive: Bool {
+        latencyTimer.isActive
+    }
+
+    package var activeSourceName: String? {
+        switch inputMode {
+        case .liveCapture:
+            return liveCapture.activeSourceName
+        case .filePlayback:
+            return filePlayback.activeSourceName
+        }
+    }
+
+    // MARK: - Real-Time DSP Parameters
+
+    package var pan: Float {
+        get { parameters.pan }
+        set { updateParameters { $0.pan = newValue } }
+    }
+
+    package var width: Float {
+        get { parameters.width }
+        set { updateParameters { $0.width = newValue } }
+    }
+
+    package var depth: Float {
+        get { parameters.depth }
+        set { updateParameters { $0.depth = newValue } }
+    }
+
+    package var mode: SpatialIsolationMode {
+        get { parameters.mode }
+        set { updateParameters { $0.mode = newValue } }
+    }
+
+    package var monoMonitor: Bool {
+        get { parameters.monoMonitor }
+        set { updateParameters { $0.monoMonitor = newValue } }
+    }
+
+    package var bypass: Bool {
+        get { parameters.bypass }
+        set { updateParameters { $0.bypass = newValue } }
+    }
+
+    package var hpfEnabled: Bool {
+        get { parameters.hpfEnabled }
+        set { updateParameters { $0.hpfEnabled = newValue } }
+    }
+
+    package var hpfFrequencyHz: Float {
+        get { parameters.hpfFrequencyHz }
+        set { updateParameters { $0.hpfFrequencyHz = newValue } }
+    }
+
+    package var lpfEnabled: Bool {
+        get { parameters.lpfEnabled }
+        set { updateParameters { $0.lpfEnabled = newValue } }
+    }
+
+    package var lpfFrequencyHz: Float {
+        get { parameters.lpfFrequencyHz }
+        set { updateParameters { $0.lpfFrequencyHz = newValue } }
+    }
+
+    package var hpfSliderValue: Double {
+        get { PhaslitFormatting.frequencyToNormalizedSlider(parameters.hpfFrequencyHz) }
+        set { hpfFrequencyHz = PhaslitFormatting.normalizedSliderToFrequency(newValue) }
+    }
+
+    package var lpfSliderValue: Double {
+        get { PhaslitFormatting.frequencyToNormalizedSlider(parameters.lpfFrequencyHz) }
+        set { lpfFrequencyHz = PhaslitFormatting.normalizedSliderToFrequency(newValue) }
+    }
+
+    package var isPanCentered: Bool {
+        abs(parameters.pan) < PhaslitFormatting.centerSnapTolerance
+    }
+
+    package var isFilterDefault: Bool {
+        !parameters.hpfEnabled
+            && !parameters.lpfEnabled
+            && abs(parameters.hpfFrequencyHz - SpatialParameters.defaultHPFFrequencyHz) < 0.5
+            && abs(parameters.lpfFrequencyHz - SpatialParameters.defaultLPFFrequencyHz) < 0.5
+    }
+
+    package var formattedPan: String {
+        PhaslitFormatting.formatPan(parameters.pan)
+    }
+
+    package var formattedWidth: String {
+        PhaslitFormatting.formatWidth(parameters.width)
+    }
+
+    package var formattedDepth: String {
+        PhaslitFormatting.formatDepth(parameters.depth)
+    }
+
+    package var formattedHPFFrequency: String {
+        PhaslitFormatting.formatFrequency(parameters.hpfFrequencyHz)
+    }
+
+    package var formattedLPFFrequency: String {
+        PhaslitFormatting.formatFrequency(parameters.lpfFrequencyHz)
+    }
+
+    package var isFrequencyFilterActive: Bool {
+        parameters.hpfEnabled || parameters.lpfEnabled
+    }
+
+    package var frequencyFilterSummary: String {
+        PhaslitFormatting.formatFrequencyFilterSummary(parameters: parameters)
+    }
+
+    package func resetPan() {
+        pan = SpatialParameters.defaultPan
+    }
+
+    package func resetFilters() {
+        updateParameters { params in
+            params.hpfEnabled = false
+            params.hpfFrequencyHz = SpatialParameters.defaultHPFFrequencyHz
+            params.lpfEnabled = false
+            params.lpfFrequencyHz = SpatialParameters.defaultLPFFrequencyHz
+        }
+    }
+
+    package func toggleBypass() {
+        bypass.toggle()
+    }
+
+    // MARK: - App Lifecycle, Input Mode & DSP Configuration
+
+    package func handleApplicationDidBecomeActive() {
+        liveCapture.refreshPermissionStatus()
+        liveCapture.refreshProcesses()
+        inputMonitor.handleApplicationDidBecomeActive()
+    }
+
+    /// Switches the STFT FFT / hop size preset, reinitializing any active engine safely and persisting the choice.
+    package func selectFFTPreset(_ preset: DSPFFTPreset) {
+        guard preset != fftPreset else {
+            return
+        }
+        clearError()
+        do {
+            try coordinator.updateDSPConfiguration(preset.configuration)
+            fftPreset = preset
+            persistSettings()
+        } catch {
+            presentError(error)
+        }
+        refreshInputState()
+    }
+
+    package func selectInputMode(_ mode: AudioInputMode) {
+        guard mode != inputMode else {
+            return
+        }
+        clearFeedback()
+        coordinator.switchMode(to: mode)
+        refreshInputState()
+    }
+
+    /// Refreshes `latencyMetrics` from the active engine.
+    package func pollLatencyMetrics() {
+        let next = coordinator.currentLatencyMetrics
+        if latencyMetrics != next {
+            latencyMetrics = next
+        }
+    }
+
+    package func dismissError() {
+        clearError()
+    }
+
+    package func dismissStatusNotice() {
+        statusNotice = nil
+    }
+
+    /// Synchronously stops capture and observers during application termination so no tap remains muted.
+    package func shutdown() {
+        latencyTimer.stop()
+        stopObservingProcesses()
+        coordinator.shutdown()
+        inputMonitor.shutdown()
+        liveCapture.shutdown()
+        filePlayback.shutdown()
+        latencyMetrics = nil
+        syncEngineSideEffects()
+    }
+
+    // MARK: - Internal Coordination Helpers
+
+    package func applyResolvedPresetParameters(_ next: SpatialParameters) {
+        parameters = next
+        parameterStore.store(next)
+        persistSettings()
+    }
+
+    package func persistSettings() {
+        let snapshot = PersistedAppSettings(
+            schemaVersion: PersistedAppSettings.currentSchemaVersion,
+            parameters: parameters,
+            selectedSource: liveCapture.persistedSelectedSource,
+            visualizationMode: visualizationMode,
+            selectedPresetID: presetController.selectedPresetID,
+            userPresets: presetController.userPresets,
+            menuBarResidentEnabled: isMenuBarResidentEnabled,
+            hideDockIconWhenWindowClosed: hideDockIconWhenWindowClosed,
+            inputMode: inputMode,
+            isFrequencyFilterExpanded: isFrequencyFilterExpanded,
+            fftPreset: fftPreset,
+            inputMonitor: inputMonitor.persistedSettings
+        )
+        settingsStore.save(snapshot)
+    }
+
+    // MARK: - Private Helpers
+
+    private func bindSubControllers() {
+        liveCapture.onPrepareStart = { [weak self] in
+            guard let self else {
+                return
+            }
+            // Ensure the latest UI parameters are visible to the newly created session immediately.
+            parameterStore.store(parameters)
+        }
+        liveCapture.onClearFeedback = { [weak self] in
+            self?.clearFeedback()
+        }
+        liveCapture.onClearError = { [weak self] in
+            self?.clearError()
+        }
+        liveCapture.onStatusNotice = { [weak self] notice in
+            self?.statusNotice = notice
+        }
+        liveCapture.onPresentError = { [weak self] error in
+            self?.presentError(error)
+        }
+        liveCapture.onPresentRawError = { [weak self] message, suggestion in
+            self?.errorMessage = message
+            self?.errorRecoverySuggestion = suggestion
+        }
+        liveCapture.onPersistSettings = { [weak self] in
+            self?.persistSettings()
+        }
+        liveCapture.onStateDidChange = { [weak self] in
+            self?.refreshInputState()
+        }
+        liveCapture.onEngineEventProcessed = { [weak self] in
+            guard let self else {
+                return
+            }
+            pollLatencyMetrics()
+            updateLatencyTimer()
+            syncEngineSideEffects()
+        }
+
+        filePlayback.onPreparePlayback = { [weak self] in
+            guard let self else {
+                return
+            }
+            parameterStore.store(parameters)
+        }
+        filePlayback.onClearFeedback = { [weak self] in
+            self?.clearFeedback()
+        }
+        filePlayback.onClearError = { [weak self] in
+            self?.clearError()
+        }
+        filePlayback.onStatusNotice = { [weak self] notice in
+            self?.statusNotice = notice
+        }
+        filePlayback.onPresentError = { [weak self] error in
+            self?.presentError(error)
+        }
+        filePlayback.onStateDidChange = { [weak self] in
+            self?.refreshInputState()
+        }
+        filePlayback.onPlaybackRateDidChange = { [weak self] in
+            self?.pollLatencyMetrics()
+        }
+
+        inputMonitor.onSettingsChanged = { [weak self] _ in
+            self?.persistSettings()
+        }
+        inputMonitor.onActiveStateChanged = { [weak self] in
+            self?.syncEngineSideEffects()
+        }
+    }
+
+    /// Re-reads authoritative engine state after a user action or asynchronous event.
+    private func refreshInputState() {
+        let previousMode = inputMode
+        inputMode = coordinator.mode
+        liveCapture.syncEngineState()
+        filePlayback.syncWithEngine(isFileMode: inputMode == .filePlayback)
+        pollLatencyMetrics()
+        updateLatencyTimer()
+        syncEngineSideEffects()
+        if inputMode != previousMode {
+            persistSettings()
+        }
+    }
+
+    private func updateLatencyTimer() {
+        if isRunning {
+            latencyTimer.start(interval: Self.latencyPollingInterval) { [weak self] in
+                self?.pollLatencyMetrics()
+            }
+        } else {
+            latencyTimer.stop()
+        }
+    }
+
+    private func clearError() {
+        errorMessage = nil
+        errorRecoverySuggestion = nil
+    }
+
+    private func clearFeedback() {
+        clearError()
+        statusNotice = nil
+    }
+
+    private func presentError(_ error: any Error) {
+        if let captureError = error as? AudioCaptureError {
+            if captureError.isLikelyPermissionError {
+                liveCapture.markPermissionDenied()
+            }
+            errorMessage = captureError.localizedDescription
+            errorRecoverySuggestion = captureError.recoverySuggestion
+        } else {
+            errorMessage = error.localizedDescription
+            errorRecoverySuggestion = (error as? any LocalizedError)?.recoverySuggestion
+        }
+    }
+
+    private func syncEngineSideEffects() {
+        syncSpectrumConsumerState()
+        suddenTerminationGuard.setProtected(engineState.isActive || inputMonitor.isActive)
+    }
+
+    private func syncSpectrumConsumerState() {
+        spectrumBuffer.setConsumerActive(isSpectrumRenderingActive)
+    }
+
+    private func updateParameters(_ transform: (inout SpatialParameters) -> Void) {
+        var next = parameters
+        transform(&next)
+        guard next != parameters else {
+            return
+        }
+        parameters = next
+        parameterStore.store(next)
+        presetController.reconcileSelection(for: next)
+        persistSettings()
+    }
+
+    private static func defaultObserverStarter(
+        onChange: @escaping @Sendable () -> Void
+    ) -> () -> Void {
+        let observer = AudioProcessListObserver(onChange: onChange)
+        observer.start()
+        return {
+            observer.stop()
+        }
+    }
+}
