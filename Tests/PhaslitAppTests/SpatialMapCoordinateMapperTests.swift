@@ -181,4 +181,25 @@ struct SpatialMapCoordinateMapperTests {
         #expect(lumLow < lumMid)
         #expect(lumMid < lumHigh)
     }
+
+    @Test("SpatialFieldMeterView mask curve reflects isolate, cut, and depth accurately")
+    func spatialFieldMeterMaskCurve() {
+        let isolateParams = SpatialParameters(pan: 0.0, width: 0.4, mode: .isolate, depth: 1.0)
+        let isolateCenter = SpatialFieldMeterView.maskGain(at: 0.0, parameters: isolateParams)
+        let isolateHalfWidth = SpatialFieldMeterView.maskGain(at: 0.2, parameters: isolateParams)
+        let isolateEdge = SpatialFieldMeterView.maskGain(at: 1.0, parameters: isolateParams)
+        #expect(abs(isolateCenter - 1.0) < 1e-6)
+        #expect(abs(isolateHalfWidth - 0.5) < 1e-6)
+        #expect(isolateEdge < 0.01)
+
+        let cutParams = SpatialParameters(pan: -0.5, width: 0.4, mode: .cut, depth: 0.8)
+        let cutTarget = SpatialFieldMeterView.maskGain(at: -0.5, parameters: cutParams)
+        let cutFar = SpatialFieldMeterView.maskGain(at: 1.0, parameters: cutParams)
+        #expect(abs(cutTarget - 0.2) < 1e-6)
+        #expect(cutFar > 0.99)
+
+        let dryParams = SpatialParameters(pan: 0.25, width: 0.2, mode: .isolate, depth: 0.0)
+        #expect(abs(SpatialFieldMeterView.maskGain(at: -1.0, parameters: dryParams) - 1.0) < 1e-6)
+        #expect(abs(SpatialFieldMeterView.maskGain(at: 0.25, parameters: dryParams) - 1.0) < 1e-6)
+    }
 }

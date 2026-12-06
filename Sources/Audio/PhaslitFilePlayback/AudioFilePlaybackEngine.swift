@@ -1,0 +1,138 @@
+import AVFAudio
+import Foundation
+import PhaslitCoreAudioHAL
+import PhaslitDSP
+
+/// Manages loading and playback of one local audio file through the Phaslit DSP graph.
+///
+/// Thin, thread-safe facade over an `AudioFilePlaybackBackend` (`AVAudioFilePlaybackBackend` by default).
+package final class AudioFilePlaybackEngine: @unchecked Sendable {
+    private let backend: any AudioFilePlaybackBackend
+
+    package init(backend: any AudioFilePlaybackBackend = AVAudioFilePlaybackBackend()) {
+        self.backend = backend
+    }
+
+    /// Creates an engine whose playback graph runs `SpatialIsolationProcessor` connected lock-free to `parameterStore`.
+    package convenience init(
+        dspConfiguration: DSPConfiguration = DSPConfiguration(),
+        parameterStore: SpatialParameterStore,
+        smoothingFactor: Float = SpatialIsolationProcessor.defaultSmoothingFactor,
+        spectrumBuffer: SpatialSpectrumBuffer? = nil
+    ) {
+        self.init(
+            backend: AVAudioFilePlaybackBackend(
+                dspConfiguration: dspConfiguration,
+                configuredSpectralProcessorFactory: { configuration, sampleRate in
+                    let analyzer = spectrumBuffer.map {
+                        SpatialSpectrumAnalyzer(
+                            fftSize: configuration.fftSize,
+                            sampleRate: sampleRate,
+                            buffer: $0
+                        )
+                    }
+                    return SpatialIsolationProcessor(
+                        parameterStore: parameterStore,
+                        smoothingFactor: smoothingFactor,
+                        spectrumAnalyzer: analyzer,
+                        fftSize: configuration.fftSize
+                    )
+                }
+            )
+        )
+    }
+
+    deinit {
+        backend.setEventHandler(nil)
+        backend.unloadFile()
+    }
+
+    package var state: AudioFilePlaybackState {
+        backend.state
+    }
+
+    package var loadedFile: AudioFileMetadata? {
+        backend.state.loadedFile
+    }
+
+    /// Current playback position in seconds.
+    package var currentTime: TimeInterval {
+        backend.currentTime
+    }
+
+    /// Duration of the loaded file in seconds (`0` when no file is loaded).
+    package var duration: TimeInterval {
+        backend.state.loadedFile?.duration ?? 0
+    }
+
+    /// Pitch-preserving playback rate clamped to `AudioFilePlaybackSpeed.range`.
+    package var playbackRate: Float {
+        backend.playbackRate
+    }
+
+    /// Active A-B loop range, or `nil` when looping is disabled.
+    package var loopRange: AudioFileLoopRange? {
+        backend.loopRange
+    }
+
+    /// Active STFT / DSP configuration used by the playback graph.
+    package var dspConfiguration: DSPConfiguration {
+        backend.dspConfiguration
+    }
+
+    /// Current output pipeline latency metrics, or `nil` when playback is inactive.
+    package var latencyMetrics: FilePlaybackLatencyMetrics? {
+        backend.latencyMetrics
+    }
+
+    package func setEventHandler(_ handler: (@Sendable (AudioFilePlaybackEvent) -> Void)?) {
+        backend.setEventHandler(handler)
+    }
+
+    /// Validates and loads `url`. On failure any previously loaded file keeps playing/loaded.
+    @discardableResult
+    package func loadFile(at url: URL) throws -> AudioFileMetadata {
+        try backend.loadFile(at: url)
+    }
+
+    package func play() throws {
+        try backend.play()
+    }
+
+    package func pause() {
+        backend.pause()
+    }
+
+    /// Stops playback and rewinds to the start while keeping the file loaded.
+    package func stop() {
+        backend.stop()
+    }
+
+    package func seek(to time: TimeInterval) throws {
+        try backend.seek(to: time)
+    }
+
+    /// Updates playback speed while preserving pitch. Values outside `AudioFilePlaybackSpeed.range` are clamped.
+    package func setPlaybackRate(_ rate: Float) {
+        backend.setPlaybackRate(rate)
+    }
+
+    /// Applies or clears (`nil`) the active A-B loop interval.
+    package func setLoopRange(_ range: AudioFileLoopRange?) throws {
+        try backend.setLoopRange(range)
+    }
+
+    /// Updates the STFT / DSP configuration and reinitializes the audio graph safely if active.
+    package func updateDSPConfiguration(_ configuration: DSPConfiguration) throws {
+        try backend.updateDSPConfiguration(configuration)
+    }
+
+    /// Stops playback and releases audio I/O resources while preserving the loaded file.
+    package func releasePlaybackResources() {
+        backend.releasePlaybackResources()
+    }
+
+    package func unloadFile() {
+        backend.unloadFile()
+    }
+}

@@ -1,7 +1,10 @@
 import AppKit
 import Foundation
-import PhaslitAudio
+import PhaslitApplication
+import PhaslitCoreAudioHAL
 import PhaslitDSP
+import PhaslitFilePlayback
+import PhaslitLiveCapture
 import SwiftUI
 import Testing
 
