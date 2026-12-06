@@ -1,0 +1,318 @@
+import Foundation
+import Observation
+import PhaslitAudio
+
+/// Coordinates live audio process discovery, capture source selection/restoration,
+/// audio capture permission checks, and live capture engine lifecycle on the main actor.
+@MainActor
+@Observable
+final class LiveCaptureController {
+    private(set) var processes: [AudioProcess] = []
+    private(set) var selectedSource: AudioCaptureSource = .systemAudio
+    private(set) var engineState: AudioEngineState
+    private(set) var permissionStatus: AudioCapturePermissionStatus
+    private(set) var persistedSelectedSource: PersistedAudioCaptureSource
+
+    @ObservationIgnored var onPrepareStart: (@MainActor () -> Void)?
+    @ObservationIgnored var onClearFeedback: (@MainActor () -> Void)?
+    @ObservationIgnored var onClearError: (@MainActor () -> Void)?
+    @ObservationIgnored var onStatusNotice: (@MainActor (String?) -> Void)?
+    @ObservationIgnored var onPresentError: (@MainActor (any Error) -> Void)?
+    @ObservationIgnored var onPresentRawError: (@MainActor (String, String?) -> Void)?
+    @ObservationIgnored var onPersistSettings: (@MainActor () -> Void)?
+    @ObservationIgnored var onStateDidChange: (@MainActor () -> Void)?
+    @ObservationIgnored var onEngineEventProcessed: (@MainActor () -> Void)?
+
+    @ObservationIgnored private let coordinator: AudioInputCoordinator
+    @ObservationIgnored private let processFetcher: PhaslitViewModel.ProcessListFetcher
+    @ObservationIgnored private let observerStarter: PhaslitViewModel.ProcessListObserverStarter
+    @ObservationIgnored private let permissionChecker: any AudioCapturePermissionChecking
+    @ObservationIgnored private let urlOpener: PhaslitViewModel.URLOpener
+    @ObservationIgnored private var stopObserver: (() -> Void)?
+    @ObservationIgnored private var hasPendingSourceRestoration: Bool
+
+    init(
+        coordinator: AudioInputCoordinator,
+        persistedSelectedSource: PersistedAudioCaptureSource,
+        processFetcher: @escaping PhaslitViewModel.ProcessListFetcher,
+        observerStarter: @escaping PhaslitViewModel.ProcessListObserverStarter,
+        permissionChecker: any AudioCapturePermissionChecking,
+        urlOpener: @escaping PhaslitViewModel.URLOpener
+    ) {
+        self.coordinator = coordinator
+        self.engineState = coordinator.liveEngine.state
+        self.persistedSelectedSource = persistedSelectedSource
+        self.hasPendingSourceRestoration = persistedSelectedSource != .systemAudio
+        self.processFetcher = processFetcher
+        self.observerStarter = observerStarter
+        self.permissionChecker = permissionChecker
+        self.urlOpener = urlOpener
+        self.permissionStatus = permissionChecker.checkStatus()
+    }
+
+    // MARK: - Derived State
+
+    var activeOutputDevice: AudioOutputDevice? {
+        switch engineState {
+        case .stopped, .reconfiguring:
+            return nil
+        case .running(_, let outputDevice):
+            return outputDevice
+        }
+    }
+
+    var activeSourceName: String? {
+        switch engineState {
+        case .stopped:
+            return nil
+        case .running(let source, _), .reconfiguring(let source, _):
+            return source.displayName
+        }
+    }
+
+    /// Returns the currently selected process if it is no longer present in `processes`
+    /// so the source picker never loses its active selection tag.
+    var orphanedSelectedProcess: AudioProcess? {
+        guard case .process(let selected) = selectedSource else {
+            return nil
+        }
+        if processes.contains(selected) {
+            return nil
+        }
+        return selected
+    }
+
+    // MARK: - Permission
+
+    func refreshPermissionStatus() {
+        let checked = permissionChecker.checkStatus()
+        switch checked {
+        case .denied:
+            permissionStatus = .denied
+        case .granted:
+            permissionStatus = .granted
+        case .unknown:
+            break
+        }
+    }
+
+    func markPermissionDenied() {
+        permissionStatus = .denied
+    }
+
+    @discardableResult
+    func openAudioCaptureSettings() -> Bool {
+        guard let url = permissionChecker.systemSettingsURL, urlOpener(url) else {
+            onPresentRawError?(
+                "システム設定を開けませんでした。",
+                "システム設定の「プライバシーとセキュリティ」＞「画面収録とシステムオーディオ録音」を手動で開き、Phaslit を許可してください。"
+            )
+            return false
+        }
+        return true
+    }
+
+    func retryAfterPermissionGrant() {
+        refreshPermissionStatus()
+        start()
+    }
+
+    // MARK: - Process Discovery & Capture Lifecycle
+
+    func startObservingProcesses() {
+        refreshPermissionStatus()
+        refreshProcesses()
+        guard stopObserver == nil else {
+            return
+        }
+        stopObserver = observerStarter { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.refreshProcesses()
+            }
+        }
+    }
+
+    func stopObservingProcesses() {
+        stopObserver?()
+        stopObserver = nil
+    }
+
+    func refreshProcesses() {
+        do {
+            let fetched = try processFetcher()
+            processes = fetched
+
+            if hasPendingSourceRestoration {
+                hasPendingSourceRestoration = false
+                if !engineState.isActive, let restored = persistedSelectedSource.resolve(in: fetched) {
+                    selectedSource = restored
+                    return
+                }
+            }
+
+            if case .process(let selected) = selectedSource {
+                if let updated = fetched.first(where: { $0.id == selected.id }) {
+                    selectedSource = .process(updated)
+                } else if !engineState.isActive {
+                    selectedSource = .systemAudio
+                }
+            }
+        } catch {
+            onPresentRawError?(
+                error.localizedDescription,
+                (error as? any LocalizedError)?.recoverySuggestion
+            )
+        }
+    }
+
+    func selectSource(_ source: AudioCaptureSource) {
+        let previous = selectedSource
+        selectedSource = source
+        hasPendingSourceRestoration = false
+        let nextPersistedSource = PersistedAudioCaptureSource(source: source)
+        if persistedSelectedSource != nextPersistedSource {
+            persistedSelectedSource = nextPersistedSource
+            onPersistSettings?()
+        }
+        if engineState.isActive, previous != source {
+            start()
+        }
+    }
+
+    func start() {
+        onClearFeedback?()
+        onPrepareStart?()
+        do {
+            _ = try coordinator.startLiveCapture(source: selectedSource)
+            engineState = coordinator.liveEngine.state
+            permissionStatus = .granted
+        } catch {
+            engineState = coordinator.liveEngine.state
+            onPresentError?(error)
+        }
+        onStateDidChange?()
+    }
+
+    func stop() {
+        onStatusNotice?(nil)
+        coordinator.stopLiveCapture()
+        engineState = coordinator.liveEngine.state
+        onStateDidChange?()
+    }
+
+    func toggleCapture() {
+        if engineState.isActive {
+            stop()
+        } else {
+            start()
+        }
+    }
+
+    func syncEngineState() {
+        engineState = coordinator.liveEngine.state
+    }
+
+    func handleEvent(_ event: AudioEngineEvent) {
+        switch event {
+        case .stateChanged(let newState):
+            engineState = newState
+
+        case .reconfigured(let reason, let outputDevice):
+            engineState = coordinator.liveEngine.state
+            permissionStatus = .granted
+            onClearError?()
+            onStatusNotice?(PhaslitFormatting.formatReconfiguredNotice(reason: reason, outputDevice: outputDevice))
+
+        case .reconfigurationFailed(_, let error):
+            engineState = coordinator.liveEngine.state
+            onStatusNotice?(nil)
+            onPresentError?(error)
+
+        case .targetProcessTerminated(let process):
+            engineState = coordinator.liveEngine.state
+            onClearError?()
+            if case .process(let selected) = selectedSource, selected.id == process.id {
+                selectedSource = .systemAudio
+            }
+            onStatusNotice?("「\(process.name)」が終了したため、キャプチャを停止しました。")
+            refreshProcesses()
+        }
+        onEngineEventProcessed?()
+    }
+
+    func shutdown() {
+        stopObservingProcesses()
+        engineState = .stopped
+    }
+}
+
+// MARK: - PhaslitViewModel Live Capture Forwarding
+
+extension PhaslitViewModel {
+    var processes: [AudioProcess] {
+        liveCapture.processes
+    }
+
+    var selectedSource: AudioCaptureSource {
+        liveCapture.selectedSource
+    }
+
+    var engineState: AudioEngineState {
+        liveCapture.engineState
+    }
+
+    var permissionStatus: AudioCapturePermissionStatus {
+        liveCapture.permissionStatus
+    }
+
+    var orphanedSelectedProcess: AudioProcess? {
+        liveCapture.orphanedSelectedProcess
+    }
+
+    func refreshPermissionStatus() {
+        liveCapture.refreshPermissionStatus()
+    }
+
+    @discardableResult
+    func openAudioCaptureSettings() -> Bool {
+        liveCapture.openAudioCaptureSettings()
+    }
+
+    func retryAfterPermissionGrant() {
+        liveCapture.retryAfterPermissionGrant()
+    }
+
+    func startObservingProcesses() {
+        liveCapture.startObservingProcesses()
+        inputMonitor.startObservingDevices()
+    }
+
+    func stopObservingProcesses() {
+        liveCapture.stopObservingProcesses()
+        inputMonitor.stopObservingDevices()
+    }
+
+    func refreshProcesses() {
+        liveCapture.refreshProcesses()
+    }
+
+    func selectSource(_ source: AudioCaptureSource) {
+        liveCapture.selectSource(source)
+    }
+
+    func start() {
+        liveCapture.start()
+    }
+
+    func stop() {
+        liveCapture.stop()
+    }
+
+    func toggleCapture() {
+        liveCapture.toggleCapture()
+    }
+
+    func handleEngineEvent(_ event: AudioEngineEvent) {
+        liveCapture.handleEvent(event)
+    }
+}
