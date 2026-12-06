@@ -53,6 +53,9 @@ jobs:
       - name: Run compliance checks
         run: ./scripts/check-compliance.sh
 
+      - name: Run architecture checks
+        run: ./scripts/check-architecture.sh
+
       - name: Scan secrets with gitleaks
         run: gitleaks git --redact --verbose
 
@@ -78,6 +81,9 @@ jobs:
 
       - name: Format & Lint Swift sources
         run: swift format lint --strict -r Sources Tests Package.swift
+
+      - name: Verify architecture against SwiftPM manifest
+        run: ./scripts/check-architecture.sh --dump-package
 
       - name: Cache SwiftPM build artifacts
         uses: actions/cache@v6.1.0

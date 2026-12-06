@@ -1,6 +1,8 @@
 pre-commit:
   parallel: true
   commands:
+    architecture:
+      run: ./scripts/check-architecture.sh
     compliance:
       run: ./scripts/check-compliance.sh --staged
     gitleaks:
