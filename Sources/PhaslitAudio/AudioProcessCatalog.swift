@@ -1,7 +1,37 @@
-import AppKit
 import CoreAudio
 import Darwin
 import Foundation
+
+/// Application-level metadata for a running process supplied by the host environment (e.g. AppKit).
+public struct RunningApplicationMetadata: Sendable, Equatable {
+    public let bundleID: String?
+    public let localizedName: String?
+    public let isRegularApp: Bool
+
+    public init(
+        bundleID: String?,
+        localizedName: String?,
+        isRegularApp: Bool
+    ) {
+        self.bundleID = bundleID
+        self.localizedName = localizedName
+        self.isRegularApp = isRegularApp
+    }
+}
+
+/// Resolves host-environment application metadata for a process identifier.
+public protocol RunningApplicationMetadataProviding: Sendable {
+    func metadata(for pid: pid_t) -> RunningApplicationMetadata?
+}
+
+/// Default metadata provider that supplies no UI/application metadata.
+public struct NoOpRunningApplicationMetadataProvider: RunningApplicationMetadataProviding {
+    public init() {}
+
+    public func metadata(for pid: pid_t) -> RunningApplicationMetadata? {
+        nil
+    }
+}
 
 /// Raw metadata gathered for a Core Audio process before filtering and sorting.
 public struct RawAudioProcessDescriptor: Sendable, Equatable {
@@ -40,23 +70,46 @@ public enum AudioProcessCatalog {
     /// Fetches the current list of eligible audio processes from Core Audio HAL,
     /// excluding the current process to prevent self-tapping feedback loops.
     public static func fetchProcesses(
-        excludingPID: pid_t = ProcessInfo.processInfo.processIdentifier
+        excludingPID: pid_t = ProcessInfo.processInfo.processIdentifier,
+        metadataProvider: any RunningApplicationMetadataProviding = NoOpRunningApplicationMetadataProvider()
     ) throws -> [AudioProcess] {
-        let objectIDs = try CoreAudioHAL.processObjectList()
+        try fetchProcesses(
+            excludingPID: excludingPID,
+            metadataProvider: metadataProvider,
+            objectListProvider: { try CoreAudioHAL.processObjectList() },
+            pidProvider: { CoreAudioHAL.processPID(for: $0) },
+            bundleIDProvider: { CoreAudioHAL.processBundleID(for: $0) },
+            processNameProvider: { readProcessName(for: $0) },
+            isRunningProvider: { CoreAudioHAL.processIsRunning(for: $0) },
+            isRunningOutputProvider: { CoreAudioHAL.processIsRunningOutput(for: $0) }
+        )
+    }
+
+    static func fetchProcesses(
+        excludingPID: pid_t,
+        metadataProvider: any RunningApplicationMetadataProviding,
+        objectListProvider: () throws -> [AudioObjectID],
+        pidProvider: (AudioObjectID) -> pid_t?,
+        bundleIDProvider: (AudioObjectID) -> String?,
+        processNameProvider: (pid_t) -> String?,
+        isRunningProvider: (AudioObjectID) -> Bool,
+        isRunningOutputProvider: (AudioObjectID) -> Bool
+    ) throws -> [AudioProcess] {
+        let objectIDs = try objectListProvider()
         var descriptors: [RawAudioProcessDescriptor] = []
         descriptors.reserveCapacity(objectIDs.count)
 
         for objectID in objectIDs {
-            guard let pid = CoreAudioHAL.processPID(for: objectID) else {
+            guard let pid = pidProvider(objectID) else {
                 continue
             }
-            let runningApp = NSRunningApplication(processIdentifier: pid)
-            let bundleID = CoreAudioHAL.processBundleID(for: objectID) ?? runningApp?.bundleIdentifier
-            let localizedAppName = runningApp?.localizedName
-            let processName = readProcessName(for: pid)
-            let isRegularApp = runningApp?.activationPolicy == .regular
-            let isRunning = CoreAudioHAL.processIsRunning(for: objectID)
-            let isRunningOutput = CoreAudioHAL.processIsRunningOutput(for: objectID)
+            let appMetadata = metadataProvider.metadata(for: pid)
+            let bundleID = bundleIDProvider(objectID) ?? appMetadata?.bundleID
+            let localizedAppName = appMetadata?.localizedName
+            let processName = processNameProvider(pid)
+            let isRegularApp = appMetadata?.isRegularApp ?? false
+            let isRunning = isRunningProvider(objectID)
+            let isRunningOutput = isRunningOutputProvider(objectID)
 
             descriptors.append(
                 RawAudioProcessDescriptor(

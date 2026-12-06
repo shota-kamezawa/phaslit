@@ -145,4 +145,100 @@ struct AudioProcessCatalogTests {
         #expect(namesByPID[11] == "com.apple.WebKit.GPU")
         #expect(namesByPID[12] == "Process 12")
     }
+
+    @Test("Injects running application metadata and preserves HAL bundle ID precedence")
+    func fetchProcessesUsesInjectedMetadataProvider() throws {
+        struct StubMetadataProvider: RunningApplicationMetadataProviding {
+            let entries: [pid_t: RunningApplicationMetadata]
+
+            func metadata(for pid: pid_t) -> RunningApplicationMetadata? {
+                entries[pid]
+            }
+        }
+
+        let provider = StubMetadataProvider(entries: [
+            100: RunningApplicationMetadata(
+                bundleID: "com.example.fallback.music",
+                localizedName: "Music App",
+                isRegularApp: true
+            ),
+            200: RunningApplicationMetadata(
+                bundleID: "com.example.browser",
+                localizedName: "Browser",
+                isRegularApp: true
+            ),
+            300: RunningApplicationMetadata(
+                bundleID: "com.example.helper",
+                localizedName: "Audio Helper",
+                isRegularApp: false
+            ),
+            400: RunningApplicationMetadata(
+                bundleID: "com.example.idle-daemon",
+                localizedName: "Idle Daemon",
+                isRegularApp: false
+            ),
+        ])
+
+        let pidByObject: [AudioObjectID: pid_t] = [
+            10: 100,
+            20: 200,
+            30: 300,
+            40: 400,
+            50: 500,  // excluded self PID
+        ]
+        let halBundleIDByObject: [AudioObjectID: String] = [
+            10: "com.apple.hal.music",
+            30: "com.example.hal.helper",
+        ]
+        let runningOutputObjects: Set<AudioObjectID> = [30]
+
+        let result = try AudioProcessCatalog.fetchProcesses(
+            excludingPID: 500,
+            metadataProvider: provider,
+            objectListProvider: { [10, 20, 30, 40, 50, 60] },
+            pidProvider: { pidByObject[$0] },
+            bundleIDProvider: { halBundleIDByObject[$0] },
+            processNameProvider: { "proc-\($0)" },
+            isRunningProvider: { $0 == 30 || $0 == 10 },
+            isRunningOutputProvider: { runningOutputObjects.contains($0) }
+        )
+
+        #expect(result.map(\.pid) == [300, 200, 100])
+
+        // Active helper process appears first and preserves HAL bundle ID over metadata bundle ID.
+        #expect(result[0].name == "Audio Helper")
+        #expect(result[0].bundleID == "com.example.hal.helper")
+        #expect(result[0].isRunningOutput)
+
+        // Idle regular app falls back to injected metadata bundle ID when HAL returns nil.
+        #expect(result[1].name == "Browser")
+        #expect(result[1].bundleID == "com.example.browser")
+        #expect(!result[1].isRunningOutput)
+
+        // HAL bundle ID takes precedence over metadata bundle ID while keeping localized name.
+        #expect(result[2].name == "Music App")
+        #expect(result[2].bundleID == "com.apple.hal.music")
+    }
+
+    @Test("NoOpRunningApplicationMetadataProvider excludes idle apps and keeps active audio output processes")
+    func noOpMetadataProviderBehavior() throws {
+        let provider = NoOpRunningApplicationMetadataProvider()
+        #expect(provider.metadata(for: 123) == nil)
+
+        let result = try AudioProcessCatalog.fetchProcesses(
+            excludingPID: 999,
+            metadataProvider: provider,
+            objectListProvider: { [1, 2] },
+            pidProvider: { $0 == 1 ? 101 : 102 },
+            bundleIDProvider: { $0 == 1 ? "com.example.idle" : "com.example.active" },
+            processNameProvider: { $0 == 101 ? "IdleProc" : "ActiveProc" },
+            isRunningProvider: { $0 == 2 },
+            isRunningOutputProvider: { $0 == 2 }
+        )
+
+        #expect(result.count == 1)
+        #expect(result[0].pid == 102)
+        #expect(result[0].name == "ActiveProc")
+        #expect(result[0].bundleID == "com.example.active")
+    }
 }
