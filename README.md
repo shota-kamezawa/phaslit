@@ -1,19 +1,73 @@
 # Phaslit
 
-**Phaslit**（/ˈfeɪzlɪt/、フェイズリット）は、macOS で再生中のステレオ音声から特定の定位（パン位置）の成分をリアルタイムに抽出・除去するデスクトップアプリです。  
-機械学習を使わず、純粋な音声信号処理（STFT＋ステレオ定位・位相解析）のみで動作します。
+**機械学習・AI モデル不要。純粋な音声信号処理（DSP）のみでステレオ定位をリアルタイムに抽出・除去する macOS アプリ。**
 
-名称は **Phase**（位相）と **Slit**（スリット）を組み合わせた造語で、位相処理によって指定した定位の細い幅だけを通すイメージに由来しています。
+**Phaslit**（/ˈfeɪzlɪt/、フェイズリット）は、macOS で再生中の音声やローカル音声ファイルから、特定の定位（パン位置）と周波数帯域の成分をリアルタイムに抽出・除去できるデスクトップアプリです。  
+名称は **Phase**（位相）と **Slit**（スリット）を組み合わせた造語で、位相・共分散解析によって狙った定位の細い幅だけを通すイメージに由来しています。
+
+- **純粋 DSP によるローカル完結処理**: STFT＋ステレオ定位・位相解析のみで動作し、外部通信や機械学習モデルのダウンロードは不要です。
+- **録音・ファイル書き出しなし**: ライブ入力音声の録音やオーディオファイルの保存・書き出しは行わず、リアルタイムの聴取・モニタリング用途に特化しています。
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/phaslit-main-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/phaslit-main-light.png">
+    <img alt="Phaslit メインウィンドウ（ライブ入力・Vocal Isolate）" src="docs/images/phaslit-main-light.png" width="860">
+  </picture>
+</p>
+
+## 主な特徴・機能
+
+### 1. リアルタイム定位抽出・除去（Isolate / Cut）＋ 周波数帯域フィルタ
+
+- **Isolate / Cut モード**: 指定した定位（`Pan`）と幅（`Width`）の成分だけを抽出（`Isolate`）、または減衰（`Cut`）し、`Depth` で効きの強さを連続調整できます。
+- **24 dB/oct ゼロ位相帯域フィルタ（HPF / LPF）**: `20 Hz`〜`20 kHz` の範囲で定位マスクを適用する周波数帯域を制限できます（例: 低域のキック／ベースを残したまま中央のボーカル帯域だけを扱う）。
+- **比較・モニター支援**: 処理後出力をモノラル合算して両耳から確認する `Mono Monitor` と、原音スルー比較用の `Bypass`（`⌘B`）を備えています。
+
+### 2. 2D 空間スペクトル可視化
+
+- **リアルタイム 2D マップ**: 横軸（定位 `L`〜`C`〜`R`）× 縦軸（対数周波数 `20 Hz`〜`20 kHz`）のヒートマップ上に、現在のマスク領域と HPF / LPF ラインを重ねて表示します。
+- **直感操作**: 2D マップ上を左右にドラッグして `Pan` を調整でき、ダブルクリックで中央（`0.00`）へリセットできます。1D のゲインカーブ表示（`カーブ`）への切り替えにも対応しています。
+
+### 3. ライブ入力 & ローカルファイル再生
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/phaslit-file-playback-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/phaslit-file-playback-light.png">
+    <img alt="Phaslit ファイル再生モード（再生速度 0.75x・A-B ループ・Left Guitar）" src="docs/images/phaslit-file-playback-light.png" width="860">
+  </picture>
+</p>
+
+- **ライブ入力（Core Audio Process Tap）**: macOS のシステム全体の音声、または再生中の特定アプリの音声をキャプチャしてリアルタイム処理します。再生・出力デバイスの切り替えにも自動で追従します。
+- **ローカルファイル再生**: WAV / MP3 / M4A / AIFF / FLAC などのローカル音声ファイルをウィンドウへドラッグ＆ドロップ（またはファイル選択）して再生できます。
+  - **ピッチ維持の再生速度変更**: `0.5x`〜`1.5x` の範囲で音程を変えずに速度を調整できます（`0.5x` / `0.75x` / `1.0x` / `1.25x` / `1.5x` プリセット、`⌘-` / `⌘=` / `⌘0` 対応）。
+  - **A-B ループ**: 任意区間の繰り返し再生に対応し、A/B 点の設定（`⌘[` / `⌘]`）・ループ切替（`⌘L`）・クリア（`⇧⌘L`）・`0.1 秒`単位の微調整が行えます。
+
+### 4. 低遅延ハードウェア入力モニター
+
+- マイクやオーディオインターフェースからの入力音声を、STFT DSP を通さない独立した低遅延パスで再生音声と同時にモニターできます。
+- バッファサイズ切替（`64` / `128` / `256` / `512 samples`）、入力チャンネル選択、モニター音量・ミュート、RMS / Peak レベルメーター（`CLIP` 検知）、内蔵マイク×内蔵出力使用時のハウリング注意表示を備えています。
+
+### 5. プリセット・メニューバー常駐・FFT 設定
+
+- **プリセット**: 6 種類の組み込みプリセット（`Vocal Isolate` / `Vocal Cut` / `Left Guitar` / `Right Guitar` / `Bass Focus` / `Flat`）に加え、ユーザープリセットの保存・リネーム・更新・削除ができます。
+- **メニューバー常駐**: ウィンドウを閉じても動作を継続するメニューバー常駐モード（ウィンドウクローズ時の Dock アイコン非表示オプション付き）に対応し、メニューバーから開始／停止・`Bypass`・プリセット・入力モニターを素早く操作できます。
+- **FFT サイズ切替とレイテンシー表示**: 周波数分解能重視の `標準 (2048)` と応答性重視の `低遅延 (1024)` を切り替えられ、現在の付加レイテンシー／出力遅延の内訳をバッジから確認できます。
+
+## 想定ユースケース
+
+- **楽器の耳コピ・特定パートの聴き取り**: `Left Guitar` や `Vocal Isolate` などのプリセットと HPF / LPF で目的のパートを際立たせ、ファイル再生の速度変更（`0.75x` 等）や A-B ループでフレーズを繰り返し確認できます。
+- **マイナスワン演奏・歌唱練習**: ボーカルや特定楽器を `Cut` して伴奏を流しながら、低遅延のハードウェア入力モニターで自分の演奏・歌唱を重ねて練習できます。
+- **楽曲ミックスの定位・帯域バランス確認**: 2D 空間スペクトル分布や `Mono Monitor`・`Bypass` 比較により、各帯域が左右どの位置に配置されているかを視覚・聴覚の両面から確認できます。
 
 ## 動作要件
 
-- macOS 14.2 以降
-  - ソースからのビルド: Apple Silicon / Intel
-  - GitHub Releases の配布バイナリ: 当面 **Apple Silicon（arm64）向け単体ビルド**
-- Swift 6.0 以降（ソースビルド時。Xcode 本体不要、Command Line Tools でビルド可能）
-- [mise](https://mise.jdx.dev/) 2026.11.0 以降（開発ツール管理）
+- **OS**: macOS 14.2 以降
+- **配布バイナリ**: 当面 **Apple Silicon（`arm64`）向け単体ビルド**
+  - Intel Mac 環境ではソースからのビルドに対応しています（[開発・運用ガイド](docs/development.md) を参照）。
 
-## インストール（配布バイナリ）
+## インストール（GitHub Releases）
 
 [GitHub Releases](https://github.com/shota-kamezawa/phaslit/releases) から対象バージョンの `Phaslit-vX.Y.Z-macos-arm64.zip`（および検証用 `Phaslit-vX.Y.Z-macos-arm64.zip.sha256`）をダウンロードします。
 
@@ -32,108 +86,23 @@ ditto -x -k Phaslit-vX.Y.Z-macos-arm64.zip /Applications
 > xattr -dr com.apple.quarantine /Applications/Phaslit.app
 > ```
 
-### v0.3.0 以前からのアップデート時の注意
+### 必要な macOS 権限
 
-Bundle Identifier を `dev.phaslit.app` から `io.github.shota-kamezawa.phaslit` へ変更しているため、アップデート後は macOS のシステム設定「プライバシーとセキュリティ」＞「画面収録とシステムオーディオ録音」で Phaslit の権限を再許可してください。保存済みのパラメータ設定やユーザープリセットは初回起動時に旧ドメインから自動で移行されます。
+- **ライブ入力**: 初回利用時にシステム設定「プライバシーとセキュリティ」＞「画面収録とシステムオーディオ録音」で **Phaslit** の許可が必要です（アプリ内の案内カードからも設定画面を開けます）。
+- **ハードウェア入力モニター**: 入力モニターを有効化する際、「プライバシーとセキュリティ」＞「マイク」の許可が必要です。
 
-## 開発環境セットアップ
+### `v0.3.0` 以前からのアップデート時の注意
 
-```bash
-# mise でロック済みツール（gitleaks / jactionlint / lefthook / shellcheck）をインストール
-mise trust
-mise install
+Bundle Identifier を `dev.phaslit.app` から `io.github.shota-kamezawa.phaslit` へ変更しているため、アップデート後はシステム設定「プライバシーとセキュリティ」＞「画面収録とシステムオーディオ録音」で Phaslit の権限を再許可してください。保存済みのパラメータ設定やユーザープリセットは初回起動時に旧ドメインから自動で移行されます。
 
-# Git フック（pre-commit / pre-push）を登録
-mise x -- lefthook install
-```
+## ドキュメント（開発者・メンテナー向け）
 
-## ビルド・テスト・フォーマット
-
-```bash
-# ビルド
-swift build
-
-# 単体テスト（macOS Command Line Tools + Swift 6.4 系での TestingMacros 解決回避込み）
-./scripts/run-tests.sh
-
-# 単体テスト + カバレッジ計測（Sources/ 配下の全体・ターゲット別・ファイル別を集計出力）
-./scripts/run-coverage.sh
-
-# フォーマット & リント検査（Apple 公式 swift format）
-swift format lint --strict -r Sources Tests Package.swift
-
-# 自動フォーマット
-swift format format --in-place -r Sources Tests Package.swift
-```
-
-> [!NOTE]
-> Xcode 未インストール（Command Line Tools のみ）＋ Swift 6.4 系環境では、Swift Build のツールチェーン選択が非決定的に揺れることにより、素の `swift test` が `plugin for module 'TestingMacros' not found` で断続的に失敗することがあります。単体テストの実行には `./scripts/run-tests.sh` を使用してください。
-
-## `.app` バンドルの生成と起動
-
-```bash
-# Release 構成で build/Phaslit.app を生成（アドホック署名付き）
-./scripts/build-app.sh
-
-# Debug 構成で生成する場合
-./scripts/build-app.sh debug
-
-# アプリ起動
-open build/Phaslit.app
-```
-
-## オフライン DSP 定量解析 CLI（開発用）
-
-任意のローカル音声ファイル（MP3 / WAV / AIFF / FLAC / M4A 等、`AVAudioFile` 対応形式）に対して `PhaslitDSP` をオフライン実行し、分離性能や 2D スペクトル分布の定量メトリクスを標準出力へ集計表示する開発専用 CLI（`phaslit-analyze`、配布用 `.app` バンドルには含まれません）を利用できます。音声ファイルの書き出し・保存は行いません。
-
-```bash
-# デフォルト設定（FFT=2048, Hop=512）で解析
-swift run phaslit-analyze /path/to/local-audio.mp3
-
-# FFT サイズを切り替えて比較（--hop-size 未指定時は fftSize/4 を自動適用）
-swift run phaslit-analyze /path/to/local-audio.mp3 --fft-size 1024
-
-# 解析区間（秒）やホップサイズを指定して解析
-swift run phaslit-analyze /path/to/local-audio.mp3 --fft-size 2048 --hop-size 512 --section 30-60
-```
-
-## バージョニング・リリース運用
-
-- **バージョンの正（Single Source of Truth）**: `Resources/Info.plist`
-  - `CFBundleShortVersionString`: 3 桁 SemVer（`X.Y.Z`、例: `0.1.0`）
-  - `CFBundleVersion`: 単調増加する正の整数ビルド番号（`1`, `2`, `3`, ...）
-- **Git タグ形式**: `vX.Y.Z`（例: `v0.1.0`）
-- **リリース手順（GitHub Actions 完結・ローカルからのタグ push 不要）**:
-  1. **バージョン更新 PR の作成・マージ**（`Info.plist` が未更新の場合）:
-     - `Resources/Info.plist` の `CFBundleShortVersionString` を次バージョンに更新し、`CFBundleVersion` を `+1` する。
-     - `./scripts/verify-release-version.sh X.Y.Z` で整合性を確認し、PR を作成して CI 通過後に `main` へマージする。
-  2. **`Release` ワークフローの実行**:
-     - GitHub Actions の **Release**（`.github/workflows/release.yml`）を `main` ブランチから手動実行（`workflow_dispatch`）し、`version` に `X.Y.Z` を入力する（CLI の場合: `gh workflow run release.yml --ref main -f version=X.Y.Z`）。
-     - ワークフロー内で `main` ブランチ検証・`Info.plist` との一致検証・既存タグ重複チェック・`swift format lint`・`./scripts/run-tests.sh`・`./scripts/build-app.sh release`・`.zip` / `.sha256` 生成を実行する。
-     - すべて成功した後に `gh release create` でタグ `vX.Y.Z` と GitHub Release（自動生成リリースノート＋アセット付き）を同時作成・公開する。
-     - ※`dry_run=true` を指定すると、タグと GitHub Release を作成せずに検証・ビルド・成果物生成のみ実行できる。
-- **エージェント向け手順（Skill）**: リリース作業をエージェントと進めるための手順書を `.agents/skills/release/SKILL.md` に配置しています。
-
-## セキュリティ・ワークフロー検証
-
-- **開発ガードレール**: `AGENTS.md`（Apple 規約・著作権・知財・OSS ライセンス方針）および `.github/pull_request_template.md`（PR チェックリスト）に加え、`./scripts/check-compliance.sh` で非公開 API 参照（`PrivateFrameworks` / `dlopen` / `dlsym`）および音声ファイル混入を検知
-- **ツールバージョン固定**: `mise.toml`（パッチバージョン固定・`minimum_release_age = "3d"`）+ `mise.lock`（ツール更新後は `mise lock` で同期、CI で `mise lock --check` を検証）
-- **ツール月次自動更新**: `.github/workflows/update-mise.yml`（毎月1日 09:00 JST および手動実行で `mise upgrade --bump --no-global` を実行し、署名済み更新 PR を自動作成。`GITHUB_TOKEN` 作成のため CI は PR 画面で **Approve and run** を承認して実行）
-- **GitHub Actions 依存固定**: `.github/workflows/actions.lock`（ワークフロー変更後は `gh actions-lock` を実行）+ `.github/dependabot.yml`（月次・3 日クールダウン）
-- **Git フック（`lefthook.yml`）**:
-  - `pre-commit`: `./scripts/check-compliance.sh --staged` / `gitleaks` / `jactionlint` / `shellcheck` / `swift format lint` / `./scripts/run-tests.sh`
-  - `pre-push`: `swift build` / `./scripts/build-app.sh debug`
-
-## モジュール構成
-
-- `PhaslitApp`: SwiftUI エントリポイント・UI
-- `PhaslitAudio`: Core Audio Process Tap による音声キャプチャ・出力制御
-- `PhaslitDSP`: リアルタイム DSP（STFT / ISTFT・定位ベース抽出／除去）
-- `PhaslitBenchmark`: 開発用オフライン DSP 定量解析 CLI（`phaslit-analyze`、配布バンドル外）
-- `PhaslitAppTests`: `PhaslitApp`（ViewModel・UI ロジック）の単体テスト
-- `PhaslitAudioTests`: `PhaslitAudio` の単体テスト
-- `PhaslitDSPTests`: `PhaslitDSP` の単体テスト
-- `PhaslitBenchmarkTests`: `PhaslitBenchmark` の単体テスト
+| ドキュメント | 内容 |
+| --- | --- |
+| [docs/architecture.md](docs/architecture.md) | 4 層・9 ターゲット構成、境界規則、機能スライス索引、リアルタイム不変条件・DSP 概要 |
+| [docs/development.md](docs/development.md) | 開発環境セットアップ、ビルド・テスト・カバレッジ、`build-app.sh`、`phaslit-analyze` CLI、スクリーンショット再生成、セキュリティ運用 |
+| [docs/release.md](docs/release.md) | バージョニング規約および GitHub Actions 完結のリリース手順 |
+| [AGENTS.md](AGENTS.md) | Apple 規約・著作権・知財・OSS ライセンス・検証コマンドの開発ガードレール |
 
 ## ライセンス
 
