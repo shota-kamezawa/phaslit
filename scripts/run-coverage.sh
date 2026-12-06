@@ -125,6 +125,7 @@ fi
 python3 - "${ROOT_DIR}" "${COVERAGE_INPUT_JSON}" <<'PY'
 import json
 import os
+import subprocess
 import sys
 
 root_dir = os.path.realpath(sys.argv[1])
@@ -134,10 +135,63 @@ sources_dir = os.path.join(root_dir, "Sources")
 PREFERRED_TARGET_ORDER = [
     "CPhaslitAtomics",
     "PhaslitDSP",
-    "PhaslitAudio",
+    "PhaslitCoreAudioHAL",
+    "PhaslitLiveCapture",
+    "PhaslitFilePlayback",
+    "PhaslitInputMonitor",
+    "PhaslitApplication",
     "PhaslitApp",
     "PhaslitBenchmark",
 ]
+
+KNOWN_LAYER_DIRS = {"Core", "Audio", "Application", "Presentation"}
+
+
+def load_package_target_paths(package_root: str) -> list[tuple[str, str]]:
+    """Resolves (real_path, target_name) for non-test targets via `swift package dump-package`."""
+    try:
+        proc = subprocess.run(
+            ["swift", "package", "--package-path", package_root, "dump-package"],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        manifest = json.loads(proc.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return []
+
+    resolved: list[tuple[str, str]] = []
+    for target in manifest.get("targets", []):
+        if target.get("type") == "test":
+            continue
+        name = target.get("name")
+        if not name:
+            continue
+        rel_path = target.get("path") or os.path.join("Sources", name)
+        abs_path = os.path.realpath(os.path.join(package_root, rel_path))
+        resolved.append((abs_path, name))
+
+    # Match most specific (deepest) target path first.
+    resolved.sort(key=lambda item: len(item[0]), reverse=True)
+    return resolved
+
+
+PACKAGE_TARGET_PATHS = load_package_target_paths(root_dir)
+
+
+def resolve_target_name(file_real: str, parts: list[str]) -> str:
+    for target_dir, target_name in PACKAGE_TARGET_PATHS:
+        try:
+            if os.path.commonpath([target_dir, file_real]) == target_dir:
+                return target_name
+        except ValueError:
+            continue
+
+    # Fallback when `swift package dump-package` is unavailable:
+    # support both `Sources/<Layer>/<Target>/...` and legacy `Sources/<Target>/...`.
+    if len(parts) >= 3 and parts[0] in KNOWN_LAYER_DIRS:
+        return parts[1]
+    return parts[0]
 
 
 def pct(covered: int, count: int) -> float:
@@ -206,7 +260,7 @@ for entry in data_entries:
         summary = file_item.get("summary", {})
         if display_path not in file_buckets:
             file_buckets[display_path] = {
-                "target": parts[0],
+                "target": resolve_target_name(file_real, parts),
                 "metrics": new_bucket(),
             }
         add_to_bucket(file_buckets[display_path]["metrics"], summary)
