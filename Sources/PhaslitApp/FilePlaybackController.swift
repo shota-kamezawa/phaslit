@@ -1,0 +1,535 @@
+import Foundation
+import Observation
+import PhaslitAudio
+
+/// Coordinates local audio file transport, scrubbing, variable playback speed, A-B loop state,
+/// and playback position polling on the main actor.
+@MainActor
+@Observable
+final class FilePlaybackController {
+    private(set) var state: AudioFilePlaybackState
+    private(set) var currentTime: TimeInterval = 0
+    private(set) var isSeeking: Bool = false
+    private(set) var playbackRate: Float
+    private(set) var loopState = AudioFileLoopState()
+
+    @ObservationIgnored var onPreparePlayback: (@MainActor () -> Void)?
+    @ObservationIgnored var onClearFeedback: (@MainActor () -> Void)?
+    @ObservationIgnored var onClearError: (@MainActor () -> Void)?
+    @ObservationIgnored var onStatusNotice: (@MainActor (String?) -> Void)?
+    @ObservationIgnored var onPresentError: (@MainActor (any Error) -> Void)?
+    @ObservationIgnored var onStateDidChange: (@MainActor () -> Void)?
+    @ObservationIgnored var onPlaybackRateDidChange: (@MainActor () -> Void)?
+
+    @ObservationIgnored private let coordinator: AudioInputCoordinator
+    @ObservationIgnored private let pollingInterval: TimeInterval
+    @ObservationIgnored private let positionTimer = PlaybackPositionTimer()
+
+    init(
+        coordinator: AudioInputCoordinator,
+        pollingInterval: TimeInterval = PhaslitViewModel.playbackPollingInterval
+    ) {
+        self.coordinator = coordinator
+        self.pollingInterval = pollingInterval
+        self.state = coordinator.fileEngine.state
+        self.playbackRate = coordinator.fileEngine.playbackRate
+    }
+
+    // MARK: - Derived State
+
+    var loadedAudioFile: AudioFileMetadata? {
+        state.loadedFile
+    }
+
+    var playbackDuration: TimeInterval {
+        loadedAudioFile?.duration ?? 0
+    }
+
+    var isPlaybackRateDefault: Bool {
+        AudioFilePlaybackSpeed.isDefault(playbackRate)
+    }
+
+    var formattedPlaybackRate: String {
+        PhaslitFormatting.formatPlaybackRate(playbackRate)
+    }
+
+    var loopPointA: TimeInterval? {
+        loopState.pointA
+    }
+
+    var loopPointB: TimeInterval? {
+        loopState.pointB
+    }
+
+    var isLoopEnabled: Bool {
+        loopState.isEnabled
+    }
+
+    var configuredLoopRange: AudioFileLoopRange? {
+        guard loadedAudioFile != nil else {
+            return nil
+        }
+        return loopState.configuredRange(fileDuration: playbackDuration)
+    }
+
+    var activeLoopRange: AudioFileLoopRange? {
+        guard loadedAudioFile != nil else {
+            return nil
+        }
+        return loopState.activeRange(fileDuration: playbackDuration)
+    }
+
+    var canToggleLoop: Bool {
+        loadedAudioFile != nil && (loopState.isEnabled || configuredLoopRange != nil)
+    }
+
+    var activeOutputDevice: AudioOutputDevice? {
+        if case .playing(_, let outputDevice) = state {
+            return outputDevice
+        }
+        return nil
+    }
+
+    var activeSourceName: String? {
+        state.isPlaying ? loadedAudioFile?.fileName : nil
+    }
+
+    var isPositionTimerActive: Bool {
+        positionTimer.isActive
+    }
+
+    // MARK: - Transport & Seeking
+
+    func loadAudioFile(at url: URL) {
+        onClearFeedback?()
+        do {
+            try coordinator.loadAudioFile(at: url)
+            isSeeking = false
+            loopState.clear()
+        } catch {
+            onPresentError?(error)
+        }
+        notifyStateChanged()
+    }
+
+    func playFile() {
+        onClearFeedback?()
+        onPreparePlayback?()
+        do {
+            try coordinator.playFile()
+        } catch {
+            onPresentError?(error)
+        }
+        notifyStateChanged()
+    }
+
+    func pauseFile() {
+        coordinator.pauseFile()
+        notifyStateChanged()
+    }
+
+    func stopFile() {
+        coordinator.stopFile()
+        isSeeking = false
+        notifyStateChanged()
+    }
+
+    func toggleFilePlayback() {
+        if state.isPlaying {
+            pauseFile()
+        } else {
+            playFile()
+        }
+    }
+
+    func beginSeeking() {
+        guard loadedAudioFile != nil else {
+            return
+        }
+        isSeeking = true
+    }
+
+    func updateSeekingPreview(_ time: TimeInterval) {
+        guard isSeeking else {
+            return
+        }
+        currentTime = clampedPlaybackTime(time)
+    }
+
+    func endSeeking(at time: TimeInterval) {
+        isSeeking = false
+        seekFile(to: time)
+    }
+
+    func seekFile(to time: TimeInterval) {
+        guard loadedAudioFile != nil else {
+            return
+        }
+        do {
+            try coordinator.seekFile(to: clampedPlaybackTime(time))
+        } catch {
+            onPresentError?(error)
+        }
+        notifyStateChanged()
+    }
+
+    // MARK: - Playback Speed & A-B Loop
+
+    func setPlaybackRate(_ rate: Float) {
+        let clamped = AudioFilePlaybackSpeed.clamped(rate)
+        coordinator.setFilePlaybackRate(clamped)
+        playbackRate = coordinator.fileEngine.playbackRate
+        onPlaybackRateDidChange?()
+    }
+
+    func resetPlaybackRate() {
+        setPlaybackRate(AudioFilePlaybackSpeed.defaultRate)
+    }
+
+    func stepPlaybackRate(by delta: Float) {
+        setPlaybackRate(AudioFilePlaybackSpeed.stepped(playbackRate, by: delta))
+    }
+
+    func setLoopPointA(at time: TimeInterval? = nil) {
+        guard let file = loadedAudioFile else {
+            return
+        }
+        onClearError?()
+        var next = loopState
+        do {
+            try next.setPointA(time ?? currentTime, fileDuration: file.duration)
+            try applyLoopState(next, fileDuration: file.duration)
+        } catch {
+            onPresentError?(error)
+        }
+    }
+
+    func setLoopPointB(at time: TimeInterval? = nil) {
+        guard let file = loadedAudioFile else {
+            return
+        }
+        onClearError?()
+        var next = loopState
+        do {
+            try next.setPointB(time ?? currentTime, fileDuration: file.duration)
+            try applyLoopState(next, fileDuration: file.duration)
+        } catch {
+            onPresentError?(error)
+        }
+    }
+
+    func nudgeLoopPointA(by delta: TimeInterval) {
+        guard let file = loadedAudioFile, loopState.pointA != nil else {
+            return
+        }
+        onClearError?()
+        var next = loopState
+        do {
+            try next.nudgePointA(by: delta, fileDuration: file.duration)
+            try applyLoopState(next, fileDuration: file.duration)
+        } catch {
+            onPresentError?(error)
+        }
+    }
+
+    func nudgeLoopPointB(by delta: TimeInterval) {
+        guard let file = loadedAudioFile, loopState.pointB != nil else {
+            return
+        }
+        onClearError?()
+        var next = loopState
+        do {
+            try next.nudgePointB(by: delta, fileDuration: file.duration)
+            try applyLoopState(next, fileDuration: file.duration)
+        } catch {
+            onPresentError?(error)
+        }
+    }
+
+    func setLoopEnabled(_ enabled: Bool) {
+        guard let file = loadedAudioFile else {
+            return
+        }
+        onClearError?()
+        var next = loopState
+        do {
+            try next.setEnabled(enabled, fileDuration: file.duration)
+            try applyLoopState(next, fileDuration: file.duration)
+        } catch {
+            onPresentError?(error)
+        }
+    }
+
+    func toggleLoopEnabled() {
+        setLoopEnabled(!loopState.isEnabled)
+    }
+
+    func clearLoopPoints() {
+        onClearError?()
+        var next = loopState
+        next.clear()
+        do {
+            try applyLoopState(next, fileDuration: playbackDuration)
+        } catch {
+            onPresentError?(error)
+        }
+    }
+
+    func jumpToLoopPointA() {
+        guard let pointA = loopState.pointA else {
+            return
+        }
+        seekFile(to: pointA)
+    }
+
+    // MARK: - Polling, Synchronization & Events
+
+    /// Refreshes `currentTime` from the engine while a file is playing and not being scrubbed.
+    func pollPlaybackPosition(isFileMode: Bool) {
+        guard isFileMode, state.isPlaying, !isSeeking else {
+            return
+        }
+        currentTime = coordinator.fileEngine.currentTime
+    }
+
+    /// Synchronizes local playback state and position timer with the underlying file engine.
+    func syncWithEngine(isFileMode: Bool) {
+        state = coordinator.fileEngine.state
+        playbackRate = coordinator.fileEngine.playbackRate
+        if state.loadedFile == nil {
+            loopState.clear()
+        }
+        if !isSeeking {
+            currentTime = state.loadedFile == nil ? 0 : coordinator.fileEngine.currentTime
+        }
+        updatePositionTimer(isFileMode: isFileMode)
+    }
+
+    func handleEvent(_ event: AudioFilePlaybackEvent) {
+        switch event {
+        case .stateChanged, .playbackFinished:
+            break
+
+        case .outputDeviceReconfigured(let outputDevice):
+            onClearError?()
+            onStatusNotice?(
+                PhaslitFormatting.formatReconfiguredNotice(
+                    reason: .defaultOutputDeviceChanged,
+                    outputDevice: outputDevice
+                )
+            )
+
+        case .playbackError(let error):
+            onStatusNotice?(nil)
+            onPresentError?(error)
+        }
+        if case .playbackFinished = event {
+            isSeeking = false
+        }
+        notifyStateChanged()
+    }
+
+    func shutdown() {
+        positionTimer.stop()
+        state = .idle
+        currentTime = 0
+        isSeeking = false
+        loopState.clear()
+    }
+
+    // MARK: - Private Helpers
+
+    private func applyLoopState(_ next: AudioFileLoopState, fileDuration: TimeInterval) throws {
+        let range = loadedAudioFile == nil ? nil : next.activeRange(fileDuration: fileDuration)
+        try coordinator.setFileLoopRange(range)
+        loopState = next
+        notifyStateChanged()
+    }
+
+    private func clampedPlaybackTime(_ time: TimeInterval) -> TimeInterval {
+        guard time.isFinite else {
+            return 0
+        }
+        return min(max(time, 0), playbackDuration)
+    }
+
+    private func updatePositionTimer(isFileMode: Bool) {
+        if isFileMode && state.isPlaying {
+            positionTimer.start(interval: pollingInterval) { [weak self] in
+                self?.pollPlaybackPosition(isFileMode: true)
+            }
+        } else {
+            positionTimer.stop()
+        }
+    }
+
+    private func notifyStateChanged() {
+        if let onStateDidChange {
+            onStateDidChange()
+        } else {
+            syncWithEngine(isFileMode: coordinator.mode == .filePlayback)
+        }
+    }
+}
+
+// MARK: - PhaslitViewModel File Playback Forwarding
+
+extension PhaslitViewModel {
+    var filePlaybackState: AudioFilePlaybackState {
+        filePlayback.state
+    }
+
+    var playbackCurrentTime: TimeInterval {
+        filePlayback.currentTime
+    }
+
+    var isSeeking: Bool {
+        filePlayback.isSeeking
+    }
+
+    var filePlaybackRate: Float {
+        filePlayback.playbackRate
+    }
+
+    var loopState: AudioFileLoopState {
+        filePlayback.loopState
+    }
+
+    var loadedAudioFile: AudioFileMetadata? {
+        filePlayback.loadedAudioFile
+    }
+
+    var playbackDuration: TimeInterval {
+        filePlayback.playbackDuration
+    }
+
+    var playbackRate: Float {
+        get { filePlayback.playbackRate }
+        set { filePlayback.setPlaybackRate(newValue) }
+    }
+
+    var isPlaybackRateDefault: Bool {
+        filePlayback.isPlaybackRateDefault
+    }
+
+    var formattedPlaybackRate: String {
+        filePlayback.formattedPlaybackRate
+    }
+
+    var loopPointA: TimeInterval? {
+        filePlayback.loopPointA
+    }
+
+    var loopPointB: TimeInterval? {
+        filePlayback.loopPointB
+    }
+
+    var isLoopEnabled: Bool {
+        filePlayback.isLoopEnabled
+    }
+
+    var configuredLoopRange: AudioFileLoopRange? {
+        filePlayback.configuredLoopRange
+    }
+
+    var activeLoopRange: AudioFileLoopRange? {
+        filePlayback.activeLoopRange
+    }
+
+    var canToggleLoop: Bool {
+        filePlayback.canToggleLoop
+    }
+
+    var isPlaybackPositionTimerActive: Bool {
+        filePlayback.isPositionTimerActive
+    }
+
+    func loadAudioFile(at url: URL) {
+        filePlayback.loadAudioFile(at: url)
+    }
+
+    func playFile() {
+        filePlayback.playFile()
+    }
+
+    func pauseFile() {
+        filePlayback.pauseFile()
+    }
+
+    func stopFile() {
+        filePlayback.stopFile()
+    }
+
+    func toggleFilePlayback() {
+        filePlayback.toggleFilePlayback()
+    }
+
+    func beginSeeking() {
+        filePlayback.beginSeeking()
+    }
+
+    func updateSeekingPreview(_ time: TimeInterval) {
+        filePlayback.updateSeekingPreview(time)
+    }
+
+    func endSeeking(at time: TimeInterval) {
+        filePlayback.endSeeking(at: time)
+    }
+
+    func seekFile(to time: TimeInterval) {
+        filePlayback.seekFile(to: time)
+    }
+
+    func setPlaybackRate(_ rate: Float) {
+        filePlayback.setPlaybackRate(rate)
+    }
+
+    func resetPlaybackRate() {
+        filePlayback.resetPlaybackRate()
+    }
+
+    func stepPlaybackRate(by delta: Float) {
+        filePlayback.stepPlaybackRate(by: delta)
+    }
+
+    func setLoopPointA(at time: TimeInterval? = nil) {
+        filePlayback.setLoopPointA(at: time)
+    }
+
+    func setLoopPointB(at time: TimeInterval? = nil) {
+        filePlayback.setLoopPointB(at: time)
+    }
+
+    func nudgeLoopPointA(by delta: TimeInterval) {
+        filePlayback.nudgeLoopPointA(by: delta)
+    }
+
+    func nudgeLoopPointB(by delta: TimeInterval) {
+        filePlayback.nudgeLoopPointB(by: delta)
+    }
+
+    func setLoopEnabled(_ enabled: Bool) {
+        filePlayback.setLoopEnabled(enabled)
+    }
+
+    func toggleLoopEnabled() {
+        filePlayback.toggleLoopEnabled()
+    }
+
+    func clearLoopPoints() {
+        filePlayback.clearLoopPoints()
+    }
+
+    func jumpToLoopPointA() {
+        filePlayback.jumpToLoopPointA()
+    }
+
+    /// Refreshes `playbackCurrentTime` from the engine while a file is playing and not being scrubbed.
+    func pollPlaybackPosition() {
+        filePlayback.pollPlaybackPosition(isFileMode: inputMode == .filePlayback)
+    }
+
+    func handleFileEvent(_ event: AudioFilePlaybackEvent) {
+        filePlayback.handleEvent(event)
+    }
+}
