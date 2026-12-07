@@ -96,13 +96,13 @@ mise run screenshots --output-dir /tmp/phaslit-screenshots
 
 - **アイデア蓄積・検討（GitHub Discussions / `Ideas`）**: 未採用の構想・調査メモ・要件壁打ちは **1 アイデア ＝ 1 スレッド** で `Ideas` カテゴリへ起票します（Open な `Ideas` ＝ 未採用バックログ一覧）。
 - **採用・実行（GitHub Issues）**:
-  - 次期バージョンのスコープ確定時（Epic 作成時）に、採用候補を Issue 化してバージョン Epic（`epic` ＋ `effort/L`）の Sub-issue（`effort/S`・`effort/M`）へ紐づけます（原則 1 Sub-issue = 1 Pull Request）。
+  - 次期バージョンのスコープ確定時（Epic 作成時）に、採用候補を Issue 化してバージョン Epic（`epic`）の Sub-issue（`effort/S`・`effort/M`）へ紐づけます（原則 1 Sub-issue = 1 Pull Request）。
   - バグ報告や即対応する小改修は Discussion を経由せず直接 Issue を起票します。
 - **Discussion のクローズ基準**:
   - 採用して Issue 化した時点で、作成 Issue へのリンクをコメントして即クローズ（`Resolved`）します。
   - 見送り（不採用）が決まった場合は、理由をコメントしてクローズ（`Outdated`）します。
 - **ラベル規約**:
-  - `epic`: バージョン単位の親 Issue（`effort/L` と併用）
+  - `epic`: バージョン単位の親 Issue（全体規模に応じて `effort/*` を併用）
   - `area/dsp`: DSP アルゴリズム・2D スペクトル解析・`phaslit-analyze`
   - `area/audio`: ライブキャプチャ・ファイル再生・入力モニター・HAL・デバイス I/O
   - `area/ui`: SwiftUI・操作性/UX・ショートカット・メニューバー・アイコン/About・ローカライズ
