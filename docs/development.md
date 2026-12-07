@@ -1,12 +1,12 @@
 <!--
-役割: 開発者・メンテナー向け運用ガイド（環境構築・コマンドの使い分け・.app 生成・解析 CLI・スクリーンショット生成・ロック/フック運用方針）。
+役割: 開発者・メンテナー向け運用ガイド（環境構築・コマンドの使い分け・.app 生成・解析 CLI・スクリーンショット生成・ロック/フック運用・バックログ/Issue 運用方針）。
 Non-Goals: AGENTS.md の検証コマンド一覧の単純重複、設定ファイル（mise.toml / lefthook.yml / dependabot.yml）の内容転記、時系列の変更履歴は書かない。
 メンテナンス原則: 追記ではなく置換（Replace, don't append）。
 -->
 
 # 開発・運用ガイド
 
-Phaslit のローカル開発環境構築、検証スクリプトの使い分け、`.app` バンドル生成、オフライン解析 CLI、スクリーンショット再生成、および依存ロック・Git フックの運用方針をまとめています。
+Phaslit のローカル開発環境構築、検証スクリプトの使い分け、`.app` バンドル生成、オフライン解析 CLI、スクリーンショット再生成、依存ロック・Git フック運用、およびバックログ・Issue 運用方針をまとめています。
 
 - ローカル検証コマンド一覧・開発ガードレール: [AGENTS.md](../AGENTS.md)
 - 設計・ターゲット構成・依存規則・不変条件: [docs/architecture.md](architecture.md)
@@ -89,3 +89,22 @@ mise run screenshots --output-dir /tmp/phaslit-screenshots
   - `pre-commit`: ステージ済み差分に対する高速な静的検査・規約チェック・スクリプト単体テストを並列実行し、コミット時点で不備を検出します。
   - `pre-push`: 全体ビルド、`.app` バンドル生成のスモーク確認、および Swift 単体テストを順に実行し、実行可能成果物とテストに問題がないことを push 前に確認します。
   - 具体的なフック定義・対象ファイルフィルタは [`lefthook.yml`](../lefthook.yml) を参照してください。
+
+## バックログ・Issue 運用
+
+未採用のアイデアと採用済みの実行タスクを分離するため、GitHub Discussions と Issues を次のように使い分けます。
+
+- **アイデア蓄積・検討（GitHub Discussions / `Ideas`）**: 未採用の構想・調査メモ・要件壁打ちは **1 アイデア ＝ 1 スレッド** で `Ideas` カテゴリへ起票します（Open な `Ideas` ＝ 未採用バックログ一覧）。
+- **採用・実行（GitHub Issues）**:
+  - 次期バージョンのスコープ確定時（Epic 作成時）に、採用候補を Issue 化してバージョン Epic（`epic` ＋ `effort/L`）の Sub-issue（`effort/S`・`effort/M`）へ紐づけます（原則 1 Sub-issue = 1 Pull Request）。
+  - バグ報告や即対応する小改修は Discussion を経由せず直接 Issue を起票します。
+- **Discussion のクローズ基準**:
+  - 採用して Issue 化した時点で、作成 Issue へのリンクをコメントして即クローズ（`Resolved`）します。
+  - 見送り（不採用）が決まった場合は、理由をコメントしてクローズ（`Outdated`）します。
+- **ラベル規約**:
+  - `epic`: バージョン単位の親 Issue（`effort/L` と併用）
+  - `area/dsp`: DSP アルゴリズム・2D スペクトル解析・`phaslit-analyze`
+  - `area/audio`: ライブキャプチャ・ファイル再生・入力モニター・HAL・デバイス I/O
+  - `area/ui`: SwiftUI・操作性/UX・ショートカット・メニューバー・アイコン/About・ローカライズ
+  - `area/infra`: アーキテクチャ整備・CI/ビルド・配布/署名・開発スクリプト
+  - 上記に加え、既存の種別ラベル（`enhancement`, `bug`, `documentation` 等）および規模ラベル（`effort/S`・`effort/M`・`effort/L`）を併用します。
