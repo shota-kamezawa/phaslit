@@ -86,6 +86,6 @@ mise run screenshots --output-dir /tmp/phaslit-screenshots
   - GitHub Actions ワークフローを変更した後は `gh actions-lock` を実行して [`.github/workflows/actions.lock`](../.github/workflows/actions.lock) を同期してください（Dependabot 設定は [`.github/dependabot.yml`](../.github/dependabot.yml) を参照）。
 - **ツール自動更新ワークフローの承認**: [`.github/workflows/update-mise.yml`](../.github/workflows/update-mise.yml) が作成する PR は `GITHUB_TOKEN` 起因のため、CI が自動実行されません。内容を確認のうえ、PR 画面の **Approve and run** を承認して CI を実行してください。
 - **Git フック（[`lefthook.yml`](../lefthook.yml)）**:
-  - `pre-commit`: ステージ済み差分に対する高速な静的検査・規約チェック・単体テストを実行し、コミット時点で不備を検出します。
-  - `pre-push`: 全体ビルドおよび `.app` バンドル生成のスモーク確認を実行し、実行可能成果物が壊れていないことを push 前に確認します。
+  - `pre-commit`: ステージ済み差分に対する高速な静的検査・規約チェック・スクリプト単体テストを並列実行し、コミット時点で不備を検出します。
+  - `pre-push`: 全体ビルド、`.app` バンドル生成のスモーク確認、および Swift 単体テストを順に実行し、実行可能成果物とテストに問題がないことを push 前に確認します。
   - 具体的なフック定義・対象ファイルフィルタは [`lefthook.yml`](../lefthook.yml) を参照してください。
