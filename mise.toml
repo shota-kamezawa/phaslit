@@ -10,3 +10,87 @@ gitleaks = "8.30.1"
 jactionlint = "2.7.0"
 lefthook = "2.2.4"
 shellcheck = "0.11.0"
+
+[tasks."check:secrets"]
+description = "gitleaks によるシークレットスキャン"
+run = "gitleaks git --redact --verbose"
+
+[tasks."check:compliance"]
+description = "静的規約チェック（非公開 API 参照・音声ファイル混入検知）"
+run = "./scripts/check-compliance.sh"
+
+[tasks."check:arch"]
+description = "アーキテクチャ検査（依存方向・禁止 import・ドキュメント 2 軸バジェット）"
+run = "python3 scripts/check-architecture.py"
+
+[tasks."check:release-version"]
+description = "リリースバージョンと Info.plist の整合性検証"
+run = "./scripts/verify-release-version.sh"
+
+[tasks."lint:actions"]
+description = "GitHub Actions / Dependabot ワークフロー検証"
+run = "jactionlint"
+
+[tasks."lint:shell"]
+description = "シェルスクリプトの shellcheck 静的検査"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# -gt 0 ]]; then
+  exec shellcheck "$@"
+fi
+sh_files=()
+sh_count=0
+while IFS= read -r -d '' file; do
+  sh_files+=("${file}")
+  sh_count=$((sh_count + 1))
+done < <(find . \( -path './.git' -o -path './.build' -o -path './build' \) -prune -o -type f -name '*.sh' -print0)
+if [[ ${sh_count} -eq 0 ]]; then
+  echo "No shell scripts found; skipping shellcheck."
+  exit 0
+fi
+exec shellcheck "${sh_files[@]}"
+'''
+
+[tasks."lint:swift"]
+description = "Swift フォーマット & リント検査"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# -gt 0 ]]; then
+  exec swift format lint --strict "$@"
+fi
+exec swift format lint --strict -r Sources Tests Package.swift
+'''
+
+[tasks."format:swift"]
+description = "Swift ソースコードの自動フォーマット"
+run = "swift format format --in-place -r Sources Tests Package.swift"
+
+[tasks."test:scripts"]
+description = "Python 開発スクリプトの単体テストを実行"
+run = "PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/tests -t scripts/tests -v"
+
+[tasks.build]
+description = "SwiftPM ビルドを実行"
+run = "swift build"
+
+[tasks."build:app"]
+description = ".app バンドルを生成（debug / release）"
+run = "./scripts/build-app.sh"
+
+[tasks.test]
+description = "Swift 単体テストを実行"
+run = "./scripts/run-tests.sh"
+
+[tasks.coverage]
+description = "Swift 単体テストのカバレッジを計測・集計"
+run = "python3 scripts/run-coverage.py"
+
+[tasks.screenshots]
+description = "README 用スクリーンショットを再生成"
+run = "./scripts/generate-screenshots.sh"
+
+[tasks.check]
+description = "ローカル静的検証・スクリプトテストを一括実行"
+depends = ["check:compliance", "check:arch", "lint:actions", "lint:shell", "lint:swift", "test:scripts"]

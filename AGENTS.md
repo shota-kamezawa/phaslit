@@ -32,26 +32,20 @@
 
 - **追記ではなく置換（Replace, don't append）**: 設計・規約ドキュメントの更新時は古い記述を置き換え、重複説明や暫定メモを積み上げない。
 - **変更経緯を書かない**: 時系列の変更履歴はドキュメントへ残さず、Git 履歴・Issue / PR・GitHub Releases へ委ねる。
-- **2 軸バジェットの遵守**: `./scripts/check-architecture.sh` が検証する行数・総文字数上限（`AGENTS.md`: 80 行 / 3,500 文字、`docs/architecture.md`: 200 行 / 8,000 文字）を超過させない。
+- **2 軸バジェットの遵守**: `mise run check:arch`（`scripts/check-architecture.py`）が検証する行数・総文字数上限（`AGENTS.md`: 80 行 / 3,500 文字、`docs/architecture.md`: 200 行 / 8,000 文字）を超過させない。
 
 ## 6. ローカル検証コマンド
 
 変更後は以下で規約・品質チェックを確認してください（`lefthook` の `pre-commit` および CI の `lint` / `build-and-test` でも検証されます）。
 
 ```bash
-# アーキテクチャ検査（ターゲット依存方向・禁止 import・ドキュメント 2 軸バジェット）
-./scripts/check-architecture.sh
+# 静的検証・スクリプトテストの一括実行（compliance / arch / actions / shell / swift / scripts）
+mise run check
 
-# 静的規約チェック（非公開 API 参照・音声ファイル混入検知）
-./scripts/check-compliance.sh
+# 単体テスト（カバレッジ計測付きで確認する場合は mise run coverage）
+mise run test
 
-# Swift フォーマット & リント
-swift format lint --strict -r Sources Tests Package.swift
-
-# 単体テスト（カバレッジ計測付きで確認する場合は ./scripts/run-coverage.sh）
-./scripts/run-tests.sh
-
-# シェルスクリプト・GitHub Actions 検証
-mise x -- shellcheck scripts/*.sh
-mise x -- jactionlint
+# 個別実行の例（全タスク一覧は mise tasks ls）
+mise run check:arch --dump-package
+mise run check:secrets
 ```

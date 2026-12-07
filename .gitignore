@@ -21,3 +21,7 @@ xcuserdata/
 *.flac
 *.aiff
 *.aac
+
+# Python
+__pycache__/
+*.py[cod]

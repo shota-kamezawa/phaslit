@@ -30,20 +30,21 @@ mise x -- lefthook install
 
 標準のローカル検証コマンド一式は [AGENTS.md](../AGENTS.md) を参照してください。ここでは背景や目的に応じた使い分けを補足します。
 
-- **ビルド確認**: `swift build`
-- **単体テスト（`./scripts/run-tests.sh`）**: Xcode 未インストール（Command Line Tools のみ）＋ Swift 6.4 系環境では Swift Build のツールチェーン選択が非決定的に揺れ、素の `swift test` が `plugin for module 'TestingMacros' not found` で断続的に失敗することがあります。テスト実行時は解決パスを明示する `./scripts/run-tests.sh` を使用してください。
-- **カバレッジ計測**: `./scripts/run-coverage.sh` で `Sources/` 配下の全体・ターゲット別・ファイル別カバレッジを集計出力できます。
-- **自動フォーマット**: 検査（`swift format lint --strict`）で指摘が出た場合は `swift format format --in-place -r Sources Tests Package.swift` で整形します。
-- **厳密なアーキテクチャ検証**: 通常は静的パーサで高速に検証する `./scripts/check-architecture.sh` を使用し、`Package.swift` 変更時など SwiftPM マニフェストを実解決して照合したい場合は `./scripts/check-architecture.sh --dump-package` を実行します。
+- **ビルド確認**: `mise run build`
+- **単体テスト（`mise run test`）**: Xcode 未インストール（Command Line Tools のみ）＋ Swift 6.4 系環境では Swift Build のツールチェーン選択が非決定的に揺れ、素の `swift test` が `plugin for module 'TestingMacros' not found` で断続的に失敗することがあります。テスト実行時は解決パスを明示する `mise run test` を使用してください。
+- **カバレッジ計測**: `mise run coverage` で `Sources/` 配下の全体・ターゲット別・ファイル別カバレッジを集計出力できます。
+- **自動フォーマット**: 検査（`mise run lint:swift`）で指摘が出た場合は `mise run format:swift` で整形します。
+- **厳密なアーキテクチャ検証**: 通常は静的パーサで高速に検証する `mise run check:arch` を使用し、`Package.swift` 変更時など SwiftPM マニフェストを実解決して照合したい場合は `mise run check:arch --dump-package` を実行します。
+- **タスク一覧**: 利用可能なタスクの一覧は `mise tasks ls` で確認できます。
 
 ## `.app` バンドルの生成と起動
 
 ```bash
 # Release 構成で build/Phaslit.app を生成（アドホック署名付き）
-./scripts/build-app.sh
+mise run build:app
 
 # Debug 構成で生成する場合
-./scripts/build-app.sh debug
+mise run build:app debug
 
 # アプリ起動
 open build/Phaslit.app
@@ -70,13 +71,13 @@ swift run phaslit-analyze --help
 
 ```bash
 # docs/images/ 配下へ再生成
-./scripts/generate-screenshots.sh
+mise run screenshots
 
 # 出力先を変更して確認したい場合
-./scripts/generate-screenshots.sh --output-dir /tmp/phaslit-screenshots
+mise run screenshots --output-dir /tmp/phaslit-screenshots
 ```
 
-通常の `./scripts/run-tests.sh` 実行時（`PHASLIT_SCREENSHOT_OUTPUT_DIR` 未指定時）はメモリ上で PNG 生成・ピクセル検証のみを行い、`docs/images/` は書き換えません。
+通常の `mise run test` 実行時（`PHASLIT_SCREENSHOT_OUTPUT_DIR` 未指定時）はメモリ上で PNG 生成・ピクセル検証のみを行い、`docs/images/` は書き換えません。
 
 ## 依存ロック・自動更新・Git フック運用
 
