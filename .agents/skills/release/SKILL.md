@@ -51,7 +51,7 @@ description: >-
    ```
 3. 整合性を検証する:
    ```bash
-   ./scripts/verify-release-version.sh X.Y.Z
+   mise run check:release-version X.Y.Z
    ```
 4. 差分を確認し、署名付きコミットを作成して push し、Draft PR を作成する:
    - コミットメッセージ例: `chore: vX.Y.Z リリースに向けてバージョンを更新`

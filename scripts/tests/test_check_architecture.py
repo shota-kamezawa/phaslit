@@ -1,0 +1,252 @@
+from __future__ import annotations
+
+import io
+import os
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+
+from _loader import load_script_module
+
+arch = load_script_module("check_architecture", "check-architecture.py")
+
+
+class TokenizeSwiftTests(unittest.TestCase):
+    def test_skips_comments_and_parses_string_variants(self) -> None:
+        source = (
+            "// line comment\n"
+            "/* outer /* nested */ still comment */\n"
+            'let a = "hello\\nworld"\n'
+            'let b = #"raw "quote" text"#\n'
+            'let c = """\nmulti\nline\n"""\n'
+        )
+        tokens = arch.tokenize_swift(source)
+        strings = [tok.value for tok in tokens if tok.kind == "STRING"]
+        self.assertEqual(strings, ["hellonworld", 'raw "quote" text', "\nmulti\nline\n"])
+
+    def test_unclosed_block_comment_raises(self) -> None:
+        with self.assertRaises(arch.PackageParseError):
+            arch.tokenize_swift("/* unclosed /* nested */")
+
+    def test_unclosed_string_literal_raises(self) -> None:
+        with self.assertRaises(arch.PackageParseError):
+            arch.tokenize_swift('let x = "unclosed')
+
+
+class ParseTargetsStaticTests(unittest.TestCase):
+    def test_parses_targets_and_dependency_forms(self) -> None:
+        manifest = """\
+// swift-tools-version: 6.0
+import PackageDescription
+
+let package = Package(
+    name: "Sample",
+    targets: [
+        .target(
+            name: "CPhaslitAtomics",
+            path: "Sources/Core/CPhaslitAtomics"
+        ),
+        .target(
+            name: "PhaslitDSP",
+            dependencies: [
+                "CPhaslitAtomics",
+                .target(name: "ExtraTarget"),
+                .byName(name: "ByNameTarget"),
+                .product(name: "Prod", package: "Pkg"),
+            ],
+            path: "Sources/Core/PhaslitDSP"
+        ),
+        .executableTarget(
+            name: "PhaslitBenchmark",
+            dependencies: ["PhaslitDSP"]
+        ),
+        .testTarget(
+            name: "PhaslitDSPTests",
+            dependencies: ["PhaslitDSP"]
+        ),
+    ]
+)
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "Package.swift").write_text(manifest, encoding="utf-8")
+            targets = arch.parse_targets_static(tmp)
+
+        self.assertEqual([t.name for t in targets], [
+            "CPhaslitAtomics",
+            "PhaslitDSP",
+            "PhaslitBenchmark",
+            "PhaslitDSPTests",
+        ])
+        self.assertEqual(
+            targets[1].dependencies,
+            ("CPhaslitAtomics", "ExtraTarget", "ByNameTarget", "product:Pkg/Prod"),
+        )
+        self.assertEqual(targets[2].path, "Sources/PhaslitBenchmark")
+        self.assertEqual(targets[3].path, "Tests/PhaslitDSPTests")
+
+    def test_missing_manifest_raises(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(arch.PackageParseError):
+                arch.parse_targets_static(tmp)
+
+
+class CheckTargetDependenciesTests(unittest.TestCase):
+    def _create_target_dirs(self, root: Path, targets: list[arch.ParsedTarget]) -> None:
+        for target in targets:
+            if target.kind != "testTarget":
+                (root / target.path).mkdir(parents=True, exist_ok=True)
+
+    def test_valid_subset_passes(self) -> None:
+        targets = [
+            arch.ParsedTarget("CPhaslitAtomics", "target", "Sources/Core/CPhaslitAtomics", ()),
+            arch.ParsedTarget(
+                "PhaslitDSP",
+                "target",
+                "Sources/Core/PhaslitDSP",
+                ("CPhaslitAtomics",),
+            ),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            self._create_target_dirs(Path(tmp), targets)
+            violations, count = arch.check_target_dependencies(tmp, targets)
+        self.assertEqual(violations, [])
+        self.assertEqual(count, 2)
+
+    def test_detects_dependency_and_layout_violations(self) -> None:
+        targets = [
+            arch.ParsedTarget("CPhaslitAtomics", "target", "Sources/Core/CPhaslitAtomics", ()),
+            arch.ParsedTarget(
+                "PhaslitDSP",
+                "target",
+                "Sources/Core/PhaslitDSP",
+                ("PhaslitApp",),  # reverse layer dependency
+            ),
+            arch.ParsedTarget(
+                "PhaslitLiveCapture",
+                "target",
+                "Sources/Audio/PhaslitLiveCapture",
+                ("PhaslitFilePlayback",),  # cross audio slice dependency
+            ),
+            arch.ParsedTarget(
+                "PhaslitCoreAudioHAL",
+                "target",
+                "Sources/Audio/PhaslitCoreAudioHAL",
+                ("PhaslitLiveCapture",),  # HAL -> slice reverse dependency
+            ),
+            arch.ParsedTarget(
+                "PhaslitApplication",
+                "target",
+                "Sources/Application/PhaslitApplication",
+                ("CPhaslitAtomics",),  # Application -> Atomics direct dependency
+            ),
+            arch.ParsedTarget(
+                "PhaslitApp",
+                "executableTarget",
+                "Sources/Presentation/PhaslitApp",
+                ("PhaslitLiveCapture",),  # Presentation -> Audio direct dependency
+            ),
+            arch.ParsedTarget(
+                "UnknownTarget",
+                "target",
+                "Sources/Core/UnknownTarget",
+                (),
+            ),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._create_target_dirs(root, targets)
+            (root / "Sources" / "InvalidLayer").mkdir(parents=True)
+            (root / "Sources" / "Core" / "UnregisteredDir").mkdir(parents=True)
+            violations, _ = arch.check_target_dependencies(tmp, targets)
+
+        joined = "\n".join(violations)
+        self.assertIn("下位レイヤーから上位レイヤーへの逆依存", joined)
+        self.assertIn("Audio 機能スライス間の横参照は禁止されています", joined)
+        self.assertIn("Audio 共通 HAL から Audio 機能スライスへの逆依存は禁止されています", joined)
+        self.assertIn("Application 層から CPhaslitAtomics への直依存は禁止されています", joined)
+        self.assertIn("Presentation 層から Audio 層 / CPhaslitAtomics への直依存は禁止されています", joined)
+        self.assertIn("未登録の本番ターゲット `UnknownTarget`", joined)
+        self.assertIn("scripts/check-architecture.py", joined)
+        self.assertIn("未定義のレイヤーディレクトリ", joined)
+        self.assertIn("未登録のディレクトリ", joined)
+
+
+class CheckForbiddenImportsTests(unittest.TestCase):
+    def test_ignores_comments_and_strings_and_detects_real_imports(self) -> None:
+        swift_code = """\
+// import SwiftUI
+/* import AppKit /* nested import AVFoundation */ */
+let fake = "import CoreAudio"
+let raw = #"import AVFAudio"#
+@preconcurrency private import SwiftUI; import struct Foundation.URL
+import AudioToolbox
+"""
+        c_code = """\
+// #include <SwiftUI/SwiftUI.h>
+/* @import AppKit; */
+#include <CoreAudio/CoreAudio.h>
+@import AVFoundation;
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            dsp_dir = Path(tmp, "Sources/Core/PhaslitDSP")
+            dsp_dir.mkdir(parents=True)
+            (dsp_dir / "Sample.swift").write_text(swift_code, encoding="utf-8")
+            (dsp_dir / "Bridge.m").write_text(c_code, encoding="utf-8")
+
+            violations = arch.check_forbidden_imports(tmp)
+
+        joined = "\n".join(violations)
+        self.assertIn("Sample.swift:5: 禁止されたフレームワーク `SwiftUI`", joined)
+        self.assertIn("Sample.swift:6: 禁止されたフレームワーク `AudioToolbox`", joined)
+        self.assertIn("Bridge.m:3: 禁止されたフレームワーク `CoreAudio`", joined)
+        self.assertIn("Bridge.m:4: 禁止されたフレームワーク `AVFoundation`", joined)
+        self.assertNotIn("AppKit", joined)
+        self.assertNotIn("AVFAudio", joined)
+
+
+class CheckDocBudgetsTests(unittest.TestCase):
+    def test_passes_within_budget_and_skips_optional_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "AGENTS.md").write_text("# Agents\nOK\n", encoding="utf-8")
+            violations, summaries = arch.check_doc_budgets(tmp)
+
+        self.assertEqual(violations, [])
+        self.assertTrue(any("AGENTS.md: 2/80 lines" in s for s in summaries))
+        self.assertTrue(any("docs/architecture.md: skipped" in s for s in summaries))
+
+    def test_detects_missing_required_and_exceeded_budgets(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            violations, _ = arch.check_doc_budgets(tmp)
+        self.assertEqual(len(violations), 1)
+        self.assertIn("必須ドキュメントが見つかりません", violations[0])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            too_long = "\n".join(["a" * 50] * 85)
+            Path(tmp, "AGENTS.md").write_text(too_long, encoding="utf-8")
+            violations, _ = arch.check_doc_budgets(tmp)
+        self.assertEqual(len(violations), 1)
+        self.assertIn("行数 85 > 上限 80", violations[0])
+        self.assertIn("文字数", violations[0])
+
+
+class MainEntrypointTests(unittest.TestCase):
+    def test_real_repository_passes(self) -> None:
+        repo_root = Path(__file__).resolve().parent.parent.parent
+        stdout_buf = io.StringIO()
+        stderr_buf = io.StringIO()
+        with redirect_stdout(stdout_buf), redirect_stderr(stderr_buf):
+            code = arch.main(["--root", str(repo_root)])
+        self.assertEqual(code, 0, msg=stderr_buf.getvalue())
+        self.assertIn("OK: architecture checks passed", stdout_buf.getvalue())
+
+    def test_nonexistent_root_returns_error(self) -> None:
+        stderr_buf = io.StringIO()
+        with redirect_stderr(stderr_buf):
+            code = arch.main(["--root", os.path.join(tempfile.gettempdir(), "phaslit-does-not-exist-xyz")])
+        self.assertEqual(code, 1)
+        self.assertIn("does not exist", stderr_buf.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

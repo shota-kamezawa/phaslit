@@ -10,9 +10,8 @@ Closes #
 
 ## 検証結果
 
-- [ ] `./scripts/check-compliance.sh`
-- [ ] `swift format lint --strict -r Sources Tests Package.swift`
-- [ ] `./scripts/run-tests.sh`
+- [ ] `mise run check`
+- [ ] `mise run test`
 
 ## 規約・権利・ライセンス チェックリスト
 

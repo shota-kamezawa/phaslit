@@ -2,27 +2,30 @@ pre-commit:
   parallel: true
   commands:
     architecture:
-      run: ./scripts/check-architecture.sh
+      run: mise run check:arch
     compliance:
-      run: ./scripts/check-compliance.sh --staged
+      run: mise run check:compliance --staged
     gitleaks:
-      run: mise x -- gitleaks git --pre-commit --staged --redact --verbose
+      run: mise run check:secrets --pre-commit --staged
     jactionlint:
       glob: ".github/**"
-      run: mise x -- jactionlint
+      run: mise run lint:actions
+    script-test:
+      glob: "scripts/**/*.py"
+      run: mise run test:scripts
     shellcheck:
       glob: "*.sh"
-      run: mise x -- shellcheck {staged_files}
+      run: mise run lint:shell {staged_files}
     swift-format:
       glob: "*.swift"
-      run: swift format lint --strict {staged_files}
+      run: mise run lint:swift {staged_files}
     unit-test:
       glob: "*.swift"
-      run: ./scripts/run-tests.sh
+      run: mise run test
 
 pre-push:
   commands:
     build:
-      run: swift build
+      run: mise run build
     bundle-smoke:
-      run: ./scripts/build-app.sh debug
+      run: mise run build:app debug

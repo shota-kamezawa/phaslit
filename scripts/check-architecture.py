@@ -1,70 +1,24 @@
-#!/usr/bin/env bash
-set -euo pipefail
+#!/usr/bin/env python3
+"""Lightweight architecture checks for Phaslit (zero external dependencies).
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
-
-TARGET_ROOT="${ROOT_DIR}"
-USE_DUMP_PACKAGE=0
-
-while [[ $# -gt 0 ]]; do
-    case "$1" in
-        --root)
-            if [[ $# -lt 2 ]]; then
-                echo "Error: --root requires a directory path." >&2
-                exit 2
-            fi
-            TARGET_ROOT="$2"
-            shift 2
-            ;;
-        --dump-package)
-            USE_DUMP_PACKAGE=1
-            shift
-            ;;
-        -h|--help)
-            cat <<'EOF'
-Usage: ./scripts/check-architecture.sh [--root <dir>] [--dump-package]
-
-Lightweight architecture checks for Phaslit (zero external dependencies):
+Checks:
   1. Target layout & dependency matrix check against Package.swift.
   2. Layer-specific forbidden framework import check under Sources/.
   3. Documentation 2-axis budget check (max lines + max total characters):
      - AGENTS.md: max 80 lines / 3,500 chars (required)
      - docs/architecture.md: max 200 lines / 8,000 chars (checked when present)
+"""
 
-Options:
-  --root <dir>     Inspect the specified repository root instead of the default workspace.
-  --dump-package   Resolve targets via `swift package dump-package` instead of the built-in static parser.
-  -h, --help       Show this help message.
-EOF
-            exit 0
-            ;;
-        *)
-            echo "Error: Unknown argument: $1" >&2
-            echo "Usage: $0 [--root <dir>] [--dump-package]" >&2
-            exit 2
-            ;;
-    esac
-done
+from __future__ import annotations
 
-if ! command -v python3 >/dev/null 2>&1; then
-    echo "Error: python3 is required to run architecture checks." >&2
-    exit 1
-fi
-
-if [[ ! -d "${TARGET_ROOT}" ]]; then
-    echo "Error: Target root directory does not exist: ${TARGET_ROOT}" >&2
-    exit 1
-fi
-
-python3 - "${TARGET_ROOT}" "${USE_DUMP_PACKAGE}" <<'PY'
+import argparse
 import json
 import os
 import re
 import subprocess
 import sys
 from dataclasses import dataclass
-
+from pathlib import Path
 
 LAYER_RANK: dict[str, int] = {
     "Core": 0,
@@ -449,7 +403,9 @@ def parse_targets_static(root_dir: str) -> list[ParsedTarget]:
             pkg_open_idx = idx + 1
             break
     if pkg_open_idx == -1:
-        raise PackageParseError("Could not find `Package(...)` declaration in Package.swift")
+        raise PackageParseError(
+            "Could not find `Package(...)` declaration in Package.swift"
+        )
 
     pkg_close_idx = find_matching_delim(tokens, pkg_open_idx, "(", ")")
     pkg_args = parse_labeled_args(tokens[pkg_open_idx + 1 : pkg_close_idx])
@@ -462,7 +418,9 @@ def parse_targets_static(root_dir: str) -> list[ParsedTarget]:
         or targets_toks[-1].kind != "PUNCT"
         or targets_toks[-1].value != "]"
     ):
-        raise PackageParseError("Could not parse `targets: [...]` array in Package.swift")
+        raise PackageParseError(
+            "Could not parse `targets: [...]` array in Package.swift"
+        )
 
     parsed: list[ParsedTarget] = []
     for entry in split_top_level_commas(targets_toks[1:-1]):
@@ -488,7 +446,8 @@ def parse_targets_static(root_dir: str) -> list[ParsedTarget]:
         name_toks = target_args.get("name")
         if not name_toks or len(name_toks) != 1 or name_toks[0].kind != "STRING":
             raise PackageParseError(
-                f"Target `.{target_kind}` at Package.swift:{entry[0].line} is missing a string literal `name`"
+                f"Target `.{target_kind}` at Package.swift:{entry[0].line} "
+                "is missing a string literal `name`"
             )
         target_name = name_toks[0].value
 
@@ -540,7 +499,9 @@ def parse_targets_dump_package(root_dir: str) -> list[ParsedTarget]:
             text=True,
         )
     except OSError as exc:
-        raise PackageParseError(f"Failed to invoke `swift package dump-package`: {exc}") from exc
+        raise PackageParseError(
+            f"Failed to invoke `swift package dump-package`: {exc}"
+        ) from exc
     except subprocess.CalledProcessError as exc:
         stderr = (exc.stderr or "").strip()
         raise PackageParseError(
@@ -550,7 +511,9 @@ def parse_targets_dump_package(root_dir: str) -> list[ParsedTarget]:
     try:
         manifest = json.loads(proc.stdout)
     except ValueError as exc:
-        raise PackageParseError(f"Invalid JSON from `swift package dump-package`: {exc}") from exc
+        raise PackageParseError(
+            f"Invalid JSON from `swift package dump-package`: {exc}"
+        ) from exc
 
     kind_map = {
         "regular": "target",
@@ -567,7 +530,9 @@ def parse_targets_dump_package(root_dir: str) -> list[ParsedTarget]:
         name = item.get("name")
         raw_type = item.get("type", "regular")
         if not name:
-            raise PackageParseError("Encountered target without `name` in dump-package JSON")
+            raise PackageParseError(
+                "Encountered target without `name` in dump-package JSON"
+            )
 
         kind = kind_map.get(raw_type, raw_type)
         raw_path = item.get("path")
@@ -664,7 +629,7 @@ def check_target_dependencies(
         if spec is None:
             violations.append(
                 f"[dependency] 未登録の本番ターゲット `{name}` (path: `{target.path}`) が検出されました。"
-                "新ターゲットを追加する場合は scripts/check-architecture.sh の許可マトリクスを更新してください"
+                "新ターゲットを追加する場合は scripts/check-architecture.py の許可マトリクスを更新してください"
             )
             continue
 
@@ -744,9 +709,7 @@ SWIFT_IMPORT_RE = re.compile(
 C_INCLUDE_RE = re.compile(
     r'^\s*#\s*(?:include|import)\s*[<"]([A-Za-z_][A-Za-z0-9_]*)[/.>"]'
 )
-OBJC_AT_IMPORT_RE = re.compile(
-    r"^\s*@import\s+([A-Za-z_][A-Za-z0-9_]*)"
-)
+OBJC_AT_IMPORT_RE = re.compile(r"^\s*@import\s+([A-Za-z_][A-Za-z0-9_]*)")
 
 
 def strip_swift_comments_and_strings(source: str) -> str:
@@ -959,14 +922,46 @@ def check_doc_budgets(root_dir: str) -> tuple[list[str], list[str]]:
 
 
 # ---------------------------------------------------------------------------
-# Main entrypoint
+# CLI & main entrypoint
 # ---------------------------------------------------------------------------
 
 
-def main() -> int:
-    root_dir = os.path.abspath(sys.argv[1])
-    use_dump_package = sys.argv[2] == "1"
+def build_arg_parser(default_root: Path) -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="scripts/check-architecture.py",
+        description=(
+            "Lightweight architecture checks for Phaslit (zero external dependencies): "
+            "target dependency matrix, layer-specific forbidden framework imports, "
+            "and documentation 2-axis budgets."
+        ),
+    )
+    parser.add_argument(
+        "--root",
+        default=str(default_root),
+        metavar="<dir>",
+        help="Inspect the specified repository root instead of the default workspace.",
+    )
+    parser.add_argument(
+        "--dump-package",
+        action="store_true",
+        help="Resolve targets via `swift package dump-package` instead of the built-in static parser.",
+    )
+    return parser
 
+
+def main(argv: list[str] | None = None) -> int:
+    default_root = Path(__file__).resolve().parent.parent
+    args = build_arg_parser(default_root).parse_args(argv)
+
+    root_dir = os.path.abspath(args.root)
+    if not os.path.isdir(root_dir):
+        print(
+            f"Error: Target root directory does not exist: {args.root}",
+            file=sys.stderr,
+        )
+        return 1
+
+    use_dump_package = bool(args.dump_package)
     all_violations: list[str] = []
     target_count = 0
 
@@ -976,7 +971,9 @@ def main() -> int:
             if use_dump_package
             else parse_targets_static(root_dir)
         )
-        dep_violations, target_count = check_target_dependencies(root_dir, parsed_targets)
+        dep_violations, target_count = check_target_dependencies(
+            root_dir, parsed_targets
+        )
         all_violations.extend(dep_violations)
     except PackageParseError as exc:
         all_violations.append(f"[dependency] Package.swift の解析に失敗しました: {exc}")
@@ -1005,4 +1002,3 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
-PY

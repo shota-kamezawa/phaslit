@@ -1,7 +1,7 @@
 <!--
 役割: Phaslit の構造地図（レイヤー・ターゲット依存・機能スライス索引・重要不変条件）。
 Non-Goals: 個別関数カタログ、細かい実装手続き、時系列の変更履歴は書かない。
-メンテナンス原則: 追記ではなく置換（Replace, don't append）。2 軸バジェット上限 200 行 / 8,000 文字以内を維持する（./scripts/check-architecture.sh で機械検証）。
+メンテナンス原則: 追記ではなく置換（Replace, don't append）。2 軸バジェット上限 200 行 / 8,000 文字以内を維持する（mise run check:arch で機械検証）。
 -->
 
 # Phaslit アーキテクチャ
@@ -59,9 +59,9 @@ flowchart TB
     PhaslitDSP --> CPhaslitAtomics
 ```
 
-> 実線は `Package.swift` の現行依存、破線は `scripts/check-architecture.sh` 上で許可される依存（`PhaslitInputMonitor` は低遅延ダイレクトパス構成のため現行未使用）。
+> 実線は `Package.swift` の現行依存、破線は `scripts/check-architecture.py` 上で許可される依存（`PhaslitInputMonitor` は低遅延ダイレクトパス構成のため現行未使用）。
 
-### 機械強制される境界規則（`scripts/check-architecture.sh`）
+### 機械強制される境界規則（`mise run check:arch` / `scripts/check-architecture.py`）
 
 - **ディレクトリ規約**: 本番ターゲットはすべて `Sources/<Layer>/<Target>` に配置し、`Package.swift` 定義と完全一致させる（全 9 ターゲット、Swift 6 `package` 修飾子で境界を強制）。
 - **禁止依存**: 下位層→上位層への逆依存、`Audio` 機能スライス間の横参照、`PhaslitCoreAudioHAL`→`Audio` スライスへの逆依存、`Presentation`→`Audio` / `CPhaslitAtomics` および `Application`→`CPhaslitAtomics` の直依存を禁止。

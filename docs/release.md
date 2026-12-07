@@ -28,7 +28,7 @@ Phaslit のバージョニング規約と、GitHub Actions（[`.github/workflows
 
 1. **バージョン更新 PR の作成・マージ**: [`Resources/Info.plist`](../Resources/Info.plist) を更新して整合性を確認し、PR 経由で `main` へマージします。
    ```bash
-   ./scripts/verify-release-version.sh X.Y.Z
+   mise run check:release-version X.Y.Z
    ```
 2. **`Release` ワークフローの実行**: `main` ブランチから [`.github/workflows/release.yml`](../.github/workflows/release.yml) を `workflow_dispatch` で実行します。
    ```bash

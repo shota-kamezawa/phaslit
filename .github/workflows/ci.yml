@@ -38,26 +38,22 @@ jobs:
         run: mise lock --check
 
       - name: Lint GitHub Actions & Dependabot
-        run: jactionlint
+        run: mise run lint:actions
 
       - name: Lint shell scripts with shellcheck
-        shell: bash
-        run: |
-          mapfile -d '' -t sh_files < <(find . \( -path './.git' -o -path './.build' -o -path './build' \) -prune -o -type f -name '*.sh' -print0)
-          if [ "${#sh_files[@]}" -eq 0 ]; then
-            echo "No shell scripts found; skipping shellcheck."
-            exit 0
-          fi
-          shellcheck "${sh_files[@]}"
+        run: mise run lint:shell
 
       - name: Run compliance checks
-        run: ./scripts/check-compliance.sh
+        run: mise run check:compliance
 
       - name: Run architecture checks
-        run: ./scripts/check-architecture.sh
+        run: mise run check:arch
+
+      - name: Run Python script unit tests
+        run: mise run test:scripts
 
       - name: Scan secrets with gitleaks
-        run: gitleaks git --redact --verbose
+        run: mise run check:secrets
 
   build-and-test:
     name: Build & Test (macOS)
@@ -71,6 +67,13 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Setup mise (tasks only)
+        uses: jdx/mise-action@v5.3.0
+        with:
+          install: false
+          cache: false
+          minimum_release_age: "3d"
+
       - name: Inspect Swift version
         id: swift-version
         shell: bash
@@ -80,10 +83,10 @@ jobs:
           echo "hash=${VERSION_HASH}" >> "${GITHUB_OUTPUT}"
 
       - name: Format & Lint Swift sources
-        run: swift format lint --strict -r Sources Tests Package.swift
+        run: mise run --skip-tools lint:swift
 
       - name: Verify architecture against SwiftPM manifest
-        run: ./scripts/check-architecture.sh --dump-package
+        run: mise run --skip-tools check:arch --dump-package
 
       - name: Cache SwiftPM build artifacts
         uses: actions/cache@v6.1.0
@@ -94,13 +97,13 @@ jobs:
             ${{ runner.os }}-${{ runner.arch }}-swiftpm-${{ steps.swift-version.outputs.hash }}-
 
       - name: Build
-        run: swift build
+        run: mise run --skip-tools build
 
       - name: Verify .app bundle build
-        run: ./scripts/build-app.sh debug
+        run: mise run --skip-tools build:app debug
 
       - name: Run tests with coverage
-        run: ./scripts/run-coverage.sh
+        run: mise run --skip-tools coverage
 
   ci-result:
     name: CI
