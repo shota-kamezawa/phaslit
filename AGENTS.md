@@ -39,7 +39,7 @@
 変更後は以下で規約・品質チェックを確認してください（`lefthook` の `pre-commit` および CI の `lint` / `build-and-test` でも検証されます）。
 
 ```bash
-# 静的検証・スクリプトテストの一括実行（arch / compliance / swift / shell / actions / scripts）
+# 静的検証・スクリプトテストの一括実行（compliance / arch / actions / shell / swift / scripts）
 mise run check
 
 # 単体テスト（カバレッジ計測付きで確認する場合は mise run coverage）

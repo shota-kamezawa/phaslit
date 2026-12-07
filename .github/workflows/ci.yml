@@ -37,11 +37,8 @@ jobs:
       - name: Verify mise.lock
         run: mise lock --check
 
-      - name: Lint GitHub Actions & Dependabot
-        run: mise run lint:actions
-
-      - name: Lint shell scripts with shellcheck
-        run: mise run lint:shell
+      - name: Scan secrets with gitleaks
+        run: mise run check:secrets
 
       - name: Run compliance checks
         run: mise run check:compliance
@@ -49,11 +46,14 @@ jobs:
       - name: Run architecture checks
         run: mise run check:arch
 
+      - name: Lint GitHub Actions & Dependabot
+        run: mise run lint:actions
+
+      - name: Lint shell scripts with shellcheck
+        run: mise run lint:shell
+
       - name: Run Python script unit tests
         run: mise run test:scripts
-
-      - name: Scan secrets with gitleaks
-        run: mise run check:secrets
 
   build-and-test:
     name: Build & Test (macOS)
@@ -82,11 +82,11 @@ jobs:
           VERSION_HASH="$(swift --version | shasum -a 256 | awk '{print $1}')"
           echo "hash=${VERSION_HASH}" >> "${GITHUB_OUTPUT}"
 
-      - name: Format & Lint Swift sources
-        run: mise run --skip-tools lint:swift
-
       - name: Verify architecture against SwiftPM manifest
         run: mise run --skip-tools check:arch --dump-package
+
+      - name: Format & Lint Swift sources
+        run: mise run --skip-tools lint:swift
 
       - name: Cache SwiftPM build artifacts
         uses: actions/cache@v6.1.0
