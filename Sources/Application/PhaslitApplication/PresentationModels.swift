@@ -215,6 +215,14 @@ package struct LatencyBadgePresentation: Equatable, Sendable {
                         value: PhaslitFormatting.formatLatencyMilliseconds(live.dspLatencySeconds)
                     ),
                     LatencyBreakdownRow(
+                        id: "pitch-shift",
+                        label: live.isPitchShiftActive
+                            ? "ピッチシフト (NewTimePitch)"
+                            : "ピッチシフト（バイパス中）",
+                        value: PhaslitFormatting.formatLatencyMilliseconds(live.pitchShiftLatencySeconds),
+                        isSecondary: !live.isPitchShiftActive
+                    ),
+                    LatencyBreakdownRow(
                         id: "io-buffer",
                         label: ioLabel,
                         value: PhaslitFormatting.formatLatencyMilliseconds(live.audioIOBufferLatencySeconds)

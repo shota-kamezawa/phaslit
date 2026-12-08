@@ -111,6 +111,10 @@ package final class AudioInputCoordinator: @unchecked Sendable {
         liveEngine.stop()
     }
 
+    package func setLivePitchTranspose(_ transpose: PitchTranspose) {
+        liveEngine.setPitchTranspose(transpose)
+    }
+
     // MARK: - File Playback
 
     /// Loads `url`, stopping live capture and switching to file playback on success.

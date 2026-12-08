@@ -148,6 +148,12 @@ struct AudioInputCoordinatorTests {
         coordinator.setFilePitchTranspose(PitchTranspose(semitones: -4))
         #expect(coordinator.fileEngine.pitchTranspose == PitchTranspose(semitones: -4))
         #expect(fileBackend.recordedTransposes == [PitchTranspose(semitones: -4)])
+        #expect(coordinator.liveEngine.pitchTranspose == .zero)
+
+        coordinator.setLivePitchTranspose(PitchTranspose(semitones: 3))
+        #expect(coordinator.liveEngine.pitchTranspose == PitchTranspose(semitones: 3))
+        #expect(liveBackend.recordedTransposes == [PitchTranspose(semitones: 3)])
+        #expect(coordinator.fileEngine.pitchTranspose == PitchTranspose(semitones: -4))
 
         let loopRange = try AudioFileLoopRange(start: 1.0, end: 5.0, fileDuration: metadata.duration)
         try coordinator.setFileLoopRange(loopRange)
@@ -278,6 +284,8 @@ private final class MockCoordinatorLiveSession: AudioPassthroughSession, @unchec
 private final class MockCoordinatorLiveBackend: AudioPassthroughBackend, @unchecked Sendable {
     private let lock = NSLock()
     private var _dspConfiguration: DSPConfiguration = .standard
+    private var _pitchTranspose: PitchTranspose = .zero
+    private var _recordedTransposes: [PitchTranspose] = []
     private var _createdSessions: [MockCoordinatorLiveSession] = []
 
     var dspConfiguration: DSPConfiguration {
@@ -286,9 +294,29 @@ private final class MockCoordinatorLiveBackend: AudioPassthroughBackend, @unchec
         return _dspConfiguration
     }
 
+    var pitchTranspose: PitchTranspose {
+        lock.lock()
+        defer { lock.unlock() }
+        return _pitchTranspose
+    }
+
+    var recordedTransposes: [PitchTranspose] {
+        lock.lock()
+        defer { lock.unlock() }
+        return _recordedTransposes
+    }
+
     func updateDSPConfiguration(_ configuration: DSPConfiguration) {
         lock.lock()
         _dspConfiguration = configuration
+        lock.unlock()
+    }
+
+    func setPitchTranspose(_ transpose: PitchTranspose) {
+        let sanitized = PitchTranspose(semitones: transpose.semitones)
+        lock.lock()
+        _pitchTranspose = sanitized
+        _recordedTransposes.append(sanitized)
         lock.unlock()
     }
 

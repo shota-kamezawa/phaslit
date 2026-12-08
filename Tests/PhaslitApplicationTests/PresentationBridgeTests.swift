@@ -28,12 +28,41 @@ struct PresentationBridgeTests {
         )
         #expect(livePresentation.popoverTitle == "Phaslit 付加レイテンシー")
         #expect(livePresentation.headlineValue.hasPrefix("+"))
-        #expect(livePresentation.primaryRows.count == 2)
+        #expect(livePresentation.primaryRows.count == 3)
         #expect(livePresentation.primaryRows[0].label == "DSP (STFT 2048)")
-        #expect(livePresentation.primaryRows[1].label.contains("実測"))
-        #expect(livePresentation.primaryRows[1].label.contains("512 frames"))
+        #expect(livePresentation.primaryRows[1].id == "pitch-shift")
+        #expect(livePresentation.primaryRows[1].label == "ピッチシフト（バイパス中）")
+        #expect(livePresentation.primaryRows[1].value == "0.0 ms")
+        #expect(livePresentation.primaryRows[1].isSecondary)
+        #expect(livePresentation.primaryRows[2].label.contains("実測"))
+        #expect(livePresentation.primaryRows[2].label.contains("512 frames"))
         #expect(livePresentation.secondaryRow?.label == "出力デバイス遅延（参考）")
         #expect(livePresentation.footnote != nil)
+        #expect(livePresentation.tooltipText.contains("ピッチシフト (NewTimePitch): 0.0 ms（バイパス中）"))
+
+        let activeLivePresentation = LatencyBadgePresentation(
+            audioLatency: .liveCapture(
+                LiveCaptureLatencyMetrics(
+                    dspLatencySeconds: 2048.0 / 48_000.0,
+                    audioIOBufferLatencySeconds: 1024.0 / 48_000.0,
+                    outputDeviceLatencySeconds: 480.0 / 48_000.0,
+                    sampleRate: 48_000.0,
+                    fftSize: 2048,
+                    ioBufferFrameSize: 512,
+                    isMeasured: true,
+                    pitchShiftLatencySeconds: 4096.0 / 48_000.0,
+                    isPitchShiftActive: true
+                )
+            )
+        )
+        #expect(activeLivePresentation.compactText == "+149 ms")
+        #expect(activeLivePresentation.headlineValue == "+149.3 ms")
+        #expect(activeLivePresentation.primaryRows.count == 3)
+        #expect(activeLivePresentation.primaryRows[1].label == "ピッチシフト (NewTimePitch)")
+        #expect(activeLivePresentation.primaryRows[1].value == "85.3 ms")
+        #expect(!activeLivePresentation.primaryRows[1].isSecondary)
+        #expect(activeLivePresentation.tooltipText.contains("ピッチシフト (NewTimePitch): 85.3 ms"))
+        #expect(!activeLivePresentation.tooltipText.contains("バイパス中"))
 
         let filePresentation = LatencyBadgePresentation(
             audioLatency: .filePlayback(
