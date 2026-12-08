@@ -185,6 +185,7 @@ final class MockFilePlaybackBackend: AudioFilePlaybackBackend, @unchecked Sendab
     private var currentState: AudioFilePlaybackState = .idle
     private var position: TimeInterval = 0
     private var rate: Float = AudioFilePlaybackSpeed.defaultRate
+    private var transpose: PitchTranspose = .zero
     private var activeLoopRange: AudioFileLoopRange?
     private var currentDSPConfiguration: DSPConfiguration = .standard
     private var handler: (@Sendable (AudioFilePlaybackEvent) -> Void)?
@@ -197,6 +198,7 @@ final class MockFilePlaybackBackend: AudioFilePlaybackBackend, @unchecked Sendab
     private(set) var unloadCount = 0
     private(set) var seekTargets: [TimeInterval] = []
     private(set) var recordedRates: [Float] = []
+    private(set) var recordedTransposes: [PitchTranspose] = []
     private(set) var recordedLoopRanges: [AudioFileLoopRange?] = []
     var nextLoadError: AudioFilePlaybackError?
     var nextPlayError: AudioFilePlaybackError?
@@ -237,6 +239,12 @@ final class MockFilePlaybackBackend: AudioFilePlaybackBackend, @unchecked Sendab
         return rate
     }
 
+    var pitchTranspose: PitchTranspose {
+        lock.lock()
+        defer { lock.unlock() }
+        return transpose
+    }
+
     var loopRange: AudioFileLoopRange? {
         lock.lock()
         defer { lock.unlock() }
@@ -256,7 +264,7 @@ final class MockFilePlaybackBackend: AudioFilePlaybackBackend, @unchecked Sendab
             return nil
         }
         let sampleRate = currentState.loadedFile?.sampleRate ?? 48_000.0
-        let isBypassed = AudioFilePlaybackSpeed.isDefault(rate)
+        let isBypassed = AudioFilePlaybackSpeed.isDefault(rate) && transpose.isDefault
         return AudioLatencyCalculator.filePlaybackMetrics(
             fftSize: currentDSPConfiguration.fftSize,
             sampleRate: sampleRate,
@@ -387,6 +395,14 @@ final class MockFilePlaybackBackend: AudioFilePlaybackBackend, @unchecked Sendab
         lock.lock()
         rate = clamped
         recordedRates.append(clamped)
+        lock.unlock()
+    }
+
+    func setPitchTranspose(_ newTranspose: PitchTranspose) {
+        let sanitized = PitchTranspose(semitones: newTranspose.semitones)
+        lock.lock()
+        transpose = sanitized
+        recordedTransposes.append(sanitized)
         lock.unlock()
     }
 

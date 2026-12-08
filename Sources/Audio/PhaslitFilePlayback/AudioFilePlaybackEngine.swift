@@ -70,6 +70,11 @@ package final class AudioFilePlaybackEngine: @unchecked Sendable {
         backend.playbackRate
     }
 
+    /// Pitch transposition clamped to `PitchTranspose.semitoneRange` (±12 semitones).
+    package var pitchTranspose: PitchTranspose {
+        backend.pitchTranspose
+    }
+
     /// Active A-B loop range, or `nil` when looping is disabled.
     package var loopRange: AudioFileLoopRange? {
         backend.loopRange
@@ -115,6 +120,11 @@ package final class AudioFilePlaybackEngine: @unchecked Sendable {
     /// Updates playback speed while preserving pitch. Values outside `AudioFilePlaybackSpeed.range` are clamped.
     package func setPlaybackRate(_ rate: Float) {
         backend.setPlaybackRate(rate)
+    }
+
+    /// Updates pitch transposition independently of playback speed.
+    package func setPitchTranspose(_ transpose: PitchTranspose) {
+        backend.setPitchTranspose(transpose)
     }
 
     /// Applies or clears (`nil`) the active A-B loop interval.

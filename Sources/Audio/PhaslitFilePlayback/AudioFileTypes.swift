@@ -479,6 +479,8 @@ package protocol AudioFilePlaybackBackend: AnyObject, Sendable {
     var currentTime: TimeInterval { get }
     /// Pitch-preserving playback rate clamped to `AudioFilePlaybackSpeed.range`.
     var playbackRate: Float { get }
+    /// Pitch transposition clamped to `PitchTranspose.semitoneRange` (±12 semitones).
+    var pitchTranspose: PitchTranspose { get }
     /// Active A-B loop interval, or `nil` when looping is disabled.
     var loopRange: AudioFileLoopRange? { get }
     /// Active STFT / DSP configuration used by the playback graph.
@@ -496,6 +498,8 @@ package protocol AudioFilePlaybackBackend: AnyObject, Sendable {
     func seek(to time: TimeInterval) throws
     /// Updates playback speed while preserving pitch. Values outside `AudioFilePlaybackSpeed.range` are clamped.
     func setPlaybackRate(_ rate: Float)
+    /// Updates pitch transposition independently of playback speed.
+    func setPitchTranspose(_ transpose: PitchTranspose)
     /// Applies or clears (`nil`) the active A-B loop interval.
     func setLoopRange(_ range: AudioFileLoopRange?) throws
     /// Updates the STFT / DSP configuration and reinitializes the audio graph safely if active.
@@ -507,6 +511,10 @@ package protocol AudioFilePlaybackBackend: AnyObject, Sendable {
 }
 
 extension AudioFilePlaybackBackend {
+    package var pitchTranspose: PitchTranspose {
+        .zero
+    }
+
     package var dspConfiguration: DSPConfiguration {
         DSPConfiguration()
     }
@@ -514,6 +522,8 @@ extension AudioFilePlaybackBackend {
     package var latencyMetrics: FilePlaybackLatencyMetrics? {
         nil
     }
+
+    package func setPitchTranspose(_ transpose: PitchTranspose) {}
 
     package func updateDSPConfiguration(_ configuration: DSPConfiguration) throws {}
 }
