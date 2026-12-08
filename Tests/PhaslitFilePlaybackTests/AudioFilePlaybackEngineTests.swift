@@ -1232,10 +1232,26 @@ struct AudioFilePlaybackEngineTests {
         #expect(harness.recorder.finishedCount == 0)
 
         let secondCycleWindow = 46_000..<62_000
-        let loopTone = ToneAnalysis.power(result.left, sampleRate: 48_000, frequencyHz: 1_500, range: secondCycleWindow)
-        let afterTone = ToneAnalysis.power(
-            result.left, sampleRate: 48_000, frequencyHz: 3_000, range: secondCycleWindow)
+        let loopTone = ToneAnalysis.meanFramePower(
+            result.left,
+            sampleRate: 48_000,
+            frequencyHz: 1_500,
+            range: secondCycleWindow
+        )
+        let beforeTone = ToneAnalysis.meanFramePower(
+            result.left,
+            sampleRate: 48_000,
+            frequencyHz: 600,
+            range: secondCycleWindow
+        )
+        let afterTone = ToneAnalysis.meanFramePower(
+            result.left,
+            sampleRate: 48_000,
+            frequencyHz: 3_000,
+            range: secondCycleWindow
+        )
         #expect(loopTone > 0.01)
+        #expect(ToneAnalysis.decibels(beforeTone, reference: loopTone) < -20)
         #expect(ToneAnalysis.decibels(afterTone, reference: loopTone) < -20)
     }
 
@@ -1402,13 +1418,13 @@ struct AudioFilePlaybackEngineTests {
             let result = try harness.backend.renderOffline(frames: 48_000)
             let range = 14_000..<42_000
 
-            let shiftedPower = ToneAnalysis.power(
+            let shiftedPower = ToneAnalysis.meanFramePower(
                 result.left,
                 sampleRate: 48_000,
                 frequencyHz: expectedFrequency,
                 range: range
             )
-            let originalPower = ToneAnalysis.power(
+            let originalPower = ToneAnalysis.meanFramePower(
                 result.left,
                 sampleRate: 48_000,
                 frequencyHz: baseFrequency,
@@ -1451,19 +1467,19 @@ struct AudioFilePlaybackEngineTests {
             let result = try harness.backend.renderOffline(frames: 48_000)
             let range = 14_000..<42_000
 
-            let targetPower = ToneAnalysis.power(
+            let targetPower = ToneAnalysis.meanFramePower(
                 result.left,
                 sampleRate: 48_000,
                 frequencyHz: expectedFrequency,
                 range: range
             )
-            let originalPower = ToneAnalysis.power(
+            let originalPower = ToneAnalysis.meanFramePower(
                 result.left,
                 sampleRate: 48_000,
                 frequencyHz: baseFrequency,
                 range: range
             )
-            let rateShiftedPower = ToneAnalysis.power(
+            let rateShiftedPower = ToneAnalysis.meanFramePower(
                 result.left,
                 sampleRate: 48_000,
                 frequencyHz: rateOnlyFrequency,
