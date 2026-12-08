@@ -543,12 +543,24 @@ struct ProcessTapAudioEngineTests {
         let zeroInfo = try #require(engine.pitchShiftLatencyInfo)
         #expect(zeroInfo.isActive == false)
         #expect(zeroInfo.activeLatencySeconds == 0)
+        let zeroMetrics = try #require(engine.latencyMetrics)
+        #expect(!zeroMetrics.isPitchShiftActive)
+        #expect(zeroMetrics.pitchShiftLatencySeconds == 0)
 
         engine.setPitchTranspose(PitchTranspose(semitones: -4))
         #expect(engine.pitchTranspose == PitchTranspose(semitones: -4))
         let active48k = try #require(engine.pitchShiftLatencyInfo)
         #expect(active48k.isActive == true)
         #expect(abs(active48k.activeLatencySeconds - (4096.0 / 48_000.0)) < 1e-6)
+        let activeMetrics48k = try #require(engine.latencyMetrics)
+        #expect(activeMetrics48k.isPitchShiftActive)
+        #expect(abs(activeMetrics48k.pitchShiftLatencySeconds - (4096.0 / 48_000.0)) < 1e-6)
+        #expect(
+            abs(
+                activeMetrics48k.totalAddedLatencySeconds
+                    - (zeroMetrics.totalAddedLatencySeconds + 4096.0 / 48_000.0)
+            ) < 1e-6
+        )
 
         // Output device / sample-rate reconfiguration preserves transpose and updates configured latency.
         let reconfigured = DispatchSemaphore(value: 0)
@@ -566,16 +578,23 @@ struct ProcessTapAudioEngineTests {
         let active44k = try #require(engine.pitchShiftLatencyInfo)
         #expect(active44k.isActive == true)
         #expect(abs(active44k.activeLatencySeconds - (4096.0 / 44_100.0)) < 1e-6)
+        let activeMetrics44k = try #require(engine.latencyMetrics)
+        #expect(activeMetrics44k.isPitchShiftActive)
+        #expect(abs(activeMetrics44k.pitchShiftLatencySeconds - (4096.0 / 44_100.0)) < 1e-6)
 
         // DSPConfiguration reinitialization also preserves transpose.
         try engine.updateDSPConfiguration(.lowLatency)
         #expect(engine.pitchTranspose == PitchTranspose(semitones: -4))
         #expect(engine.pitchShiftLatencyInfo?.isActive == true)
+        #expect(engine.latencyMetrics?.isPitchShiftActive == true)
 
         engine.setPitchTranspose(.zero)
         let bypassedInfo = try #require(engine.pitchShiftLatencyInfo)
         #expect(bypassedInfo.isActive == false)
         #expect(bypassedInfo.activeLatencySeconds == 0)
+        let resetMetrics = try #require(engine.latencyMetrics)
+        #expect(!resetMetrics.isPitchShiftActive)
+        #expect(resetMetrics.pitchShiftLatencySeconds == 0)
 
         engine.stop()
         #expect(engine.pitchShiftLatencyInfo == nil)
@@ -700,7 +719,7 @@ private final class MockSessionMonitorFactory: AudioSessionMonitorFactory, @unch
 
 private final class MockPassthroughSession: AudioPassthroughSession, @unchecked Sendable {
     let outputDevice: AudioOutputDevice
-    let latencyMetrics: LiveCaptureLatencyMetrics?
+    private let dspConfiguration: DSPConfiguration
     private let pitchControlStore: PitchShiftControlStore
     private let lock = NSLock()
     private var _teardownCount = 0
@@ -709,6 +728,22 @@ private final class MockPassthroughSession: AudioPassthroughSession, @unchecked 
         lock.lock()
         defer { lock.unlock() }
         return _teardownCount
+    }
+
+    var latencyMetrics: LiveCaptureLatencyMetrics? {
+        let rate = outputDevice.sampleRate > 0 ? outputDevice.sampleRate : 48_000.0
+        let snapshot = pitchControlStore.load()
+        return LiveCaptureLatencyMetrics(
+            dspLatencySeconds: dspConfiguration.latencySeconds(at: rate),
+            audioIOBufferLatencySeconds: 1096.0 / rate,
+            outputDeviceLatencySeconds: 494.0 / rate,
+            sampleRate: rate,
+            fftSize: dspConfiguration.fftSize,
+            ioBufferFrameSize: 512,
+            isMeasured: true,
+            pitchShiftLatencySeconds: 4096.0 / rate,
+            isPitchShiftActive: !snapshot.isBypassed
+        )
     }
 
     var pitchShiftLatencyInfo: LivePitchShiftLatencyInfo? {
@@ -726,17 +761,8 @@ private final class MockPassthroughSession: AudioPassthroughSession, @unchecked 
         pitchControlStore: PitchShiftControlStore = PitchShiftControlStore()
     ) {
         self.outputDevice = outputDevice
+        self.dspConfiguration = dspConfiguration
         self.pitchControlStore = pitchControlStore
-        let rate = outputDevice.sampleRate > 0 ? outputDevice.sampleRate : 48_000.0
-        self.latencyMetrics = LiveCaptureLatencyMetrics(
-            dspLatencySeconds: dspConfiguration.latencySeconds(at: rate),
-            audioIOBufferLatencySeconds: 1096.0 / rate,
-            outputDeviceLatencySeconds: 494.0 / rate,
-            sampleRate: rate,
-            fftSize: dspConfiguration.fftSize,
-            ioBufferFrameSize: 512,
-            isMeasured: true
-        )
     }
 
     func teardown() {

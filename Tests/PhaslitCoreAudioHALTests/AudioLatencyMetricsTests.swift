@@ -151,6 +151,105 @@ struct AudioLatencyMetricsTests {
         )
         #expect(invalid.totalAddedLatencySeconds == 0)
         #expect(!invalid.isMeasured)
+        #expect(!invalid.isPitchShiftActive)
+        #expect(invalid.pitchShiftLatencySeconds == 0)
+    }
+
+    @Test("Live capture latency tracks active pitch-shift delay, zeroes bypassed state, and clamps invalid values")
+    func liveCapturePitchShiftLatencyCalculation() {
+        let halInfo = CoreAudioDeviceLatencyInfo(
+            sampleRate: 48_000.0,
+            bufferFrameSize: 512,
+            inputDeviceLatency: 0,
+            inputSafetyOffset: 24,
+            inputStreamLatency: 0,
+            outputDeviceLatency: 69,
+            outputSafetyOffset: 48,
+            outputStreamLatency: 425
+        )
+        let measuredSnapshot = MeasuredIOLatencySnapshot(
+            ioDeltaFrames: 1096.0,
+            sampleRate: 48_000.0,
+            ioBufferFrames: 512
+        )
+        let pitchShiftDelay = 4096.0 / 48_000.0
+
+        // Bypassed pitch shift must contribute 0 even when configured lookahead latency is non-zero.
+        let bypassed = AudioLatencyCalculator.liveCaptureMetrics(
+            fftSize: 2048,
+            sampleRate: 48_000.0,
+            halInfo: halInfo,
+            measuredSnapshot: measuredSnapshot,
+            pitchShiftLatencySeconds: pitchShiftDelay,
+            isPitchShiftActive: false
+        )
+        #expect(!bypassed.isPitchShiftActive)
+        #expect(bypassed.pitchShiftLatencySeconds == 0)
+        #expect(abs(bypassed.totalAddedLatencySeconds - (3144.0 / 48_000.0)) < 1e-9)
+        #expect(abs(bypassed.estimatedEndToEndLatencySeconds - (3638.0 / 48_000.0)) < 1e-9)
+
+        // Active pitch shift adds its lookahead delay to total added and end-to-end latency.
+        let active = AudioLatencyCalculator.liveCaptureMetrics(
+            fftSize: 2048,
+            sampleRate: 48_000.0,
+            halInfo: halInfo,
+            measuredSnapshot: measuredSnapshot,
+            pitchShiftLatencySeconds: pitchShiftDelay,
+            isPitchShiftActive: true
+        )
+        #expect(active.isPitchShiftActive)
+        #expect(abs(active.pitchShiftLatencySeconds - pitchShiftDelay) < 1e-9)
+        #expect(abs(active.totalAddedLatencySeconds - (bypassed.totalAddedLatencySeconds + pitchShiftDelay)) < 1e-9)
+        #expect(
+            abs(
+                active.estimatedEndToEndLatencySeconds
+                    - (bypassed.estimatedEndToEndLatencySeconds + pitchShiftDelay)
+            ) < 1e-9
+        )
+
+        // Negative, NaN, and infinite pitch-shift latencies clamp safely to 0.
+        for badValue in [-0.05, Double.nan, Double.infinity, -Double.infinity] {
+            let sanitized = AudioLatencyCalculator.liveCaptureMetrics(
+                fftSize: 2048,
+                sampleRate: 48_000.0,
+                halInfo: halInfo,
+                measuredSnapshot: measuredSnapshot,
+                pitchShiftLatencySeconds: badValue,
+                isPitchShiftActive: true
+            )
+            #expect(sanitized.isPitchShiftActive)
+            #expect(sanitized.pitchShiftLatencySeconds == 0)
+            #expect(sanitized.totalAddedLatencySeconds.isFinite)
+            #expect(abs(sanitized.totalAddedLatencySeconds - bypassed.totalAddedLatencySeconds) < 1e-9)
+        }
+
+        // Invalid sample rate yields safe zero metrics even when pitch shift is marked active.
+        let invalidRate = AudioLatencyCalculator.liveCaptureMetrics(
+            fftSize: 2048,
+            sampleRate: 0,
+            halInfo: CoreAudioDeviceLatencyInfo(sampleRate: 0),
+            measuredSnapshot: nil,
+            pitchShiftLatencySeconds: pitchShiftDelay,
+            isPitchShiftActive: true
+        )
+        #expect(!invalidRate.isPitchShiftActive)
+        #expect(invalidRate.pitchShiftLatencySeconds == 0)
+        #expect(invalidRate.totalAddedLatencySeconds == 0)
+
+        // Direct initializer keeps default compatibility and sanitizes bypassed/invalid pitch-shift values.
+        let directBypassed = LiveCaptureLatencyMetrics(
+            dspLatencySeconds: 2048.0 / 48_000.0,
+            audioIOBufferLatencySeconds: 1096.0 / 48_000.0,
+            outputDeviceLatencySeconds: 494.0 / 48_000.0,
+            sampleRate: 48_000.0,
+            fftSize: 2048,
+            ioBufferFrameSize: 512,
+            isMeasured: true,
+            pitchShiftLatencySeconds: pitchShiftDelay,
+            isPitchShiftActive: false
+        )
+        #expect(!directBypassed.isPitchShiftActive)
+        #expect(directBypassed.pitchShiftLatencySeconds == 0)
     }
 
     @Test("File playback latency calculator zeroes bypassed TimePitch and tracks active speed changes")
