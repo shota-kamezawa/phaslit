@@ -72,7 +72,7 @@ flowchart TB
 
 | 機能領域 | 主ターゲット | エントリ型 | 対応テスト |
 | --- | --- | --- | --- |
-| ライブキャプチャ | `PhaslitLiveCapture` | `ProcessTapAudioEngine`, `CoreAudioPassthroughBackend`, `AudioProcessCatalog`（調整: `LiveCaptureController`） | `PhaslitLiveCaptureTests` |
+| ライブキャプチャ | `PhaslitLiveCapture` | `ProcessTapAudioEngine`, `CoreAudioPassthroughBackend`, `RealtimePitchShiftStage`, `AudioProcessCatalog`（調整: `LiveCaptureController`） | `PhaslitLiveCaptureTests` |
 | ファイル再生 | `PhaslitFilePlayback` | `AudioFilePlaybackEngine`, `AVAudioFilePlaybackBackend`, `SpatialIsolationAudioUnit`（調整: `FilePlaybackController`） | `PhaslitFilePlaybackTests` |
 | 入力モニター | `PhaslitInputMonitor` | `InputMonitorAudioEngine`, `CoreAudioInputMonitorBackend`, `InputMonitorControlStore`（調整: `InputMonitorViewModel`） | `PhaslitInputMonitorTests`, `PhaslitApplicationTests` |
 | 共通 HAL | `PhaslitCoreAudioHAL` | `CoreAudioHAL`, `AggregateDeviceConfiguration`, `AudioLatencyMetrics` | `PhaslitCoreAudioHALTests` |
@@ -85,9 +85,9 @@ flowchart TB
 
 ### 1. リアルタイム音声スレッド境界
 
-- Core Audio IOProc、`SpatialIsolationAudioUnit` のレンダーブロック、`StereoSTFTPipeline.process`、`SpatialIsolationProcessor.processSpectrum` は **ゼロアロケーション・ゼロロック・ゼロ Swift ARC トラフィック** で実行する。作業バッファ・FFT セットアップ・共分散状態はすべて初期化時に事前確保する。
+- Core Audio IOProc、`SpatialIsolationAudioUnit` のレンダーブロック、`StereoSTFTPipeline.process`、`SpatialIsolationProcessor.processSpectrum`、`RealtimePitchShiftStage.process` は **ゼロアロケーション・ゼロロック・ゼロ Swift ARC トラフィック** で実行する。作業バッファ・FFT セットアップ・共分散状態・ピッチシフト AU はすべて初期化時に事前確保する。
 - UI / 制御スレッドと音声スレッド間の受け渡しは `CPhaslitAtomics` の C11 アトミックプリミティブ経由の wait-free 経路のみを使用する。
-  - Seqlock: `SpatialParameterStore`（DSP パラメータ）、`InputMonitorControlStore`（モニター制御）、遅延・入力レベルスナップショット
+  - Seqlock: `SpatialParameterStore`（DSP パラメータ）、`PitchShiftControlStore`（ライブピッチシフト制御）、`InputMonitorControlStore`（モニター制御）、遅延・入力レベルスナップショット
   - SPSC トリプルバッファ: `SpatialSpectrumBuffer`（2D スペクトルフレーム）
   - 単調増加世代カウンタ: `PipelineResetHandle`（DSP リセット・デクリック要求）
 

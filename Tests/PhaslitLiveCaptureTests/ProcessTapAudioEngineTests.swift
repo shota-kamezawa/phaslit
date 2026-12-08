@@ -518,6 +518,94 @@ struct ProcessTapAudioEngineTests {
         }
         #expect(engine.dspConfiguration == .standard)
     }
+
+    @Test("Exposes pitchTranspose and pitchShiftLatencyInfo across lifecycle and automatic reinitialization")
+    func pitchTransposeAndLatencyLifecycle() throws {
+        let speakers = AudioOutputDevice(id: 10, uid: "BuiltInSpeakers", name: "Speakers", sampleRate: 48_000)
+        let headphones = AudioOutputDevice(id: 20, uid: "AirPods", name: "AirPods", sampleRate: 44_100)
+        let backend = MockPassthroughBackend(outputDevice: speakers)
+        let monitorFactory = MockSessionMonitorFactory()
+        let observedDevice = LockedBox<AudioOutputDevice?>(speakers)
+
+        let engine = ProcessTapAudioEngine(
+            backend: backend,
+            monitorFactory: monitorFactory,
+            reconfigurationDebounceInterval: 0,
+            reconfigurationRetryDelay: 0,
+            maxReconfigurationRetries: 1,
+            currentOutputDeviceProvider: { observedDevice.value }
+        )
+
+        #expect(engine.pitchTranspose == .zero)
+        #expect(engine.pitchShiftLatencyInfo == nil)
+
+        try engine.start(source: .systemAudio)
+        let zeroInfo = try #require(engine.pitchShiftLatencyInfo)
+        #expect(zeroInfo.isActive == false)
+        #expect(zeroInfo.activeLatencySeconds == 0)
+
+        engine.setPitchTranspose(PitchTranspose(semitones: -4))
+        #expect(engine.pitchTranspose == PitchTranspose(semitones: -4))
+        let active48k = try #require(engine.pitchShiftLatencyInfo)
+        #expect(active48k.isActive == true)
+        #expect(abs(active48k.activeLatencySeconds - (4096.0 / 48_000.0)) < 1e-6)
+
+        // Output device / sample-rate reconfiguration preserves transpose and updates configured latency.
+        let reconfigured = DispatchSemaphore(value: 0)
+        engine.setEventHandler { event in
+            if case .reconfigured = event {
+                reconfigured.signal()
+            }
+        }
+        backend.outputDevice = headphones
+        observedDevice.value = headphones
+        monitorFactory.monitors[0].emit(.defaultOutputDeviceChanged)
+        #expect(reconfigured.wait(timeout: .now() + 2.0) == .success)
+
+        #expect(engine.pitchTranspose == PitchTranspose(semitones: -4))
+        let active44k = try #require(engine.pitchShiftLatencyInfo)
+        #expect(active44k.isActive == true)
+        #expect(abs(active44k.activeLatencySeconds - (4096.0 / 44_100.0)) < 1e-6)
+
+        // DSPConfiguration reinitialization also preserves transpose.
+        try engine.updateDSPConfiguration(.lowLatency)
+        #expect(engine.pitchTranspose == PitchTranspose(semitones: -4))
+        #expect(engine.pitchShiftLatencyInfo?.isActive == true)
+
+        engine.setPitchTranspose(.zero)
+        let bypassedInfo = try #require(engine.pitchShiftLatencyInfo)
+        #expect(bypassedInfo.isActive == false)
+        #expect(bypassedInfo.activeLatencySeconds == 0)
+
+        engine.stop()
+        #expect(engine.pitchShiftLatencyInfo == nil)
+    }
+
+    @Test("Minimal AudioPassthroughBackend and AudioPassthroughSession stubs keep default pitchShift compatibility")
+    func minimalStubDefaultCompatibility() throws {
+        let backend = MinimalStubPassthroughBackend()
+        let engine = ProcessTapAudioEngine(backend: backend)
+
+        #expect(engine.pitchTranspose == .zero)
+        #expect(engine.pitchShiftLatencyInfo == nil)
+
+        try engine.start(source: .systemAudio)
+        #expect(engine.pitchShiftLatencyInfo == nil)
+        engine.setPitchTranspose(PitchTranspose(semitones: 3))
+        #expect(engine.pitchTranspose == .zero)
+        engine.stop()
+    }
+}
+
+private final class MinimalStubPassthroughSession: AudioPassthroughSession, @unchecked Sendable {
+    let outputDevice = AudioOutputDevice(id: 1, uid: "Stub", name: "Stub", sampleRate: 48_000)
+    func teardown() {}
+}
+
+private final class MinimalStubPassthroughBackend: AudioPassthroughBackend, @unchecked Sendable {
+    func startSession(for source: AudioCaptureSource) throws -> any AudioPassthroughSession {
+        MinimalStubPassthroughSession()
+    }
 }
 
 // MARK: - Mocks
@@ -613,6 +701,7 @@ private final class MockSessionMonitorFactory: AudioSessionMonitorFactory, @unch
 private final class MockPassthroughSession: AudioPassthroughSession, @unchecked Sendable {
     let outputDevice: AudioOutputDevice
     let latencyMetrics: LiveCaptureLatencyMetrics?
+    private let pitchControlStore: PitchShiftControlStore
     private let lock = NSLock()
     private var _teardownCount = 0
 
@@ -622,8 +711,22 @@ private final class MockPassthroughSession: AudioPassthroughSession, @unchecked 
         return _teardownCount
     }
 
-    init(outputDevice: AudioOutputDevice, dspConfiguration: DSPConfiguration = .standard) {
+    var pitchShiftLatencyInfo: LivePitchShiftLatencyInfo? {
+        let rate = outputDevice.sampleRate > 0 ? outputDevice.sampleRate : 48_000.0
+        let snapshot = pitchControlStore.load()
+        return LivePitchShiftLatencyInfo(
+            isActive: !snapshot.isBypassed,
+            configuredLatencySeconds: 4096.0 / rate
+        )
+    }
+
+    init(
+        outputDevice: AudioOutputDevice,
+        dspConfiguration: DSPConfiguration = .standard,
+        pitchControlStore: PitchShiftControlStore = PitchShiftControlStore()
+    ) {
         self.outputDevice = outputDevice
+        self.pitchControlStore = pitchControlStore
         let rate = outputDevice.sampleRate > 0 ? outputDevice.sampleRate : 48_000.0
         self.latencyMetrics = LiveCaptureLatencyMetrics(
             dspLatencySeconds: dspConfiguration.latencySeconds(at: rate),
@@ -647,6 +750,7 @@ private final class MockPassthroughBackend: AudioPassthroughBackend, @unchecked 
     private let lock = NSLock()
     private var _outputDevice: AudioOutputDevice
     private var _dspConfiguration: DSPConfiguration = .standard
+    private let pitchControlStore = PitchShiftControlStore()
     private var _createdSessions: [MockPassthroughSession] = []
     private var _nextError: (any Error)?
     private var _queuedErrors: [AudioCaptureError] = []
@@ -658,10 +762,18 @@ private final class MockPassthroughBackend: AudioPassthroughBackend, @unchecked 
         return _dspConfiguration
     }
 
+    var pitchTranspose: PitchTranspose {
+        pitchControlStore.transpose
+    }
+
     func updateDSPConfiguration(_ configuration: DSPConfiguration) {
         lock.lock()
         _dspConfiguration = configuration
         lock.unlock()
+    }
+
+    func setPitchTranspose(_ transpose: PitchTranspose) {
+        pitchControlStore.store(transpose)
     }
 
     var outputDevice: AudioOutputDevice {
@@ -732,7 +844,8 @@ private final class MockPassthroughBackend: AudioPassthroughBackend, @unchecked 
         }
         let session = MockPassthroughSession(
             outputDevice: _outputDevice,
-            dspConfiguration: _dspConfiguration
+            dspConfiguration: _dspConfiguration,
+            pitchControlStore: pitchControlStore
         )
         _createdSessions.append(session)
         return session
