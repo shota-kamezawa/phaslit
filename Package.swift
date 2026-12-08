@@ -82,7 +82,7 @@ let package = Package(
         ),
         .testTarget(
             name: "PhaslitLiveCaptureTests",
-            dependencies: ["PhaslitLiveCapture", "PhaslitCoreAudioHAL", "PhaslitDSP"]
+            dependencies: ["PhaslitLiveCapture", "PhaslitCoreAudioHAL", "PhaslitDSP", "CPhaslitAtomics"]
         ),
         .testTarget(
             name: "PhaslitFilePlaybackTests",

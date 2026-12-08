@@ -208,6 +208,41 @@ bool phaslit_atomic_input_monitor_level_try_load(
     uint32_t *out_frame_count
 );
 
+#define PHASLIT_PITCH_SHIFT_FLAG_BYPASSED (1U << 0)
+
+/// Wait-free seqlock-protected pitch shift control block backed by C11 atomics.
+///
+/// Writers serialize externally (on non-real-time threads) and publish semitone offset,
+/// bypass flags, and reset generation counter atomically using release ordering. Real-time
+/// audio readers perform a single wait-free, lock-free acquire check without spinning or allocating.
+typedef struct {
+    _Atomic uint64_t sequence;
+    _Atomic int32_t semitones;
+    _Atomic uint32_t flags;
+    _Atomic uint64_t reset_generation;
+} PhaslitAtomicPitchShiftControl;
+
+void phaslit_atomic_pitch_shift_control_init(
+    PhaslitAtomicPitchShiftControl *control,
+    int32_t semitones,
+    uint32_t flags,
+    uint64_t reset_generation
+);
+
+void phaslit_atomic_pitch_shift_control_store(
+    PhaslitAtomicPitchShiftControl *control,
+    int32_t semitones,
+    uint32_t flags,
+    uint64_t reset_generation
+);
+
+bool phaslit_atomic_pitch_shift_control_try_load(
+    const PhaslitAtomicPitchShiftControl *control,
+    int32_t *out_semitones,
+    uint32_t *out_flags,
+    uint64_t *out_reset_generation
+);
+
 #ifdef __cplusplus
 }
 #endif

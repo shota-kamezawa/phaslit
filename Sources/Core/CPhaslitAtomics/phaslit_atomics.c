@@ -369,3 +369,61 @@ bool phaslit_atomic_input_monitor_level_try_load(
     *out_frame_count = frame_count;
     return true;
 }
+
+void phaslit_atomic_pitch_shift_control_init(
+    PhaslitAtomicPitchShiftControl *control,
+    int32_t semitones,
+    uint32_t flags,
+    uint64_t reset_generation
+) {
+    atomic_init(&control->sequence, 0ULL);
+    atomic_init(&control->semitones, semitones);
+    atomic_init(&control->flags, flags);
+    atomic_init(&control->reset_generation, reset_generation);
+}
+
+void phaslit_atomic_pitch_shift_control_store(
+    PhaslitAtomicPitchShiftControl *control,
+    int32_t semitones,
+    uint32_t flags,
+    uint64_t reset_generation
+) {
+    uint64_t seq = atomic_load_explicit(&control->sequence, memory_order_relaxed);
+    // Mark write in progress (odd sequence number).
+    atomic_store_explicit(&control->sequence, seq + 1ULL, memory_order_relaxed);
+    atomic_thread_fence(memory_order_release);
+
+    atomic_store_explicit(&control->semitones, semitones, memory_order_relaxed);
+    atomic_store_explicit(&control->flags, flags, memory_order_relaxed);
+    atomic_store_explicit(&control->reset_generation, reset_generation, memory_order_relaxed);
+
+    // Publish consistent snapshot (even sequence number).
+    atomic_store_explicit(&control->sequence, seq + 2ULL, memory_order_release);
+}
+
+bool phaslit_atomic_pitch_shift_control_try_load(
+    const PhaslitAtomicPitchShiftControl *control,
+    int32_t *out_semitones,
+    uint32_t *out_flags,
+    uint64_t *out_reset_generation
+) {
+    uint64_t s1 = atomic_load_explicit(&control->sequence, memory_order_acquire);
+    if ((s1 & 1ULL) != 0ULL) {
+        return false;
+    }
+
+    int32_t semitones = atomic_load_explicit(&control->semitones, memory_order_relaxed);
+    uint32_t flags = atomic_load_explicit(&control->flags, memory_order_relaxed);
+    uint64_t reset_generation = atomic_load_explicit(&control->reset_generation, memory_order_relaxed);
+
+    atomic_thread_fence(memory_order_acquire);
+    uint64_t s2 = atomic_load_explicit(&control->sequence, memory_order_relaxed);
+    if (s1 != s2) {
+        return false;
+    }
+
+    *out_semitones = semitones;
+    *out_flags = flags;
+    *out_reset_generation = reset_generation;
+    return true;
+}
