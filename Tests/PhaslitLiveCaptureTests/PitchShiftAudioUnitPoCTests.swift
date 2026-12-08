@@ -217,21 +217,30 @@ struct PitchShiftAudioUnitPoCTests {
                         outRight.withUnsafeMutableBufferPointer { outRPtr in
                             stftLeft.withUnsafeMutableBufferPointer { midLPtr in
                                 stftRight.withUnsafeMutableBufferPointer { midRPtr in
+                                    guard let inL = inLPtr.baseAddress,
+                                        let inR = inRPtr.baseAddress,
+                                        let outL = outLPtr.baseAddress,
+                                        let outR = outRPtr.baseAddress,
+                                        let midL = midLPtr.baseAddress,
+                                        let midR = midRPtr.baseAddress
+                                    else {
+                                        return
+                                    }
                                     var offset = 0
                                     while offset < totalFrames {
                                         let count = min(blockSize, totalFrames - offset)
                                         pipeline.process(
-                                            inputLeft: inLPtr.baseAddress!.advanced(by: offset),
-                                            inputRight: inRPtr.baseAddress!.advanced(by: offset),
-                                            outputLeft: midLPtr.baseAddress!,
-                                            outputRight: midRPtr.baseAddress!,
+                                            inputLeft: inL.advanced(by: offset),
+                                            inputRight: inR.advanced(by: offset),
+                                            outputLeft: midL,
+                                            outputRight: midR,
                                             frameCount: count
                                         )
                                         let status = pitchAU.render(
-                                            inputLeft: UnsafePointer(midLPtr.baseAddress!),
-                                            inputRight: UnsafePointer(midRPtr.baseAddress!),
-                                            outputLeft: outLPtr.baseAddress!.advanced(by: offset),
-                                            outputRight: outRPtr.baseAddress!.advanced(by: offset),
+                                            inputLeft: UnsafePointer(midL),
+                                            inputRight: UnsafePointer(midR),
+                                            outputLeft: outL.advanced(by: offset),
+                                            outputRight: outR.advanced(by: offset),
                                             frameCount: count
                                         )
                                         #expect(status == noErr)
@@ -353,14 +362,20 @@ struct PitchShiftAudioUnitPoCTests {
                         inBlock[i] = Float(0.5 * cos(2.0 * Double.pi * 440.0 * Double(cursor + i) / sampleRate))
                     }
                     cursor += blockSize
-                    let status = inBlock.withUnsafeBufferPointer { inPtr in
+                    let status: OSStatus = inBlock.withUnsafeBufferPointer { inPtr in
                         outLeft.withUnsafeMutableBufferPointer { outLPtr in
                             outRight.withUnsafeMutableBufferPointer { outRPtr in
-                                harness.render(
-                                    inputLeft: inPtr.baseAddress!,
-                                    inputRight: inPtr.baseAddress!,
-                                    outputLeft: outLPtr.baseAddress!,
-                                    outputRight: outRPtr.baseAddress!,
+                                guard let inBase = inPtr.baseAddress,
+                                    let outLBase = outLPtr.baseAddress,
+                                    let outRBase = outRPtr.baseAddress
+                                else {
+                                    return kAudio_ParamError
+                                }
+                                return harness.render(
+                                    inputLeft: inBase,
+                                    inputRight: inBase,
+                                    outputLeft: outLBase,
+                                    outputRight: outRBase,
                                     frameCount: blockSize
                                 )
                             }
@@ -414,9 +429,10 @@ struct PitchShiftAudioUnitPoCTests {
                     var wetL = [Float](repeating: 0, count: count)
                     var wetR = [Float](repeating: 0, count: count)
                     cosine.withUnsafeBufferPointer { ptr in
+                        guard let base = ptr.baseAddress else { return }
                         _ = naiveAU.render(
-                            inputLeft: ptr.baseAddress!.advanced(by: offset),
-                            inputRight: ptr.baseAddress!.advanced(by: offset),
+                            inputLeft: base.advanced(by: offset),
+                            inputRight: base.advanced(by: offset),
                             outputLeft: &wetL,
                             outputRight: &wetR,
                             frameCount: count
@@ -450,9 +466,10 @@ struct PitchShiftAudioUnitPoCTests {
                 var wetR = [Float](repeating: 0, count: count)
                 if isWet || fadeIndex < fadeLength {
                     cosine.withUnsafeBufferPointer { ptr in
+                        guard let base = ptr.baseAddress else { return }
                         _ = fadeAU.render(
-                            inputLeft: ptr.baseAddress!.advanced(by: offset),
-                            inputRight: ptr.baseAddress!.advanced(by: offset),
+                            inputLeft: base.advanced(by: offset),
+                            inputRight: base.advanced(by: offset),
                             outputLeft: &wetL,
                             outputRight: &wetR,
                             frameCount: count
@@ -747,15 +764,22 @@ private final class PitchShiftAUHarness {
             right.withUnsafeBufferPointer { inRPtr in
                 outLeft.withUnsafeMutableBufferPointer { outLPtr in
                     outRight.withUnsafeMutableBufferPointer { outRPtr in
+                        guard let inL = inLPtr.baseAddress,
+                            let inR = inRPtr.baseAddress,
+                            let outL = outLPtr.baseAddress,
+                            let outR = outRPtr.baseAddress
+                        else {
+                            return
+                        }
                         var offset = 0
                         var blockIndex = 0
                         while offset < totalFrames {
                             let count = min(blockSizes[blockIndex % blockSizes.count], totalFrames - offset)
                             let status = render(
-                                inputLeft: inLPtr.baseAddress!.advanced(by: offset),
-                                inputRight: inRPtr.baseAddress!.advanced(by: offset),
-                                outputLeft: outLPtr.baseAddress!.advanced(by: offset),
-                                outputRight: outRPtr.baseAddress!.advanced(by: offset),
+                                inputLeft: inL.advanced(by: offset),
+                                inputRight: inR.advanced(by: offset),
+                                outputLeft: outL.advanced(by: offset),
+                                outputRight: outR.advanced(by: offset),
                                 frameCount: count
                             )
                             if status != noErr {
@@ -894,16 +918,24 @@ private func analyzeSpectrum(
 
     let log2n = vDSP_Length(fftSize.trailingZeroBitCount)
     let halfSize = fftSize / 2
-    let setup = vDSP_create_fftsetup(log2n, FFTRadix(kFFTRadix2))!
+    guard let setup = vDSP_create_fftsetup(log2n, FFTRadix(kFFTRadix2)) else {
+        return (0, [Double](repeating: 0, count: halfSize), sampleRate / Double(fftSize))
+    }
     defer { vDSP_destroy_fftsetup(setup) }
 
     var real = [Float](repeating: 0, count: halfSize)
     var imag = [Float](repeating: 0, count: halfSize)
     real.withUnsafeMutableBufferPointer { realPtr in
         imag.withUnsafeMutableBufferPointer { imagPtr in
-            var split = DSPSplitComplex(realp: realPtr.baseAddress!, imagp: imagPtr.baseAddress!)
+            guard let realBase = realPtr.baseAddress, let imagBase = imagPtr.baseAddress else {
+                return
+            }
+            var split = DSPSplitComplex(realp: realBase, imagp: imagBase)
             windowed.withUnsafeBufferPointer { windowPtr in
-                windowPtr.baseAddress!.withMemoryRebound(to: DSPComplex.self, capacity: halfSize) { complexPtr in
+                guard let windowBase = windowPtr.baseAddress else {
+                    return
+                }
+                windowBase.withMemoryRebound(to: DSPComplex.self, capacity: halfSize) { complexPtr in
                     vDSP_ctoz(complexPtr, 2, &split, 1, vDSP_Length(halfSize))
                 }
             }
