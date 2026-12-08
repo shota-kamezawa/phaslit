@@ -243,7 +243,9 @@ package struct LatencyBadgePresentation: Equatable, Sendable {
                     ),
                     LatencyBreakdownRow(
                         id: "time-pitch",
-                        label: file.isTimePitchActive ? "速度変換 (TimePitch)" : "速度変換（バイパス中）",
+                        label: file.isTimePitchActive
+                            ? "速度 / ピッチ変換 (TimePitch)"
+                            : "速度 / ピッチ変換（バイパス中）",
                         value: PhaslitFormatting.formatLatencyMilliseconds(file.timePitchLatencySeconds),
                         isSecondary: !file.isTimePitchActive
                     ),

@@ -49,9 +49,24 @@ struct PresentationBridgeTests {
         )
         #expect(filePresentation.popoverTitle == "出力レイテンシー")
         #expect(filePresentation.primaryRows.count == 3)
-        #expect(filePresentation.primaryRows[1].label == "速度変換（バイパス中）")
+        #expect(filePresentation.primaryRows[1].label == "速度 / ピッチ変換（バイパス中）")
         #expect(filePresentation.primaryRows[1].isSecondary)
         #expect(filePresentation.secondaryRow == nil)
+
+        let activeFilePresentation = LatencyBadgePresentation(
+            audioLatency: .filePlayback(
+                FilePlaybackLatencyMetrics(
+                    dspLatencySeconds: 2048.0 / 48_000.0,
+                    timePitchLatencySeconds: 0.085,
+                    outputPresentationLatencySeconds: 0.005,
+                    sampleRate: 48_000.0,
+                    fftSize: 2048,
+                    isTimePitchActive: true
+                )
+            )
+        )
+        #expect(activeFilePresentation.primaryRows[1].label == "速度 / ピッチ変換 (TimePitch)")
+        #expect(!activeFilePresentation.primaryRows[1].isSecondary)
 
         let monitorPresentation = LatencyBadgePresentation(
             inputMonitorLatency: InputMonitorLatencyMetrics(

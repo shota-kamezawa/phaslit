@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import PhaslitCoreAudioHAL
+import PhaslitDSP
 import PhaslitFilePlayback
 
 /// Coordinates local audio file transport, scrubbing, variable playback speed, A-B loop state,
@@ -12,6 +13,7 @@ final class FilePlaybackController {
     private(set) var currentTime: TimeInterval = 0
     private(set) var isSeeking: Bool = false
     private(set) var playbackRate: Float
+    private(set) var pitchTranspose: PitchTranspose
     private(set) var loopState = AudioFileLoopState()
 
     @ObservationIgnored var onPreparePlayback: (@MainActor () -> Void)?
@@ -21,6 +23,7 @@ final class FilePlaybackController {
     @ObservationIgnored var onPresentError: (@MainActor (any Error) -> Void)?
     @ObservationIgnored var onStateDidChange: (@MainActor () -> Void)?
     @ObservationIgnored var onPlaybackRateDidChange: (@MainActor () -> Void)?
+    @ObservationIgnored var onPitchTransposeDidChange: (@MainActor () -> Void)?
 
     @ObservationIgnored private let coordinator: AudioInputCoordinator
     @ObservationIgnored private let pollingInterval: TimeInterval
@@ -34,6 +37,7 @@ final class FilePlaybackController {
         self.pollingInterval = pollingInterval
         self.state = coordinator.fileEngine.state
         self.playbackRate = coordinator.fileEngine.playbackRate
+        self.pitchTranspose = coordinator.fileEngine.pitchTranspose
     }
 
     // MARK: - Derived State
@@ -52,6 +56,14 @@ final class FilePlaybackController {
 
     var formattedPlaybackRate: String {
         PhaslitFormatting.formatPlaybackRate(playbackRate)
+    }
+
+    var isPitchTransposeDefault: Bool {
+        pitchTranspose.isDefault
+    }
+
+    var formattedPitchTranspose: String {
+        PhaslitFormatting.formatPitchTranspose(pitchTranspose)
     }
 
     var loopPointA: TimeInterval? {
@@ -191,6 +203,25 @@ final class FilePlaybackController {
         setPlaybackRate(AudioFilePlaybackSpeed.stepped(playbackRate, by: delta))
     }
 
+    func setPitchTranspose(_ transpose: PitchTranspose) {
+        let sanitized = PitchTranspose(semitones: transpose.semitones)
+        coordinator.setFilePitchTranspose(sanitized)
+        pitchTranspose = coordinator.fileEngine.pitchTranspose
+        onPitchTransposeDidChange?()
+    }
+
+    func setPitchTranspose(semitones: Int) {
+        setPitchTranspose(PitchTranspose(semitones: semitones))
+    }
+
+    func resetPitchTranspose() {
+        setPitchTranspose(.zero)
+    }
+
+    func stepPitchTranspose(by delta: Int) {
+        setPitchTranspose(pitchTranspose.stepped(by: delta))
+    }
+
     func setLoopPointA(at time: TimeInterval? = nil) {
         guard let file = loadedAudioFile else {
             return
@@ -297,6 +328,7 @@ final class FilePlaybackController {
     func syncWithEngine(isFileMode: Bool) {
         state = coordinator.fileEngine.state
         playbackRate = coordinator.fileEngine.playbackRate
+        pitchTranspose = coordinator.fileEngine.pitchTranspose
         if state.loadedFile == nil {
             loopState.clear()
         }
@@ -417,6 +449,24 @@ extension PhaslitViewModel {
         filePlayback.formattedPlaybackRate
     }
 
+    package var filePitchTranspose: PitchTranspose {
+        get { filePlayback.pitchTranspose }
+        set { filePlayback.setPitchTranspose(newValue) }
+    }
+
+    package var filePitchTransposeSemitones: Int {
+        get { filePlayback.pitchTranspose.semitones }
+        set { filePlayback.setPitchTranspose(semitones: newValue) }
+    }
+
+    package var isFilePitchTransposeDefault: Bool {
+        filePlayback.isPitchTransposeDefault
+    }
+
+    package var formattedFilePitchTranspose: String {
+        filePlayback.formattedPitchTranspose
+    }
+
     package var loopPointA: TimeInterval? {
         filePlayback.loopPointA
     }
@@ -491,6 +541,22 @@ extension PhaslitViewModel {
 
     package func stepPlaybackRate(by delta: Float) {
         filePlayback.stepPlaybackRate(by: delta)
+    }
+
+    package func setFilePitchTranspose(_ transpose: PitchTranspose) {
+        filePlayback.setPitchTranspose(transpose)
+    }
+
+    package func setFilePitchTranspose(semitones: Int) {
+        filePlayback.setPitchTranspose(semitones: semitones)
+    }
+
+    package func resetFilePitchTranspose() {
+        filePlayback.resetPitchTranspose()
+    }
+
+    package func stepFilePitchTranspose(by delta: Int) {
+        filePlayback.stepPitchTranspose(by: delta)
     }
 
     package func setLoopPointA(at time: TimeInterval? = nil) {

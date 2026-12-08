@@ -446,6 +446,7 @@ private final class LayoutTestFileBackend: AudioFilePlaybackBackend, @unchecked 
     private let lock = NSLock()
     private var currentState: AudioFilePlaybackState = .idle
     private var currentRate: Float = AudioFilePlaybackSpeed.defaultRate
+    private var currentTranspose: PitchTranspose = .zero
     private var currentLoopRange: AudioFileLoopRange?
     private var eventHandler: (@Sendable (AudioFilePlaybackEvent) -> Void)?
 
@@ -465,6 +466,12 @@ private final class LayoutTestFileBackend: AudioFilePlaybackBackend, @unchecked 
         return currentRate
     }
 
+    var pitchTranspose: PitchTranspose {
+        lock.lock()
+        defer { lock.unlock() }
+        return currentTranspose
+    }
+
     var loopRange: AudioFileLoopRange? {
         lock.lock()
         defer { lock.unlock() }
@@ -475,11 +482,12 @@ private final class LayoutTestFileBackend: AudioFilePlaybackBackend, @unchecked 
         lock.lock()
         let playing = currentState.isPlaying
         let rate = currentRate
+        let transpose = currentTranspose
         lock.unlock()
         guard playing else {
             return nil
         }
-        let bypassed = AudioFilePlaybackSpeed.isDefault(rate)
+        let bypassed = AudioFilePlaybackSpeed.isDefault(rate) && transpose.isDefault
         return AudioLatencyCalculator.filePlaybackMetrics(
             fftSize: 2048,
             sampleRate: 48_000.0,
@@ -535,6 +543,12 @@ private final class LayoutTestFileBackend: AudioFilePlaybackBackend, @unchecked 
     func setPlaybackRate(_ rate: Float) {
         lock.lock()
         currentRate = AudioFilePlaybackSpeed.clamped(rate)
+        lock.unlock()
+    }
+
+    func setPitchTranspose(_ transpose: PitchTranspose) {
+        lock.lock()
+        currentTranspose = PitchTranspose(semitones: transpose.semitones)
         lock.unlock()
     }
 

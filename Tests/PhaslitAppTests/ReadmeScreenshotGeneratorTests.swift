@@ -486,6 +486,7 @@ private final class ScreenshotFileBackend: AudioFilePlaybackBackend, @unchecked 
     private var currentState: AudioFilePlaybackState = .idle
     private var storedTime: TimeInterval = 0
     private var storedRate: Float = AudioFilePlaybackSpeed.defaultRate
+    private var storedTranspose: PitchTranspose = .zero
     private var storedLoopRange: AudioFileLoopRange?
     private var storedConfig = DSPConfiguration()
     private var eventHandler: (@Sendable (AudioFilePlaybackEvent) -> Void)?
@@ -508,6 +509,12 @@ private final class ScreenshotFileBackend: AudioFilePlaybackBackend, @unchecked 
         return storedRate
     }
 
+    var pitchTranspose: PitchTranspose {
+        lock.lock()
+        defer { lock.unlock() }
+        return storedTranspose
+    }
+
     var loopRange: AudioFileLoopRange? {
         lock.lock()
         defer { lock.unlock() }
@@ -525,12 +532,13 @@ private final class ScreenshotFileBackend: AudioFilePlaybackBackend, @unchecked 
         let active = currentState.isPlaying
         let config = storedConfig
         let rate = storedRate
+        let transpose = storedTranspose
         lock.unlock()
 
         guard active else {
             return nil
         }
-        let isTimePitchActive = !AudioFilePlaybackSpeed.isDefault(rate)
+        let isTimePitchActive = !AudioFilePlaybackSpeed.isDefault(rate) || !transpose.isDefault
         return FilePlaybackLatencyMetrics(
             dspLatencySeconds: config.latencySeconds(at: 48_000),
             timePitchLatencySeconds: isTimePitchActive ? 0.024 : 0.0,
@@ -601,6 +609,12 @@ private final class ScreenshotFileBackend: AudioFilePlaybackBackend, @unchecked 
     func setPlaybackRate(_ rate: Float) {
         lock.lock()
         storedRate = AudioFilePlaybackSpeed.clamped(rate)
+        lock.unlock()
+    }
+
+    func setPitchTranspose(_ transpose: PitchTranspose) {
+        lock.lock()
+        storedTranspose = PitchTranspose(semitones: transpose.semitones)
         lock.unlock()
     }
 

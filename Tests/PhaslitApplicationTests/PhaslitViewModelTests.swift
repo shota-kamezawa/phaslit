@@ -1078,6 +1078,86 @@ struct PhaslitViewModelTests {
         #expect(fileBackend.recordedRates.last == 1.0)
     }
 
+    @Test("File pitch transpose controls clamp, step, reset, update latency, and stay session-scoped")
+    func filePitchTransposeControlsAndLatencyTracking() throws {
+        let settingsStore = InMemorySettingsStore()
+        let fileBackend = MockViewModelFileBackend()
+        let viewModel = PhaslitViewModel(
+            engine: ProcessTapAudioEngine(backend: MockAudioBackend()),
+            fileEngine: AudioFilePlaybackEngine(backend: fileBackend),
+            parameterStore: SpatialParameterStore(),
+            settingsStore: settingsStore,
+            processFetcher: { [] },
+            observerStarter: { _ in {} }
+        )
+        defer { viewModel.shutdown() }
+
+        #expect(viewModel.filePitchTranspose == .zero)
+        #expect(viewModel.filePitchTransposeSemitones == 0)
+        #expect(viewModel.isFilePitchTransposeDefault)
+        #expect(viewModel.formattedFilePitchTranspose == "0 半音")
+
+        viewModel.loadAudioFile(at: URL(fileURLWithPath: "/tmp/transpose.wav"))
+        viewModel.playFile()
+
+        // At 1.0x and 0 semitones, TimePitch is bypassed.
+        if case .filePlayback(let metrics) = try #require(viewModel.latencyMetrics) {
+            #expect(!metrics.isTimePitchActive)
+            #expect(metrics.timePitchLatencySeconds == 0.0)
+        } else {
+            Issue.record("Expected file playback latency metrics")
+        }
+
+        // Clamps out-of-range values and activates TimePitch even at 1.0x speed.
+        viewModel.setFilePitchTranspose(semitones: -20)
+        #expect(viewModel.filePitchTranspose == PitchTranspose(semitones: -12))
+        #expect(viewModel.formattedFilePitchTranspose == "-12 半音")
+        #expect(!viewModel.isFilePitchTransposeDefault)
+        #expect(viewModel.playbackRate == 1.0)
+        if case .filePlayback(let metrics) = try #require(viewModel.latencyMetrics) {
+            #expect(metrics.isTimePitchActive)
+            #expect(metrics.timePitchLatencySeconds > 0.0)
+        } else {
+            Issue.record("Expected active TimePitch latency metrics when transposed")
+        }
+
+        viewModel.setFilePitchTranspose(semitones: 20)
+        #expect(viewModel.filePitchTransposeSemitones == 12)
+        #expect(viewModel.formattedFilePitchTranspose == "+12 半音")
+
+        viewModel.stepFilePitchTranspose(by: -1)
+        #expect(viewModel.filePitchTransposeSemitones == 11)
+        viewModel.filePitchTransposeSemitones = -2
+        #expect(viewModel.filePitchTranspose == PitchTranspose(semitones: -2))
+        #expect(viewModel.formattedFilePitchTranspose == "-2 半音")
+
+        // Resetting transpose returns TimePitch to bypassed at 1.0x.
+        viewModel.resetFilePitchTranspose()
+        #expect(viewModel.filePitchTranspose == .zero)
+        #expect(viewModel.isFilePitchTransposeDefault)
+        #expect(fileBackend.recordedTransposes.last == .zero)
+        if case .filePlayback(let metrics) = try #require(viewModel.latencyMetrics) {
+            #expect(!metrics.isTimePitchActive)
+            #expect(metrics.timePitchLatencySeconds == 0.0)
+        } else {
+            Issue.record("Expected bypassed TimePitch latency metrics after reset")
+        }
+
+        // Setting non-zero transpose is session-scoped and not persisted into PersistedAppSettings.
+        viewModel.setFilePitchTranspose(semitones: 3)
+        let restarted = PhaslitViewModel(
+            engine: ProcessTapAudioEngine(backend: MockAudioBackend()),
+            fileEngine: AudioFilePlaybackEngine(backend: MockViewModelFileBackend()),
+            parameterStore: SpatialParameterStore(),
+            settingsStore: settingsStore,
+            restorePersistedParameters: true,
+            processFetcher: { [] },
+            observerStarter: { _ in {} }
+        )
+        defer { restarted.shutdown() }
+        #expect(restarted.filePitchTranspose == .zero)
+    }
+
     @Test("A-B loop controls manage points, validation errors, nudging, toggle, jump, clear, and reload reset")
     func abLoopViewModelControls() {
         let fileBackend = MockViewModelFileBackend()
@@ -1215,7 +1295,7 @@ struct PhaslitViewModelTests {
         #expect(PhaslitViewModel.formatCompactLatency(fileBypassed) == "出力遅延 44 ms")
         let fileBypassedBreakdown = PhaslitViewModel.formatLatencyBreakdown(fileBypassed)
         #expect(fileBypassedBreakdown.contains("DSP (STFT 2048): 42.7 ms"))
-        #expect(fileBypassedBreakdown.contains("速度変換 (TimePitch): 0.0 ms（バイパス中）"))
+        #expect(fileBypassedBreakdown.contains("速度 / ピッチ変換 (TimePitch): 0.0 ms（バイパス中）"))
         #expect(fileBypassedBreakdown.contains("出力デバイス提示遅延: 1.4 ms"))
 
         let fileTimePitch = AudioLatencyMetrics.filePlayback(
@@ -1532,11 +1612,13 @@ private final class MockViewModelFileBackend: AudioFilePlaybackBackend, @uncheck
     private var currentState: AudioFilePlaybackState = .idle
     private var position: TimeInterval = 0
     private var rate: Float = AudioFilePlaybackSpeed.defaultRate
+    private var transpose: PitchTranspose = .zero
     private var activeLoopRange: AudioFileLoopRange?
     private var currentDSPConfiguration: DSPConfiguration = .standard
     private var handler: (@Sendable (AudioFilePlaybackEvent) -> Void)?
     private var _seekTargets: [TimeInterval] = []
     private var _recordedRates: [Float] = []
+    private var _recordedTransposes: [PitchTranspose] = []
     private var _recordedLoopRanges: [AudioFileLoopRange?] = []
     private var _unloadCount = 0
 
@@ -1560,6 +1642,12 @@ private final class MockViewModelFileBackend: AudioFilePlaybackBackend, @uncheck
         return rate
     }
 
+    var pitchTranspose: PitchTranspose {
+        lock.lock()
+        defer { lock.unlock() }
+        return transpose
+    }
+
     var loopRange: AudioFileLoopRange? {
         lock.lock()
         defer { lock.unlock() }
@@ -1579,7 +1667,7 @@ private final class MockViewModelFileBackend: AudioFilePlaybackBackend, @uncheck
             return nil
         }
         let sampleRate = outputDevice.sampleRate
-        let bypassed = AudioFilePlaybackSpeed.isDefault(rate)
+        let bypassed = AudioFilePlaybackSpeed.isDefault(rate) && transpose.isDefault
         return AudioLatencyCalculator.filePlaybackMetrics(
             fftSize: currentDSPConfiguration.fftSize,
             sampleRate: sampleRate,
@@ -1606,6 +1694,12 @@ private final class MockViewModelFileBackend: AudioFilePlaybackBackend, @uncheck
         lock.lock()
         defer { lock.unlock() }
         return _recordedRates
+    }
+
+    var recordedTransposes: [PitchTranspose] {
+        lock.lock()
+        defer { lock.unlock() }
+        return _recordedTransposes
     }
 
     var recordedLoopRanges: [AudioFileLoopRange?] {
@@ -1693,6 +1787,14 @@ private final class MockViewModelFileBackend: AudioFilePlaybackBackend, @uncheck
         lock.lock()
         rate = clamped
         _recordedRates.append(clamped)
+        lock.unlock()
+    }
+
+    func setPitchTranspose(_ newTranspose: PitchTranspose) {
+        let sanitized = PitchTranspose(semitones: newTranspose.semitones)
+        lock.lock()
+        transpose = sanitized
+        _recordedTransposes.append(sanitized)
         lock.unlock()
     }
 
