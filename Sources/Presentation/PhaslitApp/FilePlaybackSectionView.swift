@@ -1,5 +1,6 @@
 import Observation
 import PhaslitApplication
+import PhaslitDSP
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -64,7 +65,7 @@ struct FilePlaybackSectionView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .center, spacing: 8) {
                 fileInfo
                 Spacer(minLength: 8)
@@ -86,6 +87,15 @@ struct FilePlaybackSectionView: View {
 
             Divider()
 
+            TransposeControlView(
+                transpose: viewModel.filePitchTranspose,
+                onChange: { viewModel.setFilePitchTranspose($0) },
+                onStep: { viewModel.stepFilePitchTranspose(by: $0) },
+                onReset: { viewModel.resetFilePitchTranspose() }
+            )
+
+            Divider()
+
             loopControlSection
 
             if viewModel.activeOutputDeviceName != nil || viewModel.latencyPresentation != nil {
@@ -103,7 +113,8 @@ struct FilePlaybackSectionView: View {
                 }
             }
         }
-        .padding(10)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
         .overlay {
@@ -181,7 +192,7 @@ struct FilePlaybackSectionView: View {
     // MARK: - Playback Speed Controls
 
     private var speedControlSection: some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
                 Label("再生速度", systemImage: "gauge.with.needle")
                     .font(.caption.weight(.medium))
@@ -270,7 +281,7 @@ struct FilePlaybackSectionView: View {
     private var loopControlSection: some View {
         let hasFile = viewModel.hasLoadedAudioFile
 
-        return VStack(alignment: .leading, spacing: 5) {
+        return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
                 Label("A-B ループ", systemImage: "repeat")
                     .font(.caption.weight(.medium))

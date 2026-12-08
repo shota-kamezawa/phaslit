@@ -162,6 +162,45 @@ enum ToneAnalysis {
         10 * log10(max(power, 1e-20) / max(reference, 1e-20))
     }
 
+    /// Averages Hann-windowed single-frequency power over contiguous `frameSize`-sample sub-windows.
+    ///
+    /// Robust to phase resets across loop boundaries and minor time-stretch frequency drift while
+    /// keeping sidelobes well below -31 dB for nearby frequencies.
+    static func meanFramePower(
+        _ samples: [Float],
+        sampleRate: Double,
+        frequencyHz: Double,
+        range: Range<Int>,
+        frameSize: Int = 2_048
+    ) -> Double {
+        guard frameSize > 0, range.count >= frameSize else {
+            return power(samples, sampleRate: sampleRate, frequencyHz: frequencyHz, range: range)
+        }
+        let invLength = 2.0 * Double.pi / Double(frameSize)
+        var total = 0.0
+        var count = 0
+        var cursor = range.lowerBound
+        while cursor + frameSize <= range.upperBound {
+            var sinSum = 0.0
+            var cosSum = 0.0
+            var weightSum = 0.0
+            for local in 0..<frameSize {
+                let weight = 0.5 * (1.0 - cos(invLength * Double(local)))
+                let sampleIndex = cursor + local
+                let phase = 2.0 * Double.pi * frequencyHz * Double(sampleIndex) / sampleRate
+                let value = Double(samples[sampleIndex]) * weight
+                sinSum += value * sin(phase)
+                cosSum += value * cos(phase)
+                weightSum += weight
+            }
+            let amplitude = 2.0 * (sinSum * sinSum + cosSum * cosSum).squareRoot() / max(weightSum, 1e-12)
+            total += amplitude * amplitude
+            count += 1
+            cursor += frameSize
+        }
+        return count > 0 ? total / Double(count) : 0.0
+    }
+
     static func peak(_ samples: [Float], range: Range<Int>) -> Float {
         samples[range].reduce(0) { max($0, abs($1)) }
     }
@@ -185,6 +224,7 @@ final class MockFilePlaybackBackend: AudioFilePlaybackBackend, @unchecked Sendab
     private var currentState: AudioFilePlaybackState = .idle
     private var position: TimeInterval = 0
     private var rate: Float = AudioFilePlaybackSpeed.defaultRate
+    private var transpose: PitchTranspose = .zero
     private var activeLoopRange: AudioFileLoopRange?
     private var currentDSPConfiguration: DSPConfiguration = .standard
     private var handler: (@Sendable (AudioFilePlaybackEvent) -> Void)?
@@ -197,6 +237,7 @@ final class MockFilePlaybackBackend: AudioFilePlaybackBackend, @unchecked Sendab
     private(set) var unloadCount = 0
     private(set) var seekTargets: [TimeInterval] = []
     private(set) var recordedRates: [Float] = []
+    private(set) var recordedTransposes: [PitchTranspose] = []
     private(set) var recordedLoopRanges: [AudioFileLoopRange?] = []
     var nextLoadError: AudioFilePlaybackError?
     var nextPlayError: AudioFilePlaybackError?
@@ -237,6 +278,12 @@ final class MockFilePlaybackBackend: AudioFilePlaybackBackend, @unchecked Sendab
         return rate
     }
 
+    var pitchTranspose: PitchTranspose {
+        lock.lock()
+        defer { lock.unlock() }
+        return transpose
+    }
+
     var loopRange: AudioFileLoopRange? {
         lock.lock()
         defer { lock.unlock() }
@@ -256,7 +303,7 @@ final class MockFilePlaybackBackend: AudioFilePlaybackBackend, @unchecked Sendab
             return nil
         }
         let sampleRate = currentState.loadedFile?.sampleRate ?? 48_000.0
-        let isBypassed = AudioFilePlaybackSpeed.isDefault(rate)
+        let isBypassed = AudioFilePlaybackSpeed.isDefault(rate) && transpose.isDefault
         return AudioLatencyCalculator.filePlaybackMetrics(
             fftSize: currentDSPConfiguration.fftSize,
             sampleRate: sampleRate,
@@ -387,6 +434,14 @@ final class MockFilePlaybackBackend: AudioFilePlaybackBackend, @unchecked Sendab
         lock.lock()
         rate = clamped
         recordedRates.append(clamped)
+        lock.unlock()
+    }
+
+    func setPitchTranspose(_ newTranspose: PitchTranspose) {
+        let sanitized = PitchTranspose(semitones: newTranspose.semitones)
+        lock.lock()
+        transpose = sanitized
+        recordedTransposes.append(sanitized)
         lock.unlock()
     }
 

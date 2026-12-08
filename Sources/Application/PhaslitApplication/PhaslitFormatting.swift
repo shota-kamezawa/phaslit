@@ -42,6 +42,22 @@ package enum PhaslitFormatting {
         String(format: "%.2fx", AudioFilePlaybackSpeed.clamped(rate))
     }
 
+    package static func formatPitchTransposeValue(semitones: Int) -> String {
+        let clamped = PitchTranspose.clamped(semitones)
+        if clamped > 0 {
+            return "+\(clamped)"
+        }
+        return "\(clamped)"
+    }
+
+    package static func formatPitchTranspose(semitones: Int) -> String {
+        "\(formatPitchTransposeValue(semitones: semitones)) 半音"
+    }
+
+    package static func formatPitchTranspose(_ transpose: PitchTranspose) -> String {
+        formatPitchTranspose(semitones: transpose.semitones)
+    }
+
     package static func formatChannelSummary(channelCount: Int) -> String {
         switch channelCount {
         case 1:
@@ -188,7 +204,7 @@ package enum PhaslitFormatting {
             return [
                 "ファイル再生 出力レイテンシー: \(totalMs)",
                 "・DSP (STFT \(file.fftSize)): \(dspMs)",
-                "・速度変換 (TimePitch): \(timePitchMs)\(timePitchDetail)",
+                "・速度 / ピッチ変換 (TimePitch): \(timePitchMs)\(timePitchDetail)",
                 "・出力デバイス提示遅延: \(outputMs)",
             ].joined(separator: "\n")
         }
@@ -259,6 +275,18 @@ extension PhaslitViewModel {
 
     package static func formatPlaybackRate(_ rate: Float) -> String {
         PhaslitFormatting.formatPlaybackRate(rate)
+    }
+
+    package static func formatPitchTransposeValue(semitones: Int) -> String {
+        PhaslitFormatting.formatPitchTransposeValue(semitones: semitones)
+    }
+
+    package static func formatPitchTranspose(semitones: Int) -> String {
+        PhaslitFormatting.formatPitchTranspose(semitones: semitones)
+    }
+
+    package static func formatPitchTranspose(_ transpose: PitchTranspose) -> String {
+        PhaslitFormatting.formatPitchTranspose(transpose)
     }
 
     package static func formatChannelSummary(channelCount: Int) -> String {

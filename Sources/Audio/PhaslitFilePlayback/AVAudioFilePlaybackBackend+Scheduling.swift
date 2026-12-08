@@ -6,8 +6,9 @@ extension AVAudioFilePlaybackBackend {
 
     func startPlaybackLocked(file: AVAudioFile, from frame: AVAudioFramePosition) throws {
         let graph = try ensureGraphLocked(for: file)
-        graph.applyPlaybackRate(
-            currentPlaybackRate,
+        graph.applyTimePitch(
+            rate: currentPlaybackRate,
+            transpose: currentPitchTranspose,
             isPlaying: currentState.isPlaying,
             triggerDeclickIfPlaying: false
         )

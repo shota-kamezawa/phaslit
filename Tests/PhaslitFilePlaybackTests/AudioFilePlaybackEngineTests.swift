@@ -757,6 +757,9 @@ struct AudioFilePlaybackEngineTests {
             #expect(engine.state.isPlaying)
             engine.setPlaybackRate(0.75)
             #expect(engine.playbackRate == 0.75)
+            engine.setPitchTranspose(PitchTranspose(semitones: -3))
+            #expect(engine.pitchTranspose == PitchTranspose(semitones: -3))
+            #expect(backend.recordedTransposes == [PitchTranspose(semitones: -3)])
             let range = try AudioFileLoopRange(start: 1, end: 5, fileDuration: metadata.duration)
             try engine.setLoopRange(range)
             #expect(engine.loopRange == range)
@@ -1229,10 +1232,26 @@ struct AudioFilePlaybackEngineTests {
         #expect(harness.recorder.finishedCount == 0)
 
         let secondCycleWindow = 46_000..<62_000
-        let loopTone = ToneAnalysis.power(result.left, sampleRate: 48_000, frequencyHz: 1_500, range: secondCycleWindow)
-        let afterTone = ToneAnalysis.power(
-            result.left, sampleRate: 48_000, frequencyHz: 3_000, range: secondCycleWindow)
+        let loopTone = ToneAnalysis.meanFramePower(
+            result.left,
+            sampleRate: 48_000,
+            frequencyHz: 1_500,
+            range: secondCycleWindow
+        )
+        let beforeTone = ToneAnalysis.meanFramePower(
+            result.left,
+            sampleRate: 48_000,
+            frequencyHz: 600,
+            range: secondCycleWindow
+        )
+        let afterTone = ToneAnalysis.meanFramePower(
+            result.left,
+            sampleRate: 48_000,
+            frequencyHz: 3_000,
+            range: secondCycleWindow
+        )
         #expect(loopTone > 0.01)
+        #expect(ToneAnalysis.decibels(beforeTone, reference: loopTone) < -20)
         #expect(ToneAnalysis.decibels(afterTone, reference: loopTone) < -20)
     }
 
@@ -1262,14 +1281,16 @@ struct AudioFilePlaybackEngineTests {
 
         let firstMeta = try harness.backend.loadFile(at: first)
         harness.backend.setPlaybackRate(1.25)
+        harness.backend.setPitchTranspose(PitchTranspose(semitones: -2))
         let loopRange = try AudioFileLoopRange(start: 0.2, end: 0.8, fileDuration: firstMeta.duration)
         try harness.backend.setLoopRange(loopRange)
         #expect(harness.backend.loopRange == loopRange)
 
-        // Reloading clears loopRange while keeping playbackRate.
+        // Reloading clears loopRange while keeping playbackRate and pitchTranspose.
         _ = try harness.backend.loadFile(at: second)
         #expect(harness.backend.loopRange == nil)
         #expect(harness.backend.playbackRate == 1.25)
+        #expect(harness.backend.pitchTranspose == PitchTranspose(semitones: -2))
 
         // Out-of-bounds loop range for the shorter second file is rejected.
         #expect(throws: AudioFilePlaybackError.self) {
@@ -1280,6 +1301,7 @@ struct AudioFilePlaybackEngineTests {
         harness.backend.unloadFile()
         #expect(harness.backend.loopRange == nil)
         #expect(harness.backend.playbackRate == 1.25)
+        #expect(harness.backend.pitchTranspose == PitchTranspose(semitones: -2))
     }
 
     @Test("File playback latency tracks FFT size switch and TimePitch bypass state during active rendering")
@@ -1323,6 +1345,17 @@ struct AudioFilePlaybackEngineTests {
         #expect(!restoredMetrics.isTimePitchActive)
         #expect(restoredMetrics.timePitchLatencySeconds == 0.0)
 
+        // Enabling pitch transposition at 1.0x activates TimePitch; resetting to 0 bypasses it again.
+        harness.backend.setPitchTranspose(PitchTranspose(semitones: -2))
+        let transposedMetrics = try #require(harness.backend.latencyMetrics)
+        #expect(transposedMetrics.isTimePitchActive)
+        #expect(transposedMetrics.timePitchLatencySeconds >= 0.0)
+
+        harness.backend.setPitchTranspose(.zero)
+        let resetTransposeMetrics = try #require(harness.backend.latencyMetrics)
+        #expect(!resetTransposeMetrics.isTimePitchActive)
+        #expect(resetTransposeMetrics.timePitchLatencySeconds == 0.0)
+
         // Switch FFT 2048 -> 1024 while playing with active A-B loop; graph rebuilds seamlessly.
         let loop = try AudioFileLoopRange(start: 0.2, end: 1.2, fileDuration: metadata.duration)
         try harness.backend.setLoopRange(loop)
@@ -1356,6 +1389,235 @@ struct AudioFilePlaybackEngineTests {
 
         harness.backend.stop()
         #expect(harness.backend.latencyMetrics == nil)
+    }
+
+    // MARK: - Pitch Transposition Offline Rendering
+
+    @Test("Pitch transposition shifts sine frequency accurately across ±12 semitones without altering speed")
+    func pitchTranspositionFrequencyAccuracy() throws {
+        for semitones in [-12, -5, -2, 2, 5, 12] {
+            let transpose = PitchTranspose(semitones: semitones)
+            let harness = try Harness()
+            defer { harness.cleanup() }
+            let baseFrequency = 1_000.0
+            let expectedFrequency = baseFrequency * transpose.frequencyRatio
+            let url = try TestAudioFile.write(
+                in: harness.directory,
+                name: "pitch-\(semitones)",
+                duration: 2.0,
+                tones: [
+                    TestAudioFile.Tone(frequencyHz: baseFrequency),
+                    TestAudioFile.Tone(frequencyHz: baseFrequency),
+                ]
+            )
+            _ = try harness.backend.loadFile(at: url)
+            harness.backend.setPitchTranspose(transpose)
+            #expect(harness.backend.pitchTranspose == transpose)
+
+            try harness.backend.play()
+            let result = try harness.backend.renderOffline(frames: 48_000)
+            let range = 14_000..<42_000
+
+            let shiftedPower = ToneAnalysis.meanFramePower(
+                result.left,
+                sampleRate: 48_000,
+                frequencyHz: expectedFrequency,
+                range: range
+            )
+            let originalPower = ToneAnalysis.meanFramePower(
+                result.left,
+                sampleRate: 48_000,
+                frequencyHz: baseFrequency,
+                range: range
+            )
+            #expect(shiftedPower > 0.01)
+            #expect(ToneAnalysis.decibels(originalPower, reference: shiftedPower) < -20)
+            // Playback speed remains 1.0x even when pitch is transposed.
+            #expect(abs(harness.backend.currentTime - 1.0) < 0.25)
+        }
+    }
+
+    @Test("Pitch transposition operates independently of variable playback speed")
+    func pitchTransposeIndependentOfPlaybackSpeed() throws {
+        let cases: [(rate: Float, semitones: Int)] = [
+            (0.75, -2),
+            (1.25, 3),
+        ]
+        for testCase in cases {
+            let transpose = PitchTranspose(semitones: testCase.semitones)
+            let harness = try Harness()
+            defer { harness.cleanup() }
+            let baseFrequency = 1_000.0
+            let expectedFrequency = baseFrequency * transpose.frequencyRatio
+            let rateOnlyFrequency = baseFrequency * Double(testCase.rate)
+            let url = try TestAudioFile.write(
+                in: harness.directory,
+                name: "combo-\(testCase.rate)-\(testCase.semitones)",
+                duration: 3.0,
+                tones: [
+                    TestAudioFile.Tone(frequencyHz: baseFrequency),
+                    TestAudioFile.Tone(frequencyHz: baseFrequency),
+                ]
+            )
+            _ = try harness.backend.loadFile(at: url)
+            harness.backend.setPlaybackRate(testCase.rate)
+            harness.backend.setPitchTranspose(transpose)
+            try harness.backend.play()
+
+            let result = try harness.backend.renderOffline(frames: 48_000)
+            let range = 14_000..<42_000
+
+            let targetPower = ToneAnalysis.meanFramePower(
+                result.left,
+                sampleRate: 48_000,
+                frequencyHz: expectedFrequency,
+                range: range
+            )
+            let originalPower = ToneAnalysis.meanFramePower(
+                result.left,
+                sampleRate: 48_000,
+                frequencyHz: baseFrequency,
+                range: range
+            )
+            let rateShiftedPower = ToneAnalysis.meanFramePower(
+                result.left,
+                sampleRate: 48_000,
+                frequencyHz: rateOnlyFrequency,
+                range: range
+            )
+            #expect(targetPower > 0.01)
+            #expect(ToneAnalysis.decibels(originalPower, reference: targetPower) < -20)
+            #expect(ToneAnalysis.decibels(rateShiftedPower, reference: targetPower) < -20)
+            #expect(abs(harness.backend.currentTime - Double(testCase.rate)) < 0.25)
+        }
+    }
+
+    @Test("TimePitch bypass requires 1.0x and 0 semitones, triggers de-click on toggle, and shifts cleanly live")
+    func liveTransposeBypassToggleAndDeclick() throws {
+        let harness = try Harness(parameters: SpatialParameters(bypass: true))
+        defer { harness.cleanup() }
+        let url = try TestAudioFile.write(
+            in: harness.directory,
+            name: "live-transpose",
+            duration: 3.0,
+            tones: [
+                TestAudioFile.Tone(frequencyHz: 1_000),
+                TestAudioFile.Tone(frequencyHz: 1_000),
+            ]
+        )
+        _ = try harness.backend.loadFile(at: url)
+        try harness.backend.play()
+
+        // Default 1.0x and 0 semitones -> bypassed.
+        #expect(harness.backend.latencyMetrics?.isTimePitchActive == false)
+        let declickBefore = harness.backend.graph?.resetHandle.requestedDeclickGeneration ?? 0
+        _ = try harness.backend.renderOffline(frames: 8_192)
+
+        // 0 -> +2 semitones toggles bypass OFF and requests de-click.
+        harness.backend.setPitchTranspose(PitchTranspose(semitones: 2))
+        #expect(harness.backend.latencyMetrics?.isTimePitchActive == true)
+        let declickAfterEnable = harness.backend.graph?.resetHandle.requestedDeclickGeneration ?? 0
+        #expect(declickAfterEnable == declickBefore + 1)
+
+        // +2 -> +5 semitones keeps bypass OFF -> no extra bypass de-click needed.
+        harness.backend.setPitchTranspose(PitchTranspose(semitones: 5))
+        let declickAfterChange = harness.backend.graph?.resetHandle.requestedDeclickGeneration ?? 0
+        #expect(declickAfterChange == declickAfterEnable)
+
+        let shifted = try harness.backend.renderOffline(frames: 32_000)
+        let shiftedFreq = 1_000.0 * PitchTranspose(semitones: 5).frequencyRatio
+        let shiftedPower = ToneAnalysis.power(
+            shifted.left,
+            sampleRate: 48_000,
+            frequencyHz: shiftedFreq,
+            range: 12_000..<28_000
+        )
+        #expect(shiftedPower > 0.01)
+
+        // Also changing rate while transposed keeps TimePitch active; resetting transpose alone stays active.
+        harness.backend.setPlaybackRate(0.75)
+        harness.backend.setPitchTranspose(.zero)
+        #expect(harness.backend.latencyMetrics?.isTimePitchActive == true)
+        #expect(harness.backend.graph?.resetHandle.requestedDeclickGeneration == declickAfterChange)
+
+        // Returning rate to 1.0x while transpose == 0 re-enables bypass and requests de-click.
+        harness.backend.setPlaybackRate(1.0)
+        #expect(harness.backend.latencyMetrics?.isTimePitchActive == false)
+        #expect(harness.backend.graph?.resetHandle.requestedDeclickGeneration == declickAfterChange + 1)
+
+        let restored = try harness.backend.renderOffline(frames: 24_000)
+        let leftAllFinite = restored.left.allSatisfy(\.isFinite)
+        let rightAllFinite = restored.right.allSatisfy(\.isFinite)
+        #expect(leftAllFinite)
+        #expect(rightAllFinite)
+        let restoredPower = ToneAnalysis.power(
+            restored.left,
+            sampleRate: 48_000,
+            frequencyHz: 1_000,
+            range: 10_000..<22_000
+        )
+        #expect(restoredPower > 0.02)
+    }
+
+    @Test("Downstream TimePitch preserves spatial isolation and center cut accuracy under pitch transposition")
+    func spatialIsolationCooperatesWithPitchTransposition() throws {
+        // 1. Center Cut (pan = 0, cut) with -5 semitones: center tone (2 kHz) is removed while left (500 Hz) stays.
+        do {
+            let transpose = PitchTranspose(semitones: -5)
+            let ratio = transpose.frequencyRatio
+            let harness = try Harness(parameters: SpatialParameters(pan: 0.0, width: 0.3, mode: .cut))
+            defer { harness.cleanup() }
+            let url = try TestAudioFile.writeMixed(in: harness.directory, duration: 2.0)
+            _ = try harness.backend.loadFile(at: url)
+            harness.backend.setPitchTranspose(transpose)
+            try harness.backend.play()
+
+            let result = try harness.backend.renderOffline(frames: 48_000)
+            let range = 14_000..<42_000
+            let centerPower = ToneAnalysis.power(
+                result.left,
+                sampleRate: 48_000,
+                frequencyHz: 2_000 * ratio,
+                range: range
+            )
+            let leftPower = ToneAnalysis.power(
+                result.left,
+                sampleRate: 48_000,
+                frequencyHz: 500 * ratio,
+                range: range
+            )
+            #expect(leftPower > 0.005)
+            #expect(ToneAnalysis.decibels(centerPower, reference: leftPower) < -25)
+        }
+
+        // 2. Center Isolate (pan = 0, isolate) with -12 semitones: centered 1 kHz survives while hard-panned tones drop.
+        do {
+            let transpose = PitchTranspose(semitones: -12)
+            let ratio = transpose.frequencyRatio
+            let harness = try Harness(parameters: SpatialParameters(pan: 0.0, width: 0.3, mode: .isolate))
+            defer { harness.cleanup() }
+            let url = try TestAudioFile.writeMixed(in: harness.directory, duration: 2.0)
+            _ = try harness.backend.loadFile(at: url)
+            harness.backend.setPitchTranspose(transpose)
+            try harness.backend.play()
+
+            let result = try harness.backend.renderOffline(frames: 48_000)
+            let range = 14_000..<42_000
+            let centerPower = ToneAnalysis.power(
+                result.left,
+                sampleRate: 48_000,
+                frequencyHz: 2_000 * ratio,
+                range: range
+            )
+            let leftPower = ToneAnalysis.power(
+                result.left,
+                sampleRate: 48_000,
+                frequencyHz: 500 * ratio,
+                range: range
+            )
+            #expect(centerPower > 0.005)
+            #expect(ToneAnalysis.decibels(leftPower, reference: centerPower) < -25)
+        }
     }
 }
 

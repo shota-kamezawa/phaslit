@@ -144,6 +144,10 @@ package final class AudioInputCoordinator: @unchecked Sendable {
         fileEngine.setPlaybackRate(rate)
     }
 
+    package func setFilePitchTranspose(_ transpose: PitchTranspose) {
+        fileEngine.setPitchTranspose(transpose)
+    }
+
     package func setFileLoopRange(_ range: AudioFileLoopRange?) throws {
         try fileEngine.setLoopRange(range)
     }

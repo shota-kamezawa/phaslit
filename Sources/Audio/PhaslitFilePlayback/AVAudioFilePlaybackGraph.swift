@@ -22,8 +22,12 @@ struct AudioFileOfflineRenderResult {
 
 /// Owns an assembled `AVAudioEngine` node graph for local audio file playback.
 ///
-/// Graph: `AVAudioPlayerNode` → `AVAudioMixerNode` → `AVAudioUnitTimePitch` →
-/// `SpatialIsolationAudioUnit` → main mixer → output.
+/// Graph: `AVAudioPlayerNode` → `AVAudioMixerNode` → `SpatialIsolationAudioUnit` →
+/// `AVAudioUnitTimePitch` → main mixer → output.
+///
+/// Placing `AVAudioUnitTimePitch` downstream of `SpatialIsolationAudioUnit` preserves the original
+/// stereo L/R phase coherence for spatial covariance estimation during pitch transposition and matches
+/// the live-capture processing order.
 struct AVAudioFilePlaybackGraph {
     let engine: AVAudioEngine
     let player: AVAudioPlayerNode
@@ -34,9 +38,14 @@ struct AVAudioFilePlaybackGraph {
     let processingFormat: AVAudioFormat
     let configurationObserver: (any NSObjectProtocol)?
 
+    static func shouldBypassTimePitch(rate: Float, transpose: PitchTranspose) -> Bool {
+        AudioFilePlaybackSpeed.isDefault(rate) && transpose.isDefault
+    }
+
     static func build(
         for file: AVAudioFile,
         playbackRate: Float,
+        pitchTranspose: PitchTranspose,
         dspConfiguration: DSPConfiguration,
         manualRendering: ManualRenderingConfiguration?,
         spectralProcessorFactory: @escaping @Sendable (DSPConfiguration, Double) -> (any StereoSpectralProcessor)?,
@@ -64,8 +73,8 @@ struct AVAudioFilePlaybackGraph {
         let mixer = AVAudioMixerNode()
         let timePitch = AVAudioUnitTimePitch()
         timePitch.rate = playbackRate
-        timePitch.pitch = 0.0
-        timePitch.bypass = AudioFilePlaybackSpeed.isDefault(playbackRate)
+        timePitch.pitch = pitchTranspose.cents
+        timePitch.bypass = shouldBypassTimePitch(rate: playbackRate, transpose: pitchTranspose)
 
         let (effect, resetHandle) = SpatialIsolationAudioUnit.makeEffectNode(
             dspConfiguration: dspConfiguration,
@@ -92,9 +101,9 @@ struct AVAudioFilePlaybackGraph {
         }
 
         engine.connect(player, to: mixer, format: file.processingFormat)
-        engine.connect(mixer, to: timePitch, format: processingFormat)
-        engine.connect(timePitch, to: effect, format: processingFormat)
-        engine.connect(effect, to: engine.mainMixerNode, format: processingFormat)
+        engine.connect(mixer, to: effect, format: processingFormat)
+        engine.connect(effect, to: timePitch, format: processingFormat)
+        engine.connect(timePitch, to: engine.mainMixerNode, format: processingFormat)
         if manualRendering != nil {
             engine.connect(engine.mainMixerNode, to: engine.outputNode, format: processingFormat)
         }
@@ -135,11 +144,16 @@ struct AVAudioFilePlaybackGraph {
         }
     }
 
-    func applyPlaybackRate(_ rate: Float, isPlaying: Bool, triggerDeclickIfPlaying: Bool) {
-        let shouldBypass = AudioFilePlaybackSpeed.isDefault(rate)
+    func applyTimePitch(
+        rate: Float,
+        transpose: PitchTranspose,
+        isPlaying: Bool,
+        triggerDeclickIfPlaying: Bool
+    ) {
+        let shouldBypass = Self.shouldBypassTimePitch(rate: rate, transpose: transpose)
         let bypassChanged = timePitch.bypass != shouldBypass
-        timePitch.pitch = 0.0
         timePitch.rate = rate
+        timePitch.pitch = transpose.cents
         timePitch.bypass = shouldBypass
         if triggerDeclickIfPlaying, isPlaying, bypassChanged {
             resetHandle.requestDeclick()

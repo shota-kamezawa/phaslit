@@ -88,6 +88,16 @@ struct PhaslitControllersTests {
         #expect(PhaslitFormatting.formatChannelSummary(channelCount: 2) == "ステレオ")
         #expect(PhaslitFormatting.formatChannelSummary(channelCount: 6) == "6 ch → ステレオ")
 
+        #expect(PhaslitFormatting.formatPitchTransposeValue(semitones: 0) == "0")
+        #expect(PhaslitFormatting.formatPitchTransposeValue(semitones: 1) == "+1")
+        #expect(PhaslitFormatting.formatPitchTransposeValue(semitones: -2) == "-2")
+        #expect(PhaslitFormatting.formatPitchTransposeValue(semitones: 20) == "+12")
+        #expect(PhaslitFormatting.formatPitchTransposeValue(semitones: -20) == "-12")
+        #expect(PhaslitFormatting.formatPitchTranspose(semitones: 0) == "0 半音")
+        #expect(PhaslitFormatting.formatPitchTranspose(semitones: 3) == "+3 半音")
+        #expect(PhaslitFormatting.formatPitchTranspose(semitones: -5) == "-5 半音")
+        #expect(PhaslitFormatting.formatPitchTranspose(PitchTranspose(semitones: 12)) == "+12 半音")
+
         let normalized = PhaslitFormatting.frequencyToNormalizedSlider(1_000.0)
         let roundTripped = PhaslitFormatting.normalizedSliderToFrequency(normalized)
         #expect(abs(roundTripped - 1_000.0) < 1.0)
@@ -139,9 +149,11 @@ struct PhaslitControllersTests {
 
         let controller = FilePlaybackController(coordinator: coordinator)
         var rateChangeCount = 0
+        var transposeChangeCount = 0
         var lastNotice: String?
         var lastError: String?
         controller.onPlaybackRateDidChange = { rateChangeCount += 1 }
+        controller.onPitchTransposeDidChange = { transposeChangeCount += 1 }
         controller.onStatusNotice = { lastNotice = $0 }
         controller.onPresentError = { lastError = $0.localizedDescription }
 
@@ -159,6 +171,26 @@ struct PhaslitControllersTests {
         #expect(controller.formattedPlaybackRate == "0.75x")
         #expect(!controller.isPlaybackRateDefault)
         #expect(rateChangeCount == 1)
+
+        #expect(controller.pitchTranspose == .zero)
+        #expect(controller.isPitchTransposeDefault)
+        #expect(controller.formattedPitchTranspose == "0 半音")
+
+        controller.stepPitchTranspose(by: -1)
+        #expect(controller.pitchTranspose == PitchTranspose(semitones: -1))
+        #expect(controller.formattedPitchTranspose == "-1 半音")
+        #expect(!controller.isPitchTransposeDefault)
+        #expect(transposeChangeCount == 1)
+
+        controller.setPitchTranspose(semitones: 4)
+        #expect(controller.pitchTranspose == PitchTranspose(semitones: 4))
+        #expect(controller.formattedPitchTranspose == "+4 半音")
+        #expect(transposeChangeCount == 2)
+
+        controller.resetPitchTranspose()
+        #expect(controller.pitchTranspose == .zero)
+        #expect(controller.isPitchTransposeDefault)
+        #expect(transposeChangeCount == 3)
 
         controller.setLoopPointA(at: 10)
         controller.setLoopPointB(at: 20)
@@ -276,6 +308,7 @@ private final class StubFileBackend: AudioFilePlaybackBackend, @unchecked Sendab
     private var currentState: AudioFilePlaybackState = .idle
     private var position: TimeInterval = 0
     private var rate: Float = AudioFilePlaybackSpeed.defaultRate
+    private var transpose: PitchTranspose = .zero
     private var activeLoop: AudioFileLoopRange?
     private var dspConfig: DSPConfiguration = .standard
     private let outputDevice = AudioOutputDevice(id: 2, uid: "stub-file-out", name: "Stub Monitor", sampleRate: 48_000)
@@ -296,6 +329,12 @@ private final class StubFileBackend: AudioFilePlaybackBackend, @unchecked Sendab
         lock.lock()
         defer { lock.unlock() }
         return rate
+    }
+
+    var pitchTranspose: PitchTranspose {
+        lock.lock()
+        defer { lock.unlock() }
+        return transpose
     }
 
     var loopRange: AudioFileLoopRange? {
@@ -372,6 +411,12 @@ private final class StubFileBackend: AudioFilePlaybackBackend, @unchecked Sendab
     func setPlaybackRate(_ newRate: Float) {
         lock.lock()
         rate = AudioFilePlaybackSpeed.clamped(newRate)
+        lock.unlock()
+    }
+
+    func setPitchTranspose(_ newTranspose: PitchTranspose) {
+        lock.lock()
+        transpose = PitchTranspose(semitones: newTranspose.semitones)
         lock.unlock()
     }
 

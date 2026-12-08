@@ -162,7 +162,7 @@ package struct LiveCaptureLatencyMetrics: Equatable, Sendable {
 package struct FilePlaybackLatencyMetrics: Equatable, Sendable {
     /// Algorithmic STFT / ISTFT delay reported by `SpatialIsolationAudioUnit.latency` in seconds.
     package let dspLatencySeconds: TimeInterval
-    /// `AVAudioUnitTimePitch` delay in seconds (`0` when bypassed at `1.0x`).
+    /// `AVAudioUnitTimePitch` delay in seconds (`0` when bypassed at `1.0x` speed and `0` semitones).
     package let timePitchLatencySeconds: TimeInterval
     /// `AVAudioOutputNode.presentationLatency` in seconds.
     package let outputPresentationLatencySeconds: TimeInterval
@@ -170,7 +170,7 @@ package struct FilePlaybackLatencyMetrics: Equatable, Sendable {
     package let sampleRate: Double
     /// Active STFT FFT size in samples.
     package let fftSize: Int
-    /// Whether `AVAudioUnitTimePitch` is currently active (non-bypassed).
+    /// Whether `AVAudioUnitTimePitch` is currently active (non-bypassed for speed or pitch transposition).
     package let isTimePitchActive: Bool
 
     package init(

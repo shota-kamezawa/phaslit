@@ -655,6 +655,9 @@ package final class PhaslitViewModel {
         filePlayback.onPlaybackRateDidChange = { [weak self] in
             self?.pollLatencyMetrics()
         }
+        filePlayback.onPitchTransposeDidChange = { [weak self] in
+            self?.pollLatencyMetrics()
+        }
 
         inputMonitor.onSettingsChanged = { [weak self] _ in
             self?.persistSettings()

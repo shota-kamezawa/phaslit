@@ -145,6 +145,10 @@ struct AudioInputCoordinatorTests {
         #expect(coordinator.fileEngine.playbackRate == 0.75)
         #expect(fileBackend.recordedRates == [0.75])
 
+        coordinator.setFilePitchTranspose(PitchTranspose(semitones: -4))
+        #expect(coordinator.fileEngine.pitchTranspose == PitchTranspose(semitones: -4))
+        #expect(fileBackend.recordedTransposes == [PitchTranspose(semitones: -4)])
+
         let loopRange = try AudioFileLoopRange(start: 1.0, end: 5.0, fileDuration: metadata.duration)
         try coordinator.setFileLoopRange(loopRange)
         #expect(coordinator.fileEngine.loopRange == loopRange)
