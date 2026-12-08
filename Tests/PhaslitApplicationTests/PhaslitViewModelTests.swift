@@ -1158,6 +1158,145 @@ struct PhaslitViewModelTests {
         #expect(restarted.filePitchTranspose == .zero)
     }
 
+    @Test("Live pitch transpose updates latency, stays independent from file mode, and survives reinitialization")
+    func livePitchTransposeControlsIndependenceAndReconfiguration() async throws {
+        let settingsStore = InMemorySettingsStore()
+        let speakers = AudioOutputDevice(id: 77, uid: "Speakers", name: "Speakers", sampleRate: 48_000)
+        let headphones = AudioOutputDevice(id: 88, uid: "Headphones", name: "Headphones", sampleRate: 44_100)
+        let liveBackend = MockAudioBackend(outputDevice: speakers)
+        let fileBackend = MockViewModelFileBackend()
+        let monitorFactory = MockViewModelMonitorFactory()
+        let observedDevice = LockedBox<AudioOutputDevice?>(speakers)
+
+        let engine = ProcessTapAudioEngine(
+            backend: liveBackend,
+            monitorFactory: monitorFactory,
+            reconfigurationDebounceInterval: 0,
+            reconfigurationRetryDelay: 0,
+            maxReconfigurationRetries: 1,
+            currentOutputDeviceProvider: { observedDevice.value }
+        )
+        let viewModel = PhaslitViewModel(
+            engine: engine,
+            fileEngine: AudioFilePlaybackEngine(backend: fileBackend),
+            parameterStore: SpatialParameterStore(),
+            settingsStore: settingsStore,
+            processFetcher: { [] },
+            observerStarter: { _ in {} }
+        )
+        defer { viewModel.shutdown() }
+
+        #expect(viewModel.livePitchTranspose == .zero)
+        #expect(viewModel.livePitchTransposeSemitones == 0)
+        #expect(viewModel.isLivePitchTransposeDefault)
+        #expect(viewModel.formattedLivePitchTranspose == "0 半音")
+
+        viewModel.start()
+        let baselineMetrics = try #require(viewModel.latencyMetrics)
+        if case .liveCapture(let live) = baselineMetrics {
+            #expect(!live.isPitchShiftActive)
+            #expect(live.pitchShiftLatencySeconds == 0.0)
+        } else {
+            Issue.record("Expected live capture latency metrics")
+        }
+        #expect(viewModel.compactLatencyText == "+66 ms")
+        #expect(viewModel.latencyBreakdownText?.contains("ピッチシフト (NewTimePitch): 0.0 ms（バイパス中）") == true)
+
+        // Clamps out-of-range values and reflects pitch-shift lookahead delay immediately.
+        viewModel.setLivePitchTranspose(semitones: -20)
+        #expect(viewModel.livePitchTranspose == PitchTranspose(semitones: -12))
+        #expect(viewModel.livePitchTransposeSemitones == -12)
+        #expect(!viewModel.isLivePitchTransposeDefault)
+        #expect(viewModel.formattedLivePitchTranspose == "-12 半音")
+        if case .liveCapture(let live) = try #require(viewModel.latencyMetrics) {
+            #expect(live.isPitchShiftActive)
+            #expect(abs(live.pitchShiftLatencySeconds - (4096.0 / 48_000.0)) < 1e-6)
+            #expect(
+                abs(live.totalAddedLatencySeconds - (baselineMetrics.primaryLatencySeconds + 4096.0 / 48_000.0)) < 1e-6
+            )
+        } else {
+            Issue.record("Expected active pitch-shift live capture latency metrics")
+        }
+        #expect(viewModel.compactLatencyText == "+151 ms")
+        #expect(viewModel.latencyBreakdownText?.contains("ピッチシフト (NewTimePitch): 85.3 ms") == true)
+        #expect(viewModel.latencyBreakdownText?.contains("バイパス中") == false)
+
+        // Stepping, direct property setter, and clamping at +12.
+        viewModel.setLivePitchTranspose(semitones: 20)
+        #expect(viewModel.livePitchTransposeSemitones == 12)
+        viewModel.stepLivePitchTranspose(by: -1)
+        #expect(viewModel.livePitchTransposeSemitones == 11)
+        viewModel.livePitchTransposeSemitones = -3
+        #expect(viewModel.livePitchTranspose == PitchTranspose(semitones: -3))
+        #expect(viewModel.formattedLivePitchTranspose == "-3 半音")
+
+        // File playback transpose remains completely independent across mode switches.
+        #expect(viewModel.filePitchTranspose == .zero)
+        viewModel.selectInputMode(.filePlayback)
+        viewModel.setFilePitchTranspose(semitones: 5)
+        #expect(viewModel.filePitchTranspose == PitchTranspose(semitones: 5))
+        #expect(viewModel.livePitchTranspose == PitchTranspose(semitones: -3))
+
+        viewModel.selectInputMode(.liveCapture)
+        #expect(viewModel.livePitchTranspose == PitchTranspose(semitones: -3))
+        #expect(viewModel.filePitchTranspose == PitchTranspose(semitones: 5))
+
+        // Restart live capture and verify automatic output device switch preserves live transpose and updates latency.
+        viewModel.start()
+        liveBackend.outputDevice = headphones
+        observedDevice.value = headphones
+        let activeMonitor = try #require(monitorFactory.monitors.last)
+        activeMonitor.emit(.defaultOutputDeviceChanged)
+
+        let deadline = Date().addingTimeInterval(2.0)
+        while Date() < deadline {
+            if viewModel.activeOutputDevice == headphones && !viewModel.isReconfiguring {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(viewModel.activeOutputDevice == headphones)
+        #expect(viewModel.livePitchTranspose == PitchTranspose(semitones: -3))
+        #expect(viewModel.formattedLivePitchTranspose == "-3 半音")
+        if case .liveCapture(let reconfiguredMetrics) = try #require(viewModel.latencyMetrics) {
+            #expect(reconfiguredMetrics.isPitchShiftActive)
+            #expect(abs(reconfiguredMetrics.pitchShiftLatencySeconds - (4096.0 / 44_100.0)) < 1e-6)
+        } else {
+            Issue.record("Expected reconfigured live capture latency metrics")
+        }
+
+        // Switching FFT preset preserves live transpose state as well.
+        viewModel.selectFFTPreset(.lowLatency)
+        #expect(viewModel.livePitchTranspose == PitchTranspose(semitones: -3))
+
+        // Resetting restores bypass state and 0 added pitch-shift latency.
+        viewModel.resetLivePitchTranspose()
+        #expect(viewModel.livePitchTranspose == .zero)
+        #expect(viewModel.isLivePitchTransposeDefault)
+        if case .liveCapture(let resetMetrics) = try #require(viewModel.latencyMetrics) {
+            #expect(!resetMetrics.isPitchShiftActive)
+            #expect(resetMetrics.pitchShiftLatencySeconds == 0.0)
+        } else {
+            Issue.record("Expected bypassed pitch-shift latency metrics after reset")
+        }
+        // Resetting live transpose never alters file transpose.
+        #expect(viewModel.filePitchTranspose == PitchTranspose(semitones: 5))
+
+        // Live transpose is session-scoped and not persisted into PersistedAppSettings.
+        viewModel.setLivePitchTranspose(semitones: -2)
+        let restarted = PhaslitViewModel(
+            engine: ProcessTapAudioEngine(backend: MockAudioBackend()),
+            fileEngine: AudioFilePlaybackEngine(backend: MockViewModelFileBackend()),
+            parameterStore: SpatialParameterStore(),
+            settingsStore: settingsStore,
+            restorePersistedParameters: true,
+            processFetcher: { [] },
+            observerStarter: { _ in {} }
+        )
+        defer { restarted.shutdown() }
+        #expect(restarted.livePitchTranspose == .zero)
+    }
+
     @Test("A-B loop controls manage points, validation errors, nudging, toggle, jump, clear, and reload reset")
     func abLoopViewModelControls() {
         let fileBackend = MockViewModelFileBackend()
@@ -1265,8 +1404,28 @@ struct PhaslitViewModelTests {
         let liveBreakdown = PhaslitViewModel.formatLatencyBreakdown(liveMeasured)
         #expect(liveBreakdown.contains("Phaslit 付加レイテンシー: +65.5 ms"))
         #expect(liveBreakdown.contains("DSP (STFT 2048): 42.7 ms"))
+        #expect(liveBreakdown.contains("ピッチシフト (NewTimePitch): 0.0 ms（バイパス中）"))
         #expect(liveBreakdown.contains("Audio I/O バッファ: 22.8 ms（実測 / 512 frames）"))
         #expect(liveBreakdown.contains("出力デバイス遅延（参考）: 10.3 ms"))
+
+        let liveTransposed = AudioLatencyMetrics.liveCapture(
+            LiveCaptureLatencyMetrics(
+                dspLatencySeconds: 2048.0 / 48_000.0,
+                audioIOBufferLatencySeconds: 1096.0 / 48_000.0,
+                outputDeviceLatencySeconds: 494.0 / 48_000.0,
+                sampleRate: 48_000.0,
+                fftSize: 2048,
+                ioBufferFrameSize: 512,
+                isMeasured: true,
+                pitchShiftLatencySeconds: 4096.0 / 48_000.0,
+                isPitchShiftActive: true
+            )
+        )
+        #expect(PhaslitViewModel.formatCompactLatency(liveTransposed) == "+151 ms")
+        let liveTransposedBreakdown = PhaslitViewModel.formatLatencyBreakdown(liveTransposed)
+        #expect(liveTransposedBreakdown.contains("Phaslit 付加レイテンシー: +150.8 ms"))
+        #expect(liveTransposedBreakdown.contains("ピッチシフト (NewTimePitch): 85.3 ms"))
+        #expect(!liveTransposedBreakdown.contains("バイパス中"))
 
         let liveEstimated = AudioLatencyMetrics.liveCapture(
             LiveCaptureLatencyMetrics(
@@ -1461,7 +1620,8 @@ private final class MockPermissionChecker: AudioCapturePermissionChecking, @unch
 
 private final class MockAudioSession: AudioPassthroughSession, @unchecked Sendable {
     let outputDevice: AudioOutputDevice
-    let latencyMetrics: LiveCaptureLatencyMetrics?
+    private let dspConfiguration: DSPConfiguration
+    private let pitchControlStore: PitchShiftControlStore
     private let lock = NSLock()
     private var _teardownCount = 0
 
@@ -1471,18 +1631,39 @@ private final class MockAudioSession: AudioPassthroughSession, @unchecked Sendab
         return _teardownCount
     }
 
-    init(outputDevice: AudioOutputDevice, dspConfiguration: DSPConfiguration = .standard) {
-        self.outputDevice = outputDevice
+    var latencyMetrics: LiveCaptureLatencyMetrics? {
         let rate = outputDevice.sampleRate > 0 ? outputDevice.sampleRate : 48_000.0
-        self.latencyMetrics = LiveCaptureLatencyMetrics(
+        let snapshot = pitchControlStore.load()
+        return LiveCaptureLatencyMetrics(
             dspLatencySeconds: dspConfiguration.latencySeconds(at: rate),
             audioIOBufferLatencySeconds: 1096.0 / rate,
             outputDeviceLatencySeconds: 494.0 / rate,
             sampleRate: rate,
             fftSize: dspConfiguration.fftSize,
             ioBufferFrameSize: 512,
-            isMeasured: true
+            isMeasured: true,
+            pitchShiftLatencySeconds: 4096.0 / rate,
+            isPitchShiftActive: !snapshot.isBypassed
         )
+    }
+
+    var pitchShiftLatencyInfo: LivePitchShiftLatencyInfo? {
+        let rate = outputDevice.sampleRate > 0 ? outputDevice.sampleRate : 48_000.0
+        let snapshot = pitchControlStore.load()
+        return LivePitchShiftLatencyInfo(
+            isActive: !snapshot.isBypassed,
+            configuredLatencySeconds: 4096.0 / rate
+        )
+    }
+
+    init(
+        outputDevice: AudioOutputDevice,
+        dspConfiguration: DSPConfiguration = .standard,
+        pitchControlStore: PitchShiftControlStore = PitchShiftControlStore()
+    ) {
+        self.outputDevice = outputDevice
+        self.dspConfiguration = dspConfiguration
+        self.pitchControlStore = pitchControlStore
     }
 
     func teardown() {
@@ -1533,6 +1714,7 @@ private final class MockAudioBackend: AudioPassthroughBackend, @unchecked Sendab
     private let lock = NSLock()
     private var _outputDevice: AudioOutputDevice
     private var _dspConfiguration: DSPConfiguration = .standard
+    private let pitchControlStore = PitchShiftControlStore()
     private var _createdSessions: [MockAudioSession] = []
     private var _nextError: (any Error)?
 
@@ -1542,10 +1724,18 @@ private final class MockAudioBackend: AudioPassthroughBackend, @unchecked Sendab
         return _dspConfiguration
     }
 
+    var pitchTranspose: PitchTranspose {
+        pitchControlStore.transpose
+    }
+
     func updateDSPConfiguration(_ configuration: DSPConfiguration) {
         lock.lock()
         _dspConfiguration = configuration
         lock.unlock()
+    }
+
+    func setPitchTranspose(_ transpose: PitchTranspose) {
+        pitchControlStore.store(transpose)
     }
 
     var outputDevice: AudioOutputDevice {
@@ -1600,7 +1790,8 @@ private final class MockAudioBackend: AudioPassthroughBackend, @unchecked Sendab
         }
         let session = MockAudioSession(
             outputDevice: _outputDevice,
-            dspConfiguration: _dspConfiguration
+            dspConfiguration: _dspConfiguration,
+            pitchControlStore: pitchControlStore
         )
         _createdSessions.append(session)
         return session

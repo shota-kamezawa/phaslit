@@ -232,6 +232,7 @@ struct PhaslitControllersTests {
         )
         let persistedSource = PersistedAudioCaptureSource(source: .process(targetProcess))
         var persistCount = 0
+        var transposeChangeCount = 0
         var lastRawError: String?
         var lastNotice: String?
 
@@ -247,12 +248,34 @@ struct PhaslitControllersTests {
             urlOpener: { _ in false }
         )
         controller.onPersistSettings = { persistCount += 1 }
+        controller.onPitchTransposeDidChange = { transposeChangeCount += 1 }
         controller.onPresentRawError = { message, _ in lastRawError = message }
         controller.onStatusNotice = { lastNotice = $0 }
 
         #expect(controller.permissionStatus == .denied)
         #expect(!controller.openAudioCaptureSettings())
         #expect(lastRawError == "システム設定を開けませんでした。")
+
+        #expect(controller.pitchTranspose == .zero)
+        #expect(controller.isPitchTransposeDefault)
+        #expect(controller.formattedPitchTranspose == "0 半音")
+
+        controller.stepPitchTranspose(by: 1)
+        #expect(controller.pitchTranspose == PitchTranspose(semitones: 1))
+        #expect(controller.formattedPitchTranspose == "+1 半音")
+        #expect(!controller.isPitchTransposeDefault)
+        #expect(transposeChangeCount == 1)
+
+        controller.setPitchTranspose(semitones: -5)
+        #expect(controller.pitchTranspose == PitchTranspose(semitones: -5))
+        #expect(controller.formattedPitchTranspose == "-5 半音")
+        #expect(transposeChangeCount == 2)
+
+        controller.resetPitchTranspose()
+        #expect(controller.pitchTranspose == .zero)
+        #expect(controller.isPitchTransposeDefault)
+        #expect(transposeChangeCount == 3)
+        #expect(persistCount == 0)
 
         controller.refreshProcesses()
         #expect(controller.selectedSource == .process(targetProcess))
@@ -285,6 +308,21 @@ private final class StubLiveSession: AudioPassthroughSession, @unchecked Sendabl
 }
 
 private final class StubLiveBackend: AudioPassthroughBackend, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _pitchTranspose: PitchTranspose = .zero
+
+    var pitchTranspose: PitchTranspose {
+        lock.lock()
+        defer { lock.unlock() }
+        return _pitchTranspose
+    }
+
+    func setPitchTranspose(_ transpose: PitchTranspose) {
+        lock.lock()
+        _pitchTranspose = PitchTranspose(semitones: transpose.semitones)
+        lock.unlock()
+    }
+
     func startSession(for source: AudioCaptureSource) throws -> any AudioPassthroughSession {
         StubLiveSession()
     }

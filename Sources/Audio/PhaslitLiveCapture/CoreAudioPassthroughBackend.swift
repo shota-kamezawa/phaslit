@@ -437,11 +437,14 @@ private final class CoreAudioPassthroughSession: AudioPassthroughSession, @unche
             return nil
         }
         let measured = latencySnapshotBox.tryLoad()
+        let pitchSnapshot = pitchShiftControlStore.load()
         return AudioLatencyCalculator.liveCaptureMetrics(
             fftSize: dspConfiguration.fftSize,
             sampleRate: outputDevice.sampleRate,
             halInfo: halLatencyInfo,
-            measuredSnapshot: measured
+            measuredSnapshot: measured,
+            pitchShiftLatencySeconds: pitchShiftConfiguredLatencySeconds,
+            isPitchShiftActive: !pitchSnapshot.isBypassed
         )
     }
 

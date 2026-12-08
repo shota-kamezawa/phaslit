@@ -339,6 +339,15 @@ struct ContentView: View {
             .pickerStyle(.menu)
             .frame(maxWidth: .infinity)
 
+            Divider()
+
+            TransposeControlView(
+                transpose: viewModel.livePitchTranspose,
+                onChange: { viewModel.setLivePitchTranspose($0) },
+                onStep: { viewModel.stepLivePitchTranspose(by: $0) },
+                onReset: { viewModel.resetLivePitchTranspose() }
+            )
+
             if viewModel.isReconfiguring {
                 HStack(spacing: 6) {
                     Image(systemName: "arrow.triangle.2.circlepath")

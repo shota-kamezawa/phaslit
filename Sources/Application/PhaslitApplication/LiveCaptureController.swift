@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import PhaslitCoreAudioHAL
+import PhaslitDSP
 import PhaslitLiveCapture
 
 /// Coordinates live audio process discovery, capture source selection/restoration,
@@ -11,6 +12,7 @@ final class LiveCaptureController {
     private(set) var processes: [AudioProcess] = []
     private(set) var selectedSource: AudioCaptureSource = .systemAudio
     private(set) var engineState: AudioEngineState
+    private(set) var pitchTranspose: PitchTranspose
     private(set) var permissionStatus: AudioCapturePermissionStatus
     private(set) var persistedSelectedSource: PersistedAudioCaptureSource
 
@@ -22,6 +24,7 @@ final class LiveCaptureController {
     @ObservationIgnored var onPresentRawError: (@MainActor (String, String?) -> Void)?
     @ObservationIgnored var onPersistSettings: (@MainActor () -> Void)?
     @ObservationIgnored var onStateDidChange: (@MainActor () -> Void)?
+    @ObservationIgnored var onPitchTransposeDidChange: (@MainActor () -> Void)?
     @ObservationIgnored var onEngineEventProcessed: (@MainActor () -> Void)?
 
     @ObservationIgnored private let coordinator: AudioInputCoordinator
@@ -42,6 +45,7 @@ final class LiveCaptureController {
     ) {
         self.coordinator = coordinator
         self.engineState = coordinator.liveEngine.state
+        self.pitchTranspose = coordinator.liveEngine.pitchTranspose
         self.persistedSelectedSource = persistedSelectedSource
         self.hasPendingSourceRestoration = persistedSelectedSource != .systemAudio
         self.processFetcher = processFetcher
@@ -69,6 +73,14 @@ final class LiveCaptureController {
         case .running(let source, _), .reconfiguring(let source, _):
             return source.displayName
         }
+    }
+
+    var isPitchTransposeDefault: Bool {
+        pitchTranspose.isDefault
+    }
+
+    var formattedPitchTranspose: String {
+        PhaslitFormatting.formatPitchTranspose(pitchTranspose)
     }
 
     /// Returns the currently selected process if it is no longer present in `processes`
@@ -209,28 +221,52 @@ final class LiveCaptureController {
         }
     }
 
+    func setPitchTranspose(_ transpose: PitchTranspose) {
+        let sanitized = PitchTranspose(semitones: transpose.semitones)
+        coordinator.setLivePitchTranspose(sanitized)
+        pitchTranspose = coordinator.liveEngine.pitchTranspose
+        onPitchTransposeDidChange?()
+    }
+
+    func setPitchTranspose(semitones: Int) {
+        setPitchTranspose(PitchTranspose(semitones: semitones))
+    }
+
+    func resetPitchTranspose() {
+        setPitchTranspose(.zero)
+    }
+
+    func stepPitchTranspose(by delta: Int) {
+        setPitchTranspose(pitchTranspose.stepped(by: delta))
+    }
+
     func syncEngineState() {
         engineState = coordinator.liveEngine.state
+        pitchTranspose = coordinator.liveEngine.pitchTranspose
     }
 
     func handleEvent(_ event: AudioEngineEvent) {
         switch event {
         case .stateChanged(let newState):
             engineState = newState
+            pitchTranspose = coordinator.liveEngine.pitchTranspose
 
         case .reconfigured(let reason, let outputDevice):
             engineState = coordinator.liveEngine.state
+            pitchTranspose = coordinator.liveEngine.pitchTranspose
             permissionStatus = .granted
             onClearError?()
             onStatusNotice?(PhaslitFormatting.formatReconfiguredNotice(reason: reason, outputDevice: outputDevice))
 
         case .reconfigurationFailed(_, let error):
             engineState = coordinator.liveEngine.state
+            pitchTranspose = coordinator.liveEngine.pitchTranspose
             onStatusNotice?(nil)
             onPresentError?(error)
 
         case .targetProcessTerminated(let process):
             engineState = coordinator.liveEngine.state
+            pitchTranspose = coordinator.liveEngine.pitchTranspose
             onClearError?()
             if case .process(let selected) = selectedSource, selected.id == process.id {
                 selectedSource = .systemAudio
@@ -268,6 +304,24 @@ extension PhaslitViewModel {
 
     package var orphanedSelectedProcess: AudioProcess? {
         liveCapture.orphanedSelectedProcess
+    }
+
+    package var livePitchTranspose: PitchTranspose {
+        get { liveCapture.pitchTranspose }
+        set { liveCapture.setPitchTranspose(newValue) }
+    }
+
+    package var livePitchTransposeSemitones: Int {
+        get { liveCapture.pitchTranspose.semitones }
+        set { liveCapture.setPitchTranspose(semitones: newValue) }
+    }
+
+    package var isLivePitchTransposeDefault: Bool {
+        liveCapture.isPitchTransposeDefault
+    }
+
+    package var formattedLivePitchTranspose: String {
+        liveCapture.formattedPitchTranspose
     }
 
     package func refreshPermissionStatus() {
@@ -311,6 +365,22 @@ extension PhaslitViewModel {
 
     package func toggleCapture() {
         liveCapture.toggleCapture()
+    }
+
+    package func setLivePitchTranspose(_ transpose: PitchTranspose) {
+        liveCapture.setPitchTranspose(transpose)
+    }
+
+    package func setLivePitchTranspose(semitones: Int) {
+        liveCapture.setPitchTranspose(semitones: semitones)
+    }
+
+    package func resetLivePitchTranspose() {
+        liveCapture.resetPitchTranspose()
+    }
+
+    package func stepLivePitchTranspose(by delta: Int) {
+        liveCapture.stepPitchTranspose(by: delta)
     }
 
     package func handleEngineEvent(_ event: AudioEngineEvent) {

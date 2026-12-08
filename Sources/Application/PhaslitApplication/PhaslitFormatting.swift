@@ -179,6 +179,8 @@ package enum PhaslitFormatting {
         case .liveCapture(let live):
             let totalMs = formatLatencyMilliseconds(live.totalAddedLatencySeconds)
             let dspMs = formatLatencyMilliseconds(live.dspLatencySeconds)
+            let pitchShiftMs = formatLatencyMilliseconds(live.pitchShiftLatencySeconds)
+            let pitchShiftDetail = live.isPitchShiftActive ? "" : "（バイパス中）"
             let ioMs = formatLatencyMilliseconds(live.audioIOBufferLatencySeconds)
             let outputMs = formatLatencyMilliseconds(live.outputDeviceLatencySeconds)
             let sourceKind = live.isMeasured ? "実測" : "推定"
@@ -191,6 +193,7 @@ package enum PhaslitFormatting {
             return [
                 "Phaslit 付加レイテンシー: +\(totalMs)",
                 "・DSP (STFT \(live.fftSize)): \(dspMs)",
+                "・ピッチシフト (NewTimePitch): \(pitchShiftMs)\(pitchShiftDetail)",
                 "・Audio I/O バッファ: \(ioMs)\(ioDetail)",
                 "・出力デバイス遅延（参考）: \(outputMs)",
             ].joined(separator: "\n")

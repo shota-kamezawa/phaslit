@@ -109,12 +109,15 @@ package final class AtomicLatencySnapshotBox: @unchecked Sendable {
 /// Latency breakdown for live Core Audio Process Tap passthrough mode.
 ///
 /// `totalAddedLatencySeconds` represents the additional delay introduced by routing audio through
-/// Phaslit compared to unmodified direct playback (`dspLatencySeconds + audioIOBufferLatencySeconds`).
+/// Phaslit compared to unmodified direct playback
+/// (`dspLatencySeconds + pitchShiftLatencySeconds + audioIOBufferLatencySeconds`).
 /// Hardware/driver output device latency (`outputDeviceLatencySeconds`) is reported separately for
 /// reference so it is not double-counted against direct playback.
 package struct LiveCaptureLatencyMetrics: Equatable, Sendable {
     /// Algorithmic STFT / ISTFT pipeline delay in seconds (`fftSize / sampleRate`).
     package let dspLatencySeconds: TimeInterval
+    /// Real-time pitch-shift stage (`NewTimePitch`) lookahead delay in seconds (`0` while bypassed).
+    package let pitchShiftLatencySeconds: TimeInterval
     /// Additional Core Audio Process Tap + Aggregate Device I/O buffering delay in seconds.
     package let audioIOBufferLatencySeconds: TimeInterval
     /// Reference hardware/stream output device latency (`outputDeviceLatency + outputStreamLatency`) in seconds.
@@ -128,6 +131,8 @@ package struct LiveCaptureLatencyMetrics: Equatable, Sendable {
     /// `true` when `audioIOBufferLatencySeconds` reflects live IOProc timestamp measurements;
     /// `false` when computed from initial HAL property fallback before the first callback completes.
     package let isMeasured: Bool
+    /// Whether the real-time pitch-shift stage is currently active (non-zero semitone transposition).
+    package let isPitchShiftActive: Bool
 
     package init(
         dspLatencySeconds: TimeInterval,
@@ -136,20 +141,27 @@ package struct LiveCaptureLatencyMetrics: Equatable, Sendable {
         sampleRate: Double,
         fftSize: Int,
         ioBufferFrameSize: Int,
-        isMeasured: Bool
+        isMeasured: Bool,
+        pitchShiftLatencySeconds: TimeInterval = 0,
+        isPitchShiftActive: Bool = false
     ) {
         self.dspLatencySeconds = dspLatencySeconds
+        self.pitchShiftLatencySeconds =
+            isPitchShiftActive && pitchShiftLatencySeconds.isFinite && pitchShiftLatencySeconds > 0
+            ? pitchShiftLatencySeconds
+            : 0
         self.audioIOBufferLatencySeconds = audioIOBufferLatencySeconds
         self.outputDeviceLatencySeconds = outputDeviceLatencySeconds
         self.sampleRate = sampleRate
         self.fftSize = fftSize
         self.ioBufferFrameSize = ioBufferFrameSize
         self.isMeasured = isMeasured
+        self.isPitchShiftActive = isPitchShiftActive
     }
 
     /// Total added latency introduced by Phaslit relative to unmodified playback.
     package var totalAddedLatencySeconds: TimeInterval {
-        dspLatencySeconds + audioIOBufferLatencySeconds
+        dspLatencySeconds + pitchShiftLatencySeconds + audioIOBufferLatencySeconds
     }
 
     /// Estimated end-to-end latency including hardware output device delay.
@@ -327,12 +339,15 @@ package enum AudioLatencyMetrics: Equatable, Sendable {
 /// latency relative to direct unmodified playback without double-counting safety offsets or
 /// hardware output latency.
 package enum AudioLatencyCalculator {
-    /// Computes live capture latency metrics from FFT size, HAL properties, and an optional live IOProc measurement.
+    /// Computes live capture latency metrics from FFT size, HAL properties, optional live IOProc measurement,
+    /// and optional real-time pitch-shift stage lookahead latency.
     package static func liveCaptureMetrics(
         fftSize: Int,
         sampleRate: Double,
         halInfo: CoreAudioDeviceLatencyInfo,
-        measuredSnapshot: MeasuredIOLatencySnapshot? = nil
+        measuredSnapshot: MeasuredIOLatencySnapshot? = nil,
+        pitchShiftLatencySeconds: TimeInterval = 0,
+        isPitchShiftActive: Bool = false
     ) -> LiveCaptureLatencyMetrics {
         let resolvedRate: Double
         if let measuredRate = measuredSnapshot?.sampleRate, measuredRate.isFinite, measuredRate > 0 {
@@ -354,7 +369,9 @@ package enum AudioLatencyCalculator {
                 sampleRate: 0,
                 fftSize: validFFTSize,
                 ioBufferFrameSize: Int(halInfo.bufferFrameSize),
-                isMeasured: false
+                isMeasured: false,
+                pitchShiftLatencySeconds: 0,
+                isPitchShiftActive: false
             )
         }
 
@@ -381,6 +398,7 @@ package enum AudioLatencyCalculator {
         }
 
         let outputHardwareFrames = Double(halInfo.outputDeviceLatency) + Double(halInfo.outputStreamLatency)
+        let resolvedPitchShift = isPitchShiftActive ? clampNonNegative(pitchShiftLatencySeconds) : 0.0
 
         return LiveCaptureLatencyMetrics(
             dspLatencySeconds: clampNonNegative(dspLatencySeconds),
@@ -389,7 +407,9 @@ package enum AudioLatencyCalculator {
             sampleRate: resolvedRate,
             fftSize: validFFTSize,
             ioBufferFrameSize: resolvedBufferFrames,
-            isMeasured: isMeasured
+            isMeasured: isMeasured,
+            pitchShiftLatencySeconds: resolvedPitchShift,
+            isPitchShiftActive: isPitchShiftActive
         )
     }
 

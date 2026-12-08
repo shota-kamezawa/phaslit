@@ -132,8 +132,10 @@ struct MainWindowLayoutTests {
             host.tearDown()
         }
 
-        // 1. Live capture mode with expanded frequency filter and 2D spectrum map.
+        // 1. Live capture mode with active capture, non-zero transpose, expanded frequency filter, and 2D spectrum map.
         viewModel.selectInputMode(.liveCapture)
+        viewModel.setLivePitchTranspose(semitones: -2)
+        viewModel.start()
         viewModel.isFrequencyFilterExpanded = true
         viewModel.visualizationMode = .map2D
         host.layoutAndPump()
@@ -420,16 +422,24 @@ private final class LayoutTestLiveSession: AudioPassthroughSession, @unchecked S
         name: "Studio Monitor",
         sampleRate: 48_000
     )
+    private let pitchControlStore: PitchShiftControlStore
+
+    init(pitchControlStore: PitchShiftControlStore = PitchShiftControlStore()) {
+        self.pitchControlStore = pitchControlStore
+    }
 
     var latencyMetrics: LiveCaptureLatencyMetrics? {
-        LiveCaptureLatencyMetrics(
+        let snapshot = pitchControlStore.load()
+        return LiveCaptureLatencyMetrics(
             dspLatencySeconds: 2048.0 / 48_000.0,
             audioIOBufferLatencySeconds: 1096.0 / 48_000.0,
             outputDeviceLatencySeconds: 494.0 / 48_000.0,
             sampleRate: 48_000.0,
             fftSize: 2048,
             ioBufferFrameSize: 512,
-            isMeasured: true
+            isMeasured: true,
+            pitchShiftLatencySeconds: 4096.0 / 48_000.0,
+            isPitchShiftActive: !snapshot.isBypassed
         )
     }
 
@@ -437,8 +447,18 @@ private final class LayoutTestLiveSession: AudioPassthroughSession, @unchecked S
 }
 
 private final class LayoutTestLiveBackend: AudioPassthroughBackend, @unchecked Sendable {
+    private let pitchControlStore = PitchShiftControlStore()
+
+    var pitchTranspose: PitchTranspose {
+        pitchControlStore.transpose
+    }
+
+    func setPitchTranspose(_ transpose: PitchTranspose) {
+        pitchControlStore.store(transpose)
+    }
+
     func startSession(for source: AudioCaptureSource) throws -> any AudioPassthroughSession {
-        LayoutTestLiveSession()
+        LayoutTestLiveSession(pitchControlStore: pitchControlStore)
     }
 }
 

@@ -622,6 +622,9 @@ package final class PhaslitViewModel {
         liveCapture.onStateDidChange = { [weak self] in
             self?.refreshInputState()
         }
+        liveCapture.onPitchTransposeDidChange = { [weak self] in
+            self?.pollLatencyMetrics()
+        }
         liveCapture.onEngineEventProcessed = { [weak self] in
             guard let self else {
                 return
