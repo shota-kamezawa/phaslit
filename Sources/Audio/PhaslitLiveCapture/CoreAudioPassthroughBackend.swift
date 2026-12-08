@@ -14,6 +14,8 @@ private struct PassthroughRenderContext {
     let sampleRate: Double
     let pipeline: Unmanaged<StereoSTFTPipeline>
     let scratch: Unmanaged<StereoRenderScratch>
+    let pitchShiftStage: Unmanaged<RealtimePitchShiftStage>
+    let pitchShiftControl: UnsafePointer<PhaslitAtomicPitchShiftControl>
     let latencySnapshot: UnsafeMutablePointer<PhaslitAtomicLatencySnapshot>
 }
 
@@ -29,7 +31,9 @@ private let passthroughIOProc: AudioDeviceIOProc = {
         output: outOutputData,
         layout: context.pointee.layout,
         pipeline: context.pointee.pipeline.takeUnretainedValue(),
-        scratch: context.pointee.scratch.takeUnretainedValue()
+        scratch: context.pointee.scratch.takeUnretainedValue(),
+        pitchShiftStage: context.pointee.pitchShiftStage.takeUnretainedValue(),
+        pitchShiftControl: context.pointee.pitchShiftControl
     )
     let inFlags = inInputTime.pointee.mFlags
     let outFlags = inOutputTime.pointee.mFlags
@@ -53,6 +57,7 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
     private let configLock = NSLock()
     private var currentDSPConfiguration: DSPConfiguration
     private let spectralProcessorFactory: @Sendable (DSPConfiguration, Double) -> (any StereoSpectralProcessor)?
+    package let pitchShiftControlStore: PitchShiftControlStore
 
     package var dspConfiguration: DSPConfiguration {
         configLock.lock()
@@ -60,12 +65,18 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
         return currentDSPConfiguration
     }
 
+    package var pitchTranspose: PitchTranspose {
+        pitchShiftControlStore.transpose
+    }
+
     package init(
         dspConfiguration: DSPConfiguration = DSPConfiguration(),
-        spectralProcessor: (any StereoSpectralProcessor)? = nil
+        spectralProcessor: (any StereoSpectralProcessor)? = nil,
+        pitchShiftControlStore: PitchShiftControlStore = PitchShiftControlStore()
     ) {
         self.currentDSPConfiguration = dspConfiguration
         self.spectralProcessorFactory = { _, _ in spectralProcessor }
+        self.pitchShiftControlStore = pitchShiftControlStore
     }
 
     /// Creates a backend that constructs a fresh `SpatialIsolationProcessor` bound to
@@ -74,7 +85,8 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
         dspConfiguration: DSPConfiguration = DSPConfiguration(),
         parameterStore: SpatialParameterStore,
         smoothingFactor: Float = SpatialIsolationProcessor.defaultSmoothingFactor,
-        spectrumBuffer: SpatialSpectrumBuffer? = nil
+        spectrumBuffer: SpatialSpectrumBuffer? = nil,
+        pitchShiftControlStore: PitchShiftControlStore = PitchShiftControlStore()
     ) {
         self.currentDSPConfiguration = dspConfiguration
         self.spectralProcessorFactory = { configuration, sampleRate in
@@ -92,6 +104,7 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
                 fftSize: configuration.fftSize
             )
         }
+        self.pitchShiftControlStore = pitchShiftControlStore
     }
 
     package func updateDSPConfiguration(_ configuration: DSPConfiguration) {
@@ -100,10 +113,25 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
         configLock.unlock()
     }
 
+    package func setPitchTranspose(_ transpose: PitchTranspose) {
+        pitchShiftControlStore.store(transpose)
+    }
+
     func makeSpectralProcessor(
         sampleRate: Double = StereoSTFTPipeline.defaultSampleRate
     ) -> (any StereoSpectralProcessor)? {
         spectralProcessorFactory(dspConfiguration, sampleRate)
+    }
+
+    func makePitchShiftStage(
+        sampleRate: Double,
+        maxFrames: Int = RealtimePitchShiftStage.defaultMaxFrames
+    ) throws -> RealtimePitchShiftStage {
+        try RealtimePitchShiftStage(
+            sampleRate: sampleRate,
+            maxFrames: maxFrames,
+            initialControl: pitchShiftControlStore.load()
+        )
     }
 
     package func startSession(for source: AudioCaptureSource) throws -> any AudioPassthroughSession {
@@ -153,6 +181,7 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
             if let context = renderContext {
                 context.pointee.pipeline.release()
                 context.pointee.scratch.release()
+                context.pointee.pitchShiftStage.release()
                 context.deinitialize(count: 1)
                 context.deallocate()
             }
@@ -218,6 +247,10 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
                 spectralProcessor: spectralProcessorFactory(activeDSPConfig, resolvedSampleRate)
             )
             let scratch = StereoRenderScratch(capacity: max(4096, activeDSPConfig.fftSize * 2))
+            let pitchShiftStage = try makePitchShiftStage(
+                sampleRate: resolvedSampleRate,
+                maxFrames: scratch.capacity
+            )
 
             let allocatedContext = UnsafeMutablePointer<PassthroughRenderContext>.allocate(capacity: 1)
             allocatedContext.initialize(
@@ -226,6 +259,8 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
                     sampleRate: resolvedSampleRate,
                     pipeline: Unmanaged.passRetained(pipeline),
                     scratch: Unmanaged.passRetained(scratch),
+                    pitchShiftStage: Unmanaged.passRetained(pitchShiftStage),
+                    pitchShiftControl: UnsafePointer(pitchShiftControlStore.pointer),
                     latencySnapshot: latencySnapshotBox.pointer
                 )
             )
@@ -262,6 +297,8 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
                 dspConfiguration: activeDSPConfig,
                 halLatencyInfo: halLatencyInfo,
                 latencySnapshotBox: latencySnapshotBox,
+                pitchShiftControlStore: pitchShiftControlStore,
+                pitchShiftConfiguredLatencySeconds: pitchShiftStage.configuredLatencySeconds,
                 tapID: tapID,
                 aggregateDeviceID: aggregateDeviceID,
                 ioProcID: createdIOProcID,
@@ -358,6 +395,8 @@ private final class CoreAudioPassthroughSession: AudioPassthroughSession, @unche
     private let dspConfiguration: DSPConfiguration
     private let halLatencyInfo: CoreAudioDeviceLatencyInfo
     private let latencySnapshotBox: AtomicLatencySnapshotBox
+    private let pitchShiftControlStore: PitchShiftControlStore
+    private let pitchShiftConfiguredLatencySeconds: TimeInterval
 
     private let lock = NSLock()
     private var tapID: AudioObjectID
@@ -371,6 +410,8 @@ private final class CoreAudioPassthroughSession: AudioPassthroughSession, @unche
         dspConfiguration: DSPConfiguration,
         halLatencyInfo: CoreAudioDeviceLatencyInfo,
         latencySnapshotBox: AtomicLatencySnapshotBox,
+        pitchShiftControlStore: PitchShiftControlStore,
+        pitchShiftConfiguredLatencySeconds: TimeInterval,
         tapID: AudioObjectID,
         aggregateDeviceID: AudioDeviceID,
         ioProcID: AudioDeviceIOProcID,
@@ -380,6 +421,8 @@ private final class CoreAudioPassthroughSession: AudioPassthroughSession, @unche
         self.dspConfiguration = dspConfiguration
         self.halLatencyInfo = halLatencyInfo
         self.latencySnapshotBox = latencySnapshotBox
+        self.pitchShiftControlStore = pitchShiftControlStore
+        self.pitchShiftConfiguredLatencySeconds = pitchShiftConfiguredLatencySeconds
         self.tapID = tapID
         self.aggregateDeviceID = aggregateDeviceID
         self.ioProcID = ioProcID
@@ -399,6 +442,20 @@ private final class CoreAudioPassthroughSession: AudioPassthroughSession, @unche
             sampleRate: outputDevice.sampleRate,
             halInfo: halLatencyInfo,
             measuredSnapshot: measured
+        )
+    }
+
+    var pitchShiftLatencyInfo: LivePitchShiftLatencyInfo? {
+        lock.lock()
+        let active = !isTornDown
+        lock.unlock()
+        guard active else {
+            return nil
+        }
+        let snapshot = pitchShiftControlStore.load()
+        return LivePitchShiftLatencyInfo(
+            isActive: !snapshot.isBypassed,
+            configuredLatencySeconds: pitchShiftConfiguredLatencySeconds
         )
     }
 
@@ -442,6 +499,7 @@ private final class CoreAudioPassthroughSession: AudioPassthroughSession, @unche
         if let context {
             context.pointee.pipeline.release()
             context.pointee.scratch.release()
+            context.pointee.pitchShiftStage.release()
             context.deinitialize(count: 1)
             context.deallocate()
         }

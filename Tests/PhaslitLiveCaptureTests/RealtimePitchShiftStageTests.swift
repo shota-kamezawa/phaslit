@@ -1,0 +1,708 @@
+import Accelerate
+import CPhaslitAtomics
+import CoreAudio
+import Foundation
+import PhaslitCoreAudioHAL
+import PhaslitDSP
+import Testing
+
+@testable import PhaslitLiveCapture
+
+@Suite("RealtimePitchShiftStage Tests")
+struct RealtimePitchShiftStageTests {
+    @Test("Rejects invalid sample rates and maxFrames values")
+    func validatesConstructionArguments() {
+        for badRate in [0.0, -48_000.0, .nan, .infinity] {
+            #expect(throws: RealtimePitchShiftError.self) {
+                _ = try RealtimePitchShiftStage(sampleRate: badRate)
+            }
+        }
+        for badMaxFrames in [0, -1, -512] {
+            #expect(throws: RealtimePitchShiftError.self) {
+                _ = try RealtimePitchShiftStage(sampleRate: 48_000, maxFrames: badMaxFrames)
+            }
+        }
+    }
+
+    @Test("0-semitone bypass passes audio through bit-identically with zero latency")
+    func zeroSemitoneBypassIsBitIdenticalAndZeroLatency() throws {
+        let sampleRate = 48_000.0
+        let frameCount = 4096
+        let blockSize = 512
+        let store = PitchShiftControlStore(initial: .zero)
+        let stage = try RealtimePitchShiftStage(sampleRate: sampleRate, initialControl: store.load())
+
+        let inLeft = makeSineWave(frequencyHz: 440.0, amplitude: 0.6, sampleRate: sampleRate, frameCount: frameCount)
+        let inRight = makeSineWave(frequencyHz: 660.0, amplitude: 0.4, sampleRate: sampleRate, frameCount: frameCount)
+
+        // Out-of-place
+        var outLeft = [Float](repeating: 0, count: frameCount)
+        var outRight = [Float](repeating: 0, count: frameCount)
+        processBlocks(
+            stage: stage,
+            store: store,
+            inputLeft: inLeft,
+            inputRight: inRight,
+            outputLeft: &outLeft,
+            outputRight: &outRight,
+            blockSizes: [blockSize]
+        )
+        #expect(outLeft == inLeft)
+        #expect(outRight == inRight)
+
+        // In-place
+        var inPlaceLeft = inLeft
+        var inPlaceRight = inRight
+        processBlocksInPlace(
+            stage: stage,
+            store: store,
+            left: &inPlaceLeft,
+            right: &inPlaceRight,
+            blockSizes: [blockSize]
+        )
+        #expect(inPlaceLeft == inLeft)
+        #expect(inPlaceRight == inRight)
+    }
+
+    @Test("Shifts frequency accurately across ±12 semitones, variable block sizes, and chunk sizes exceeding maxFrames")
+    func shiftsFrequencyAcrossRangeAndBlockSizes() throws {
+        let sampleRate = 48_000.0
+        let totalFrames = 65_536
+        let inputLeft = makeSineWave(
+            frequencyHz: 440.0, amplitude: 0.5, sampleRate: sampleRate, frameCount: totalFrames)
+        let inputRight = makeSineWave(
+            frequencyHz: 713.0, amplitude: 0.5, sampleRate: sampleRate, frameCount: totalFrames)
+
+        for semitones in [-12, -5, -1, 1, 2, 7, 12] {
+            let transpose = PitchTranspose(semitones: semitones)
+            let store = PitchShiftControlStore(initial: transpose)
+            let stage = try RealtimePitchShiftStage(
+                sampleRate: sampleRate,
+                maxFrames: 1024,
+                initialControl: store.load()
+            )
+            var outLeft = [Float](repeating: 0, count: totalFrames)
+            var outRight = [Float](repeating: 0, count: totalFrames)
+
+            // Exercise variable block sizes including 1536 > maxFrames (1024)
+            processBlocks(
+                stage: stage,
+                store: store,
+                inputLeft: inputLeft,
+                inputRight: inputRight,
+                outputLeft: &outLeft,
+                outputRight: &outRight,
+                blockSizes: [128, 256, 512, 1536]
+            )
+
+            #expect(allFinite(outLeft))
+            #expect(allFinite(outRight))
+
+            let steady = 24_576..<(24_576 + 32_768)
+            let specL = analyzeSpectrum(outLeft[steady], sampleRate: sampleRate)
+            let specR = analyzeSpectrum(outRight[steady], sampleRate: sampleRate)
+            let expectedL = 440.0 * transpose.frequencyRatio
+            let expectedR = 713.0 * transpose.frequencyRatio
+            let centsErrL = abs(1200.0 * log2(specL.peakHz / expectedL))
+            let centsErrR = abs(1200.0 * log2(specR.peakHz / expectedR))
+
+            #expect(centsErrL < 2.0)
+            #expect(centsErrR < 2.0)
+        }
+    }
+
+    @Test("Bypass toggling, mid-fade reversal, live stepping, and requestReset avoid clicks and clear delay tail")
+    func bypassCrossfadeResetAndLiveStepping() throws {
+        let sampleRate = 48_000.0
+        let blockSize = 512
+
+        // 1. 0 -> +2 -> 0 bypass transition with 5 ms raised-cosine crossfade
+        do {
+            let totalFrames = 72_000
+            let switchOnFrame = 24_064
+            let switchOffFrame = 48_128
+            let cosine = (0..<totalFrames).map {
+                Float(0.5 * cos(2.0 * Double.pi * 440.0 * Double($0) / sampleRate))
+            }
+            let store = PitchShiftControlStore(initial: .zero)
+            let stage = try RealtimePitchShiftStage(sampleRate: sampleRate, initialControl: store.load())
+            var outLeft = [Float](repeating: 0, count: totalFrames)
+            var outRight = [Float](repeating: 0, count: totalFrames)
+
+            cosine.withUnsafeBufferPointer { inPtr in
+                outLeft.withUnsafeMutableBufferPointer { outLPtr in
+                    outRight.withUnsafeMutableBufferPointer { outRPtr in
+                        guard let inBase = inPtr.baseAddress,
+                            let outLBase = outLPtr.baseAddress,
+                            let outRBase = outRPtr.baseAddress
+                        else {
+                            return
+                        }
+                        for offset in stride(from: 0, to: totalFrames, by: blockSize) {
+                            if offset == switchOnFrame {
+                                store.store(PitchTranspose(semitones: 2))
+                            } else if offset == switchOffFrame {
+                                store.store(.zero)
+                            }
+                            let count = min(blockSize, totalFrames - offset)
+                            stage.process(
+                                inputLeft: inBase.advanced(by: offset),
+                                inputRight: inBase.advanced(by: offset),
+                                outputLeft: outLBase.advanced(by: offset),
+                                outputRight: outRBase.advanced(by: offset),
+                                frameCount: count,
+                                controlPointer: UnsafePointer(store.pointer)
+                            )
+                        }
+                    }
+                }
+            }
+
+            let fadeFrames = stage.crossfadeFrameCount
+            let jumpOn = maxSampleDelta(outLeft[(switchOnFrame - 8)..<(switchOnFrame + fadeFrames + 16)])
+            let jumpOff = maxSampleDelta(outLeft[(switchOffFrame - 8)..<(switchOffFrame + fadeFrames + 16)])
+            #expect(jumpOn < 0.06)
+            #expect(jumpOff < 0.06)
+
+            // After fadeout completes, stage returns to bit-identical dry passthrough.
+            let dryTailStart = switchOffFrame + fadeFrames + blockSize
+            #expect(Array(outLeft[dryTailStart..<totalFrames]) == Array(cosine[dryTailStart..<totalFrames]))
+        }
+
+        // 2. Mid-fade reversal (0 -> +2 -> immediately back to 0 inside 5 ms fade) stays smooth and finite
+        do {
+            let totalFrames = 16_384
+            let tinyBlock = 64
+            let cosine = (0..<totalFrames).map {
+                Float(0.5 * cos(2.0 * Double.pi * 440.0 * Double($0) / sampleRate))
+            }
+            let store = PitchShiftControlStore(initial: .zero)
+            let stage = try RealtimePitchShiftStage(sampleRate: sampleRate, initialControl: store.load())
+            var outLeft = [Float](repeating: 0, count: totalFrames)
+            var outRight = [Float](repeating: 0, count: totalFrames)
+
+            cosine.withUnsafeBufferPointer { inPtr in
+                outLeft.withUnsafeMutableBufferPointer { outLPtr in
+                    outRight.withUnsafeMutableBufferPointer { outRPtr in
+                        guard let inBase = inPtr.baseAddress,
+                            let outLBase = outLPtr.baseAddress,
+                            let outRBase = outRPtr.baseAddress
+                        else {
+                            return
+                        }
+                        for offset in stride(from: 0, to: totalFrames, by: tinyBlock) {
+                            if offset == 4096 {
+                                store.store(PitchTranspose(semitones: 2))
+                            } else if offset == 4096 + 128 {
+                                // Reverse while still ~halfway through the 240-sample fade-in
+                                store.store(.zero)
+                            }
+                            let count = min(tinyBlock, totalFrames - offset)
+                            stage.process(
+                                inputLeft: inBase.advanced(by: offset),
+                                inputRight: inBase.advanced(by: offset),
+                                outputLeft: outLBase.advanced(by: offset),
+                                outputRight: outRBase.advanced(by: offset),
+                                frameCount: count,
+                                controlPointer: UnsafePointer(store.pointer)
+                            )
+                        }
+                    }
+                }
+            }
+
+            #expect(allFinite(outLeft))
+            #expect(maxSampleDelta(outLeft[3072..<8192]) < 0.06)
+            #expect(Array(outLeft[8192..<totalFrames]) == Array(cosine[8192..<totalFrames]))
+        }
+
+        // 3. Live non-zero stepping (+2 -> -3 -> +7) without clicks
+        do {
+            let phaseFrames = 16_384
+            let steps = [2, -3, 7]
+            let totalFrames = phaseFrames * steps.count
+            let cosine = (0..<totalFrames).map {
+                Float(0.5 * cos(2.0 * Double.pi * 440.0 * Double($0) / sampleRate))
+            }
+            let store = PitchShiftControlStore(initial: PitchTranspose(semitones: steps[0]))
+            let stage = try RealtimePitchShiftStage(sampleRate: sampleRate, initialControl: store.load())
+            var outLeft = [Float](repeating: 0, count: totalFrames)
+            var outRight = [Float](repeating: 0, count: totalFrames)
+
+            cosine.withUnsafeBufferPointer { inPtr in
+                outLeft.withUnsafeMutableBufferPointer { outLPtr in
+                    outRight.withUnsafeMutableBufferPointer { outRPtr in
+                        guard let inBase = inPtr.baseAddress,
+                            let outLBase = outLPtr.baseAddress,
+                            let outRBase = outRPtr.baseAddress
+                        else {
+                            return
+                        }
+                        for offset in stride(from: 0, to: totalFrames, by: blockSize) {
+                            let stepIndex = offset / phaseFrames
+                            if offset % phaseFrames == 0 {
+                                store.store(PitchTranspose(semitones: steps[stepIndex]))
+                            }
+                            let count = min(blockSize, totalFrames - offset)
+                            stage.process(
+                                inputLeft: inBase.advanced(by: offset),
+                                inputRight: inBase.advanced(by: offset),
+                                outputLeft: outLBase.advanced(by: offset),
+                                outputRight: outRBase.advanced(by: offset),
+                                frameCount: count,
+                                controlPointer: UnsafePointer(store.pointer)
+                            )
+                        }
+                    }
+                }
+            }
+
+            #expect(allFinite(outLeft))
+            #expect(maxSampleDelta(outLeft[8192..<totalFrames]) < 0.1)
+        }
+
+        // 4. requestReset() clears AU delay tail completely
+        do {
+            let store = PitchShiftControlStore(initial: PitchTranspose(semitones: 5))
+            let stage = try RealtimePitchShiftStage(sampleRate: sampleRate, initialControl: store.load())
+            let loud = makeSineWave(frequencyHz: 440.0, amplitude: 0.8, sampleRate: sampleRate, frameCount: 16_384)
+            var outL = [Float](repeating: 0, count: 16_384)
+            var outR = [Float](repeating: 0, count: 16_384)
+            processBlocks(
+                stage: stage,
+                store: store,
+                inputLeft: loud,
+                inputRight: loud,
+                outputLeft: &outL,
+                outputRight: &outR,
+                blockSizes: [blockSize]
+            )
+
+            store.requestReset()
+            let silence = [Float](repeating: 0, count: 8192)
+            var afterResetL = [Float](repeating: 1, count: 8192)
+            var afterResetR = [Float](repeating: 1, count: 8192)
+            processBlocks(
+                stage: stage,
+                store: store,
+                inputLeft: silence,
+                inputRight: silence,
+                outputLeft: &afterResetL,
+                outputRight: &afterResetR,
+                blockSizes: [blockSize]
+            )
+
+            let peak = afterResetL.map(abs).max() ?? 1.0
+            #expect(peak == 0.0)
+        }
+    }
+
+    @Test("AudioBufferRouter.routeWithPipeline integrates post-STFT spatial isolation and pitch shifting")
+    func audioBufferRouterPostSTFTIntegration() throws {
+        let sampleRate = 48_000.0
+        let totalFrames = 65_536
+        let blockSize = 512
+        let leftFreq = 468.75
+        let centerFreq = 1_125.0
+        let rightFreq = 1_687.5
+
+        var interleavedIn = [Float](repeating: 0, count: totalFrames * 2)
+        let centerGain = Float(1.0 / sqrt(2.0))
+        for frame in 0..<totalFrames {
+            let t = Double(frame) / sampleRate
+            let hardL = Float(0.35 * sin(2.0 * Double.pi * leftFreq * t))
+            let center = Float(0.35 * sin(2.0 * Double.pi * centerFreq * t))
+            let hardR = Float(0.35 * sin(2.0 * Double.pi * rightFreq * t))
+            interleavedIn[frame * 2] = hardL + center * centerGain
+            interleavedIn[frame * 2 + 1] = hardR + center * centerGain
+        }
+
+        let layout = PassthroughLayout(
+            inputBufferOffset: 0,
+            inputBufferCount: 1,
+            inputIsNonInterleaved: false,
+            inputChannelsPerFrame: 2,
+            outputIsNonInterleaved: false,
+            outputChannelsPerFrame: 2
+        )
+
+        func run(
+            parameters: SpatialParameters,
+            semitones: Int
+        ) throws -> (left: [Float], right: [Float]) {
+            let paramStore = SpatialParameterStore(initial: parameters)
+            let processor = SpatialIsolationProcessor(parameterStore: paramStore, smoothingFactor: 0.5)
+            let pipeline = try StereoSTFTPipeline(
+                configuration: DSPConfiguration(fftSize: 2048, hopSize: 512),
+                sampleRate: sampleRate,
+                spectralProcessor: processor
+            )
+            let scratch = StereoRenderScratch(capacity: 4096)
+            let pitchStore = PitchShiftControlStore(initial: PitchTranspose(semitones: semitones))
+            let pitchStage = try RealtimePitchShiftStage(
+                sampleRate: sampleRate,
+                maxFrames: scratch.capacity,
+                initialControl: pitchStore.load()
+            )
+
+            var outLeft: [Float] = []
+            var outRight: [Float] = []
+            outLeft.reserveCapacity(totalFrames)
+            outRight.reserveCapacity(totalFrames)
+
+            for startFrame in stride(from: 0, to: totalFrames, by: blockSize) {
+                let count = min(blockSize, totalFrames - startFrame)
+                let inChunk = Array(interleavedIn[(startFrame * 2)..<((startFrame + count) * 2)])
+                let outInit = [Float](repeating: 0, count: count * 2)
+                withAudioBufferList(buffers: [(channels: 2, samples: inChunk)]) { inputList in
+                    withMutableAudioBufferList(buffers: [(channels: 2, samples: outInit)]) { outputList, extract in
+                        AudioBufferRouter.routeWithPipeline(
+                            input: inputList,
+                            output: outputList,
+                            layout: layout,
+                            pipeline: pipeline,
+                            scratch: scratch,
+                            pitchShiftStage: pitchStage,
+                            pitchShiftControl: UnsafePointer(pitchStore.pointer)
+                        )
+                        let routed = extract()[0]
+                        for frame in 0..<count {
+                            outLeft.append(routed[frame * 2])
+                            outRight.append(routed[frame * 2 + 1])
+                        }
+                    }
+                }
+            }
+            return (outLeft, outRight)
+        }
+
+        let steady = 24_576..<(24_576 + 32_768)
+
+        // Isolate Center + +2 semitones
+        let centerShifted = try run(
+            parameters: SpatialParameters(pan: 0.0, width: 0.25, mode: .isolate, depth: 1.0),
+            semitones: 2
+        )
+        let centerSpec = analyzeSpectrum(centerShifted.left[steady], sampleRate: sampleRate)
+        let expectedCenter = centerFreq * pow(2.0, 2.0 / 12.0)
+        #expect(abs(1200.0 * log2(centerSpec.peakHz / expectedCenter)) < 2.0)
+        #expect(computeCorrelation(centerShifted.left[steady], centerShifted.right[steady]) > 0.99)
+
+        // Isolate Hard-Left + -2 semitones
+        let leftShifted = try run(
+            parameters: SpatialParameters(pan: -1.0, width: 0.25, mode: .isolate, depth: 1.0),
+            semitones: -2
+        )
+        let leftSpec = analyzeSpectrum(leftShifted.left[steady], sampleRate: sampleRate)
+        let expectedLeft = leftFreq * pow(2.0, -2.0 / 12.0)
+        let leftSepDB =
+            20.0
+            * log10(
+                max(1e-12, computeRMS(leftShifted.left[steady])) / max(1e-12, computeRMS(leftShifted.right[steady])))
+        #expect(abs(1200.0 * log2(leftSpec.peakHz / expectedLeft)) < 2.0)
+        #expect(leftSepDB > 20.0)
+
+        // Bypass (0 semitones) preserves unshifted center frequency
+        let bypassed = try run(
+            parameters: SpatialParameters(pan: 0.0, width: 0.25, mode: .isolate, depth: 1.0),
+            semitones: 0
+        )
+        let bypassSpec = analyzeSpectrum(bypassed.left[steady], sampleRate: sampleRate)
+        #expect(abs(1200.0 * log2(bypassSpec.peakHz / centerFreq)) < 2.0)
+    }
+
+    @Test(
+        "CoreAudioPassthroughBackend preserves transpose state and updates lookahead latency across sample-rate reinitialization"
+    )
+    func backendPreservesTransposeStateAcrossSampleRateReinitialization() throws {
+        let store = PitchShiftControlStore()
+        let backend = CoreAudioPassthroughBackend(
+            dspConfiguration: DSPConfiguration(),
+            pitchShiftControlStore: store
+        )
+
+        backend.setPitchTranspose(PitchTranspose(semitones: 7))
+        #expect(backend.pitchTranspose == PitchTranspose(semitones: 7))
+
+        // Session 1 at 48 kHz
+        let stage48k = try backend.makePitchShiftStage(sampleRate: 48_000)
+        let latency48kMs = stage48k.configuredLatencySeconds * 1000.0
+        #expect(abs(latency48kMs - (4096.0 / 48_000.0 * 1000.0)) < 1.0)
+
+        let total48k = 48_000
+        let in48k = makeSineWave(frequencyHz: 440.0, amplitude: 0.5, sampleRate: 48_000, frameCount: total48k)
+        var out48kL = [Float](repeating: 0, count: total48k)
+        var out48kR = [Float](repeating: 0, count: total48k)
+        processBlocks(
+            stage: stage48k,
+            store: store,
+            inputLeft: in48k,
+            inputRight: in48k,
+            outputLeft: &out48kL,
+            outputRight: &out48kR,
+            blockSizes: [512]
+        )
+        let expectedHz = 440.0 * pow(2.0, 7.0 / 12.0)
+        let spec48k = analyzeSpectrum(out48kL[24_000..<(24_000 + 16_384)], sampleRate: 48_000)
+        #expect(abs(1200.0 * log2(spec48k.peakHz / expectedHz)) < 1.5)
+
+        // Simulated reinitialization at 44.1 kHz
+        let stage44k = try backend.makePitchShiftStage(sampleRate: 44_100)
+        let latency44kMs = stage44k.configuredLatencySeconds * 1000.0
+        #expect(abs(latency44kMs - (4096.0 / 44_100.0 * 1000.0)) < 1.0)
+
+        let total44k = 44_100
+        let in44k = makeSineWave(frequencyHz: 440.0, amplitude: 0.5, sampleRate: 44_100, frameCount: total44k)
+        var out44kL = [Float](repeating: 0, count: total44k)
+        var out44kR = [Float](repeating: 0, count: total44k)
+        processBlocks(
+            stage: stage44k,
+            store: store,
+            inputLeft: in44k,
+            inputRight: in44k,
+            outputLeft: &out44kL,
+            outputRight: &out44kR,
+            blockSizes: [512]
+        )
+        let spec44k = analyzeSpectrum(out44kL[22_050..<(22_050 + 16_384)], sampleRate: 44_100)
+        #expect(abs(1200.0 * log2(spec44k.peakHz / expectedHz)) < 1.5)
+    }
+}
+
+// MARK: - Helpers
+
+private func processBlocks(
+    stage: RealtimePitchShiftStage,
+    store: PitchShiftControlStore,
+    inputLeft: [Float],
+    inputRight: [Float],
+    outputLeft: inout [Float],
+    outputRight: inout [Float],
+    blockSizes: [Int]
+) {
+    let totalFrames = min(inputLeft.count, inputRight.count)
+    inputLeft.withUnsafeBufferPointer { inLPtr in
+        inputRight.withUnsafeBufferPointer { inRPtr in
+            outputLeft.withUnsafeMutableBufferPointer { outLPtr in
+                outputRight.withUnsafeMutableBufferPointer { outRPtr in
+                    guard let inL = inLPtr.baseAddress,
+                        let inR = inRPtr.baseAddress,
+                        let outL = outLPtr.baseAddress,
+                        let outR = outRPtr.baseAddress
+                    else {
+                        return
+                    }
+                    var offset = 0
+                    var blockIndex = 0
+                    while offset < totalFrames {
+                        let count = min(blockSizes[blockIndex % blockSizes.count], totalFrames - offset)
+                        stage.process(
+                            inputLeft: inL.advanced(by: offset),
+                            inputRight: inR.advanced(by: offset),
+                            outputLeft: outL.advanced(by: offset),
+                            outputRight: outR.advanced(by: offset),
+                            frameCount: count,
+                            controlPointer: UnsafePointer(store.pointer)
+                        )
+                        offset += count
+                        blockIndex += 1
+                    }
+                }
+            }
+        }
+    }
+}
+
+private func processBlocksInPlace(
+    stage: RealtimePitchShiftStage,
+    store: PitchShiftControlStore,
+    left: inout [Float],
+    right: inout [Float],
+    blockSizes: [Int]
+) {
+    let totalFrames = min(left.count, right.count)
+    left.withUnsafeMutableBufferPointer { lPtr in
+        right.withUnsafeMutableBufferPointer { rPtr in
+            guard let baseL = lPtr.baseAddress, let baseR = rPtr.baseAddress else {
+                return
+            }
+            var offset = 0
+            var blockIndex = 0
+            while offset < totalFrames {
+                let count = min(blockSizes[blockIndex % blockSizes.count], totalFrames - offset)
+                stage.process(
+                    inputLeft: UnsafePointer(baseL.advanced(by: offset)),
+                    inputRight: UnsafePointer(baseR.advanced(by: offset)),
+                    outputLeft: baseL.advanced(by: offset),
+                    outputRight: baseR.advanced(by: offset),
+                    frameCount: count,
+                    controlPointer: UnsafePointer(store.pointer)
+                )
+                offset += count
+                blockIndex += 1
+            }
+        }
+    }
+}
+
+private func allFinite(_ samples: [Float]) -> Bool {
+    samples.allSatisfy(\.isFinite)
+}
+
+private func makeSineWave(frequencyHz: Double, amplitude: Float, sampleRate: Double, frameCount: Int) -> [Float] {
+    (0..<frameCount).map { frame in
+        Float(Double(amplitude) * sin(2.0 * Double.pi * frequencyHz * Double(frame) / sampleRate))
+    }
+}
+
+private func computeRMS(_ samples: ArraySlice<Float>) -> Double {
+    guard !samples.isEmpty else { return 0 }
+    var sum = 0.0
+    for sample in samples {
+        let value = Double(sample)
+        sum += value * value
+    }
+    return sqrt(sum / Double(samples.count))
+}
+
+private func computeCorrelation(_ lhs: ArraySlice<Float>, _ rhs: ArraySlice<Float>) -> Double {
+    var dot = 0.0
+    var normL = 0.0
+    var normR = 0.0
+    for (left, right) in zip(lhs, rhs) {
+        let lVal = Double(left)
+        let rVal = Double(right)
+        dot += lVal * rVal
+        normL += lVal * lVal
+        normR += rVal * rVal
+    }
+    let denom = sqrt(normL * normR)
+    return denom > 1e-12 ? dot / denom : 0.0
+}
+
+private func maxSampleDelta(_ samples: ArraySlice<Float>) -> Float {
+    guard samples.count >= 2 else { return 0 }
+    var maximum: Float = 0
+    var previous = samples[samples.startIndex]
+    for sample in samples.dropFirst() {
+        maximum = max(maximum, abs(sample - previous))
+        previous = sample
+    }
+    return maximum
+}
+
+private func analyzeSpectrum(
+    _ samples: ArraySlice<Float>,
+    sampleRate: Double
+) -> (peakHz: Double, magnitudes: [Double], binHz: Double) {
+    let fftSize = 1 << Int(floor(log2(Double(samples.count))))
+    let startIndex = samples.startIndex + (samples.count - fftSize) / 2
+    var windowed = [Float](repeating: 0, count: fftSize)
+    for index in 0..<fftSize {
+        let weight = 0.5 * (1.0 - cos(2.0 * Double.pi * Double(index) / Double(fftSize)))
+        windowed[index] = samples[startIndex + index] * Float(weight)
+    }
+
+    let log2n = vDSP_Length(fftSize.trailingZeroBitCount)
+    let halfSize = fftSize / 2
+    guard let setup = vDSP_create_fftsetup(log2n, FFTRadix(kFFTRadix2)) else {
+        return (0, [Double](repeating: 0, count: halfSize), sampleRate / Double(fftSize))
+    }
+    defer { vDSP_destroy_fftsetup(setup) }
+
+    var real = [Float](repeating: 0, count: halfSize)
+    var imag = [Float](repeating: 0, count: halfSize)
+    real.withUnsafeMutableBufferPointer { realPtr in
+        imag.withUnsafeMutableBufferPointer { imagPtr in
+            guard let realBase = realPtr.baseAddress, let imagBase = imagPtr.baseAddress else {
+                return
+            }
+            var split = DSPSplitComplex(realp: realBase, imagp: imagBase)
+            windowed.withUnsafeBufferPointer { windowPtr in
+                guard let windowBase = windowPtr.baseAddress else {
+                    return
+                }
+                windowBase.withMemoryRebound(to: DSPComplex.self, capacity: halfSize) { complexPtr in
+                    vDSP_ctoz(complexPtr, 2, &split, 1, vDSP_Length(halfSize))
+                }
+            }
+            vDSP_fft_zrip(setup, &split, 1, log2n, FFTDirection(kFFTDirection_Forward))
+        }
+    }
+
+    var magnitudes = [Double](repeating: 0, count: halfSize)
+    var maxBin = 1
+    for bin in 1..<halfSize {
+        magnitudes[bin] = hypot(Double(real[bin]), Double(imag[bin]))
+        if magnitudes[bin] > magnitudes[maxBin] {
+            maxBin = bin
+        }
+    }
+
+    let refinedBin: Double
+    if maxBin > 1, maxBin < magnitudes.count - 1 {
+        let y0 = log(max(1e-12, magnitudes[maxBin - 1]))
+        let y1 = log(max(1e-12, magnitudes[maxBin]))
+        let y2 = log(max(1e-12, magnitudes[maxBin + 1]))
+        let denom = y0 - 2.0 * y1 + y2
+        refinedBin = abs(denom) > 1e-12 ? Double(maxBin) + 0.5 * (y0 - y2) / denom : Double(maxBin)
+    } else {
+        refinedBin = Double(maxBin)
+    }
+    let binHz = sampleRate / Double(fftSize)
+    return (refinedBin * binHz, magnitudes, binHz)
+}
+
+private func withAudioBufferList(
+    buffers: [(channels: UInt32, samples: [Float])],
+    body: (UnsafePointer<AudioBufferList>) -> Void
+) {
+    withMutableAudioBufferList(buffers: buffers) { mutablePointer, _ in
+        body(UnsafePointer(mutablePointer))
+    }
+}
+
+private func withMutableAudioBufferList(
+    buffers: [(channels: UInt32, samples: [Float])],
+    body: (UnsafeMutablePointer<AudioBufferList>, () -> [[Float]]) -> Void
+) {
+    let bufferCount = buffers.count
+    let byteSize =
+        MemoryLayout<AudioBufferList>.size + max(0, bufferCount - 1) * MemoryLayout<AudioBuffer>.stride
+    let rawList = UnsafeMutableRawPointer.allocate(
+        byteCount: byteSize,
+        alignment: MemoryLayout<AudioBufferList>.alignment
+    )
+    defer { rawList.deallocate() }
+
+    var allocatedBuffers: [(pointer: UnsafeMutablePointer<Float>, count: Int)] = []
+    defer {
+        for entry in allocatedBuffers {
+            entry.pointer.deallocate()
+        }
+    }
+
+    let listPointer = rawList.assumingMemoryBound(to: AudioBufferList.self)
+    listPointer.pointee.mNumberBuffers = UInt32(bufferCount)
+    let audioBuffers = UnsafeMutableAudioBufferListPointer(listPointer)
+
+    for (index, item) in buffers.enumerated() {
+        let sampleCount = item.samples.count
+        let ptr = UnsafeMutablePointer<Float>.allocate(capacity: max(1, sampleCount))
+        for (sampleIndex, value) in item.samples.enumerated() {
+            ptr[sampleIndex] = value
+        }
+        allocatedBuffers.append((ptr, sampleCount))
+        audioBuffers[index] = AudioBuffer(
+            mNumberChannels: item.channels,
+            mDataByteSize: UInt32(sampleCount * MemoryLayout<Float>.size),
+            mData: ptr
+        )
+    }
+
+    body(listPointer) {
+        allocatedBuffers.map { entry in
+            Array(UnsafeBufferPointer(start: entry.pointer, count: entry.count))
+        }
+    }
+}

@@ -9,6 +9,8 @@ package protocol AudioPassthroughSession: AnyObject, Sendable {
     var outputDevice: AudioOutputDevice { get }
     /// Live latency metrics for this session, or `nil` when unavailable.
     var latencyMetrics: LiveCaptureLatencyMetrics? { get }
+    /// Pitch-shift stage activation state and configured lookahead latency, or `nil` when unavailable.
+    var pitchShiftLatencyInfo: LivePitchShiftLatencyInfo? { get }
     /// Stops audio I/O and releases all underlying resources (IOProc, Aggregate Device, Process Tap).
     /// Must be safe to call multiple times (idempotent).
     func teardown()
@@ -18,14 +20,22 @@ extension AudioPassthroughSession {
     package var latencyMetrics: LiveCaptureLatencyMetrics? {
         nil
     }
+
+    package var pitchShiftLatencyInfo: LivePitchShiftLatencyInfo? {
+        nil
+    }
 }
 
 /// Backend responsible for creating Core Audio Process Tap passthrough sessions.
 package protocol AudioPassthroughBackend: Sendable {
     /// Active STFT / DSP configuration used for newly created sessions.
     var dspConfiguration: DSPConfiguration { get }
+    /// Active semitone pitch transposition applied after STFT spatial processing.
+    var pitchTranspose: PitchTranspose { get }
     /// Updates the STFT / DSP configuration used for subsequent sessions.
     func updateDSPConfiguration(_ configuration: DSPConfiguration)
+    /// Updates live pitch transposition lock-free for active and subsequent sessions.
+    func setPitchTranspose(_ transpose: PitchTranspose)
     func startSession(for source: AudioCaptureSource) throws -> any AudioPassthroughSession
 }
 
@@ -34,7 +44,13 @@ extension AudioPassthroughBackend {
         DSPConfiguration()
     }
 
+    package var pitchTranspose: PitchTranspose {
+        .zero
+    }
+
     package func updateDSPConfiguration(_ configuration: DSPConfiguration) {}
+
+    package func setPitchTranspose(_ transpose: PitchTranspose) {}
 }
 
 /// Manages the lifecycle of Core Audio Process Tap passthrough playback.
@@ -143,6 +159,11 @@ package final class ProcessTapAudioEngine: @unchecked Sendable {
         backend.dspConfiguration
     }
 
+    /// Active pitch transposition clamped to `PitchTranspose.semitoneRange` (±12 semitones).
+    package var pitchTranspose: PitchTranspose {
+        backend.pitchTranspose
+    }
+
     /// Latest latency metrics for the active capture session, or `nil` when not running.
     package var latencyMetrics: LiveCaptureLatencyMetrics? {
         lock.lock()
@@ -153,6 +174,23 @@ package final class ProcessTapAudioEngine: @unchecked Sendable {
             return nil
         }
         return session?.latencyMetrics
+    }
+
+    /// Pitch-shift stage activation state and lookahead latency for the active session, or `nil` when not running.
+    package var pitchShiftLatencyInfo: LivePitchShiftLatencyInfo? {
+        lock.lock()
+        let session = activeSession
+        let isRunning = currentState.isRunning
+        lock.unlock()
+        guard isRunning else {
+            return nil
+        }
+        return session?.pitchShiftLatencyInfo
+    }
+
+    /// Updates live pitch transposition lock-free without restarting the capture session.
+    package func setPitchTranspose(_ transpose: PitchTranspose) {
+        backend.setPitchTranspose(transpose)
     }
 
     /// Updates the STFT / DSP configuration (such as FFT / hop size) and safely reinitializes
