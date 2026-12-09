@@ -87,7 +87,7 @@ flowchart TB
 
 - Core Audio IOProc、`SpatialIsolationAudioUnit` のレンダーブロック、`StereoSTFTPipeline.process`、`SpatialIsolationProcessor.processSpectrum`、`RealtimePitchShiftStage.process` は **ゼロアロケーション・ゼロロック・ゼロ Swift ARC トラフィック** で実行する。作業バッファ・FFT セットアップ・共分散状態・ピッチシフト AU はすべて初期化時に事前確保する。
 - UI / 制御スレッドと音声スレッド間の受け渡しは `CPhaslitAtomics` の C11 アトミックプリミティブ経由の wait-free 経路のみを使用する。
-  - Seqlock: `SpatialParameterStore`（DSP パラメータ）、`PitchShiftControlStore`（ライブピッチシフト制御）、`InputMonitorControlStore`（モニター制御）、遅延・入力レベルスナップショット
+  - Seqlock: `SpatialParameterStore`（DSP パラメータ）、`PitchShiftControlStore`（ライブピッチシフト制御）、`InputMonitorControlStore`（モニター制御）、`LivePipelineSwapBox`（ライブ STFT パイプライン差し替え）、遅延・入力レベルスナップショット
   - SPSC トリプルバッファ: `SpatialSpectrumBuffer`（2D スペクトルフレーム）
   - 単調増加世代カウンタ: `PipelineResetHandle`（DSP リセット・デクリック要求）
 

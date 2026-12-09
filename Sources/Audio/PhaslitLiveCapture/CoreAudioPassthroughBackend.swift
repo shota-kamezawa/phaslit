@@ -12,7 +12,10 @@ import PhaslitDSP
 private struct PassthroughRenderContext {
     let layout: PassthroughLayout
     let sampleRate: Double
-    let pipeline: Unmanaged<StereoSTFTPipeline>
+    let pipelineSlot: UnsafeMutablePointer<PhaslitAtomicPipelineSlot>
+    var activePipeline: Unmanaged<StereoSTFTPipeline>
+    var observedPipelineGeneration: UInt64
+    var declickState: LivePipelineDeclickState
     let scratch: Unmanaged<StereoRenderScratch>
     let pitchShiftStage: Unmanaged<RealtimePitchShiftStage>
     let pitchShiftControl: UnsafePointer<PhaslitAtomicPitchShiftControl>
@@ -26,15 +29,35 @@ private let passthroughIOProc: AudioDeviceIOProc = {
         return noErr
     }
     let context = inClientData.assumingMemoryBound(to: PassthroughRenderContext.self)
-    let routedFrames = AudioBufferRouter.routeWithPipeline(
-        input: inInputData,
-        output: outOutputData,
-        layout: context.pointee.layout,
-        pipeline: context.pointee.pipeline.takeUnretainedValue(),
-        scratch: context.pointee.scratch.takeUnretainedValue(),
-        pitchShiftStage: context.pointee.pitchShiftStage.takeUnretainedValue(),
-        pitchShiftControl: context.pointee.pitchShiftControl
+    LivePipelineSwapBox.pollSwap(
+        slot: context.pointee.pipelineSlot,
+        activePipeline: &context.pointee.activePipeline,
+        observedGeneration: &context.pointee.observedPipelineGeneration,
+        declickState: &context.pointee.declickState
     )
+    let layout = context.pointee.layout
+    let activePipeline = context.pointee.activePipeline
+    let scratch = context.pointee.scratch
+    let pitchShiftStage = context.pointee.pitchShiftStage
+    let pitchShiftControl = context.pointee.pitchShiftControl
+    let routedFrames = withUnsafeMutablePointer(to: &context.pointee.declickState) { declickPointer in
+        activePipeline._withUnsafeGuaranteedRef { pipeline in
+            scratch._withUnsafeGuaranteedRef { scratchRef in
+                pitchShiftStage._withUnsafeGuaranteedRef { pitchStageRef in
+                    AudioBufferRouter.routeWithPipeline(
+                        input: inInputData,
+                        output: outOutputData,
+                        layout: layout,
+                        pipeline: pipeline,
+                        scratch: scratchRef,
+                        declickState: declickPointer,
+                        pitchShiftStage: pitchStageRef,
+                        pitchShiftControl: pitchShiftControl
+                    )
+                }
+            }
+        }
+    }
     let inFlags = inInputTime.pointee.mFlags
     let outFlags = inOutputTime.pointee.mFlags
     if inFlags.contains(.sampleTimeValid) && outFlags.contains(.sampleTimeValid) {
@@ -162,6 +185,7 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
         var aggregateDeviceID = AudioDeviceID(kAudioObjectUnknown)
         var ioProcID: AudioDeviceIOProcID?
         var renderContext: UnsafeMutablePointer<PassthroughRenderContext>?
+        var pipelineSwapBox: LivePipelineSwapBox?
         let latencySnapshotBox = AtomicLatencySnapshotBox()
         var didStartIO = false
 
@@ -178,8 +202,8 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
             if tapID != kAudioObjectUnknown {
                 AudioHardwareDestroyProcessTap(tapID)
             }
+            pipelineSwapBox?.releaseAllAfterAudioStopped()
             if let context = renderContext {
-                context.pointee.pipeline.release()
                 context.pointee.scratch.release()
                 context.pointee.pitchShiftStage.release()
                 context.deinitialize(count: 1)
@@ -246,6 +270,9 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
                 sampleRate: resolvedSampleRate,
                 spectralProcessor: spectralProcessorFactory(activeDSPConfig, resolvedSampleRate)
             )
+            let createdPipelineSwapBox = LivePipelineSwapBox(initialPipeline: pipeline)
+            pipelineSwapBox = createdPipelineSwapBox
+
             let scratch = StereoRenderScratch(capacity: max(4096, activeDSPConfig.fftSize * 2))
             let pitchShiftStage = try makePitchShiftStage(
                 sampleRate: resolvedSampleRate,
@@ -257,7 +284,10 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
                 to: PassthroughRenderContext(
                     layout: layout,
                     sampleRate: resolvedSampleRate,
-                    pipeline: Unmanaged.passRetained(pipeline),
+                    pipelineSlot: createdPipelineSwapBox.slotPointer,
+                    activePipeline: createdPipelineSwapBox.initialUnmanagedPipeline,
+                    observedPipelineGeneration: LivePipelineSwapBox.initialGeneration,
+                    declickState: LivePipelineDeclickState(sampleRate: resolvedSampleRate),
                     scratch: Unmanaged.passRetained(scratch),
                     pitchShiftStage: Unmanaged.passRetained(pitchShiftStage),
                     pitchShiftControl: UnsafePointer(pitchShiftControlStore.pointer),
@@ -299,6 +329,8 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
                 latencySnapshotBox: latencySnapshotBox,
                 pitchShiftControlStore: pitchShiftControlStore,
                 pitchShiftConfiguredLatencySeconds: pitchShiftStage.configuredLatencySeconds,
+                pipelineSwapBox: createdPipelineSwapBox,
+                spectralProcessorFactory: spectralProcessorFactory,
                 tapID: tapID,
                 aggregateDeviceID: aggregateDeviceID,
                 ioProcID: createdIOProcID,
@@ -392,13 +424,16 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
 /// Owns live Core Audio handles for an active passthrough session and tears them down deterministically.
 private final class CoreAudioPassthroughSession: AudioPassthroughSession, @unchecked Sendable {
     let outputDevice: AudioOutputDevice
-    private let dspConfiguration: DSPConfiguration
     private let halLatencyInfo: CoreAudioDeviceLatencyInfo
     private let latencySnapshotBox: AtomicLatencySnapshotBox
     private let pitchShiftControlStore: PitchShiftControlStore
     private let pitchShiftConfiguredLatencySeconds: TimeInterval
+    private let pipelineSwapBox: LivePipelineSwapBox
+    private let spectralProcessorFactory: @Sendable (DSPConfiguration, Double) -> (any StereoSpectralProcessor)?
 
     private let lock = NSLock()
+    private let dspUpdateLock = NSLock()
+    private var currentDSPConfiguration: DSPConfiguration
     private var tapID: AudioObjectID
     private var aggregateDeviceID: AudioDeviceID
     private var ioProcID: AudioDeviceIOProcID?
@@ -412,17 +447,21 @@ private final class CoreAudioPassthroughSession: AudioPassthroughSession, @unche
         latencySnapshotBox: AtomicLatencySnapshotBox,
         pitchShiftControlStore: PitchShiftControlStore,
         pitchShiftConfiguredLatencySeconds: TimeInterval,
+        pipelineSwapBox: LivePipelineSwapBox,
+        spectralProcessorFactory: @escaping @Sendable (DSPConfiguration, Double) -> (any StereoSpectralProcessor)?,
         tapID: AudioObjectID,
         aggregateDeviceID: AudioDeviceID,
         ioProcID: AudioDeviceIOProcID,
         renderContext: UnsafeMutablePointer<PassthroughRenderContext>
     ) {
         self.outputDevice = outputDevice
-        self.dspConfiguration = dspConfiguration
+        self.currentDSPConfiguration = dspConfiguration
         self.halLatencyInfo = halLatencyInfo
         self.latencySnapshotBox = latencySnapshotBox
         self.pitchShiftControlStore = pitchShiftControlStore
         self.pitchShiftConfiguredLatencySeconds = pitchShiftConfiguredLatencySeconds
+        self.pipelineSwapBox = pipelineSwapBox
+        self.spectralProcessorFactory = spectralProcessorFactory
         self.tapID = tapID
         self.aggregateDeviceID = aggregateDeviceID
         self.ioProcID = ioProcID
@@ -432,14 +471,16 @@ private final class CoreAudioPassthroughSession: AudioPassthroughSession, @unche
     var latencyMetrics: LiveCaptureLatencyMetrics? {
         lock.lock()
         let active = !isTornDown
+        let activeDSPConfiguration = currentDSPConfiguration
         lock.unlock()
         guard active else {
             return nil
         }
+        pipelineSwapBox.reclaimRetired()
         let measured = latencySnapshotBox.tryLoad()
         let pitchSnapshot = pitchShiftControlStore.load()
         return AudioLatencyCalculator.liveCaptureMetrics(
-            fftSize: dspConfiguration.fftSize,
+            fftSize: activeDSPConfiguration.fftSize,
             sampleRate: outputDevice.sampleRate,
             halInfo: halLatencyInfo,
             measuredSnapshot: measured,
@@ -464,6 +505,45 @@ private final class CoreAudioPassthroughSession: AudioPassthroughSession, @unche
 
     deinit {
         teardown()
+    }
+
+    func updateDSPConfiguration(_ configuration: DSPConfiguration) throws -> Bool {
+        guard configuration.supportsPerfectReconstruction else {
+            throw AudioCaptureError.unsupportedAudioFormat(
+                description:
+                    "Invalid DSP configuration (fftSize: \(configuration.fftSize), hopSize: \(configuration.hopSize))"
+            )
+        }
+
+        dspUpdateLock.lock()
+        defer { dspUpdateLock.unlock() }
+
+        lock.lock()
+        guard !isTornDown else {
+            lock.unlock()
+            return false
+        }
+        if currentDSPConfiguration == configuration {
+            lock.unlock()
+            return true
+        }
+        lock.unlock()
+
+        let nextPipeline = try StereoSTFTPipeline(
+            configuration: configuration,
+            sampleRate: outputDevice.sampleRate,
+            spectralProcessor: spectralProcessorFactory(configuration, outputDevice.sampleRate)
+        )
+
+        lock.lock()
+        guard !isTornDown else {
+            lock.unlock()
+            return false
+        }
+        currentDSPConfiguration = configuration
+        pipelineSwapBox.publish(nextPipeline)
+        lock.unlock()
+        return true
     }
 
     func teardown() {
@@ -499,8 +579,9 @@ private final class CoreAudioPassthroughSession: AudioPassthroughSession, @unche
             AudioHardwareDestroyProcessTap(currentTapID)
         }
 
+        pipelineSwapBox.releaseAllAfterAudioStopped()
+
         if let context {
-            context.pointee.pipeline.release()
             context.pointee.scratch.release()
             context.pointee.pitchShiftStage.release()
             context.deinitialize(count: 1)

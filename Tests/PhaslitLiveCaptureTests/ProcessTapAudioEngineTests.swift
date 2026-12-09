@@ -471,8 +471,8 @@ struct ProcessTapAudioEngineTests {
         #expect(engine.state == .stopped)
     }
 
-    @Test("Switching DSPConfiguration reinitializes active capture session and updates latency metrics")
-    func updateDSPConfigurationReinitializesActiveSession() throws {
+    @Test("Switching DSPConfiguration updates active capture session in place without teardown")
+    func updateDSPConfigurationUpdatesActiveSessionInPlace() throws {
         let outputDevice = AudioOutputDevice(id: 42, uid: "BuiltInSpeaker", name: "Speakers", sampleRate: 48_000)
         let backend = MockPassthroughBackend(outputDevice: outputDevice)
         let engine = ProcessTapAudioEngine(backend: backend)
@@ -488,35 +488,109 @@ struct ProcessTapAudioEngineTests {
         // Start session with low-latency preset (FFT 1024).
         try engine.start(source: .systemAudio)
         #expect(backend.createdSessions.count == 1)
+        let session = backend.createdSessions[0]
         let lowMetrics = try #require(engine.latencyMetrics)
         #expect(lowMetrics.fftSize == 1024)
 
-        // Switch back to standard preset (FFT 2048) while running -> previous session torn down,
-        // new session started cleanly, and latency increases by ~21.33 ms.
+        // Switch back to standard preset (FFT 2048) while running -> updated in place with zero teardowns,
+        // preserving the active Process Tap / Aggregate Device and increasing latency by ~21.33 ms.
         try engine.updateDSPConfiguration(.standard)
-        #expect(backend.createdSessions.count == 2)
-        #expect(backend.createdSessions[0].teardownCount == 1)
-        #expect(backend.createdSessions[1].teardownCount == 0)
+        #expect(backend.createdSessions.count == 1)
+        #expect(session.teardownCount == 0)
+        #expect(session.inPlaceDSPUpdateCount == 1)
         #expect(engine.state == .running(source: .systemAudio, outputDevice: outputDevice))
         let stdMetrics = try #require(engine.latencyMetrics)
         #expect(stdMetrics.fftSize == 2048)
         let deltaMs = (stdMetrics.totalAddedLatencySeconds - lowMetrics.totalAddedLatencySeconds) * 1_000.0
         #expect(abs(deltaMs - 21.333_333) < 1e-3)
 
-        // Failed restart rolls back backend configuration.
-        backend.nextError = AudioCaptureError.ioStartFailed(status: -1)
-        #expect(throws: AudioCaptureError.ioStartFailed(status: -1)) {
+        // Failed in-place update rolls back backend configuration while keeping the active session running.
+        session.nextDSPUpdateError = AudioCaptureError.unsupportedAudioFormat(description: "simulated pipeline failure")
+        #expect(throws: AudioCaptureError.unsupportedAudioFormat(description: "simulated pipeline failure")) {
             try engine.updateDSPConfiguration(.lowLatency)
         }
         #expect(engine.dspConfiguration == .standard)
-        #expect(engine.state == .stopped)
-        #expect(engine.latencyMetrics == nil)
+        #expect(engine.state == .running(source: .systemAudio, outputDevice: outputDevice))
+        #expect(session.teardownCount == 0)
+        #expect(engine.latencyMetrics?.fftSize == 2048)
 
         // Invalid DSP configuration is rejected without altering current configuration.
         #expect(throws: AudioCaptureError.self) {
             try engine.updateDSPConfiguration(DSPConfiguration(fftSize: 1000, hopSize: 256))
         }
         #expect(engine.dspConfiguration == .standard)
+        #expect(session.teardownCount == 0)
+    }
+
+    @Test("Switching DSPConfiguration falls back to session restart when session does not support in-place updates")
+    func updateDSPConfigurationFallsBackToRestartForUnsupportedSession() throws {
+        let outputDevice = AudioOutputDevice(id: 42, uid: "BuiltInSpeaker", name: "Speakers", sampleRate: 48_000)
+        let backend = MockPassthroughBackend(outputDevice: outputDevice)
+        backend.supportsInPlaceDSPUpdate = false
+        let engine = ProcessTapAudioEngine(backend: backend)
+
+        try engine.start(source: .systemAudio)
+        #expect(backend.createdSessions.count == 1)
+        #expect(engine.latencyMetrics?.fftSize == 2048)
+
+        try engine.updateDSPConfiguration(.lowLatency)
+        #expect(backend.createdSessions.count == 2)
+        #expect(backend.createdSessions[0].teardownCount == 1)
+        #expect(backend.createdSessions[1].teardownCount == 0)
+        #expect(engine.latencyMetrics?.fftSize == 1024)
+
+        // Failed fallback restart rolls back backend configuration.
+        backend.nextError = AudioCaptureError.ioStartFailed(status: -1)
+        #expect(throws: AudioCaptureError.ioStartFailed(status: -1)) {
+            try engine.updateDSPConfiguration(.standard)
+        }
+        #expect(engine.dspConfiguration == .lowLatency)
+        #expect(engine.state == .stopped)
+        #expect(engine.latencyMetrics == nil)
+    }
+
+    @Test("Switching DSPConfiguration while reconfiguring preserves pending reconfiguration and applies new FFT size")
+    func updateDSPConfigurationWhileReconfiguring() throws {
+        let speakers = AudioOutputDevice(id: 10, uid: "BuiltInSpeakers", name: "Speakers", sampleRate: 48_000)
+        let headphones = AudioOutputDevice(id: 20, uid: "AirPods", name: "AirPods", sampleRate: 48_000)
+        let backend = MockPassthroughBackend(outputDevice: speakers)
+        let monitorFactory = MockSessionMonitorFactory()
+        let observedDevice = LockedBox<AudioOutputDevice?>(speakers)
+
+        let engine = ProcessTapAudioEngine(
+            backend: backend,
+            monitorFactory: monitorFactory,
+            reconfigurationDebounceInterval: 0.08,
+            reconfigurationRetryDelay: 0.05,
+            currentOutputDeviceProvider: { observedDevice.value }
+        )
+
+        let reconfigured = DispatchSemaphore(value: 0)
+        engine.setEventHandler { event in
+            if case .reconfigured = event {
+                reconfigured.signal()
+            }
+        }
+
+        try engine.start(source: .systemAudio)
+        #expect(backend.createdSessions.count == 1)
+
+        backend.outputDevice = headphones
+        observedDevice.value = headphones
+        monitorFactory.monitors[0].emit(.defaultOutputDeviceChanged)
+        #expect(engine.state.isReconfiguring)
+
+        // Switching FFT size during debounce updates the active session in place and does not
+        // interrupt the pending reconfiguration.
+        try engine.updateDSPConfiguration(.lowLatency)
+        #expect(engine.state.isReconfiguring)
+        #expect(backend.createdSessions.count == 1)
+        #expect(backend.createdSessions[0].inPlaceDSPUpdateCount == 1)
+
+        #expect(reconfigured.wait(timeout: .now() + 2.0) == .success)
+        #expect(backend.createdSessions.count == 2)
+        #expect(engine.dspConfiguration == .lowLatency)
+        #expect(engine.latencyMetrics?.fftSize == 1024)
     }
 
     @Test("Exposes pitchTranspose and pitchShiftLatencyInfo across lifecycle and automatic reinitialization")
@@ -719,10 +793,13 @@ private final class MockSessionMonitorFactory: AudioSessionMonitorFactory, @unch
 
 private final class MockPassthroughSession: AudioPassthroughSession, @unchecked Sendable {
     let outputDevice: AudioOutputDevice
-    private let dspConfiguration: DSPConfiguration
     private let pitchControlStore: PitchShiftControlStore
+    private let supportsInPlaceDSPUpdate: Bool
     private let lock = NSLock()
+    private var _dspConfiguration: DSPConfiguration
     private var _teardownCount = 0
+    private var _inPlaceDSPUpdateCount = 0
+    private var _nextDSPUpdateError: (any Error)?
 
     var teardownCount: Int {
         lock.lock()
@@ -730,15 +807,37 @@ private final class MockPassthroughSession: AudioPassthroughSession, @unchecked 
         return _teardownCount
     }
 
+    var inPlaceDSPUpdateCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return _inPlaceDSPUpdateCount
+    }
+
+    var nextDSPUpdateError: (any Error)? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _nextDSPUpdateError
+        }
+        set {
+            lock.lock()
+            defer { lock.unlock() }
+            _nextDSPUpdateError = newValue
+        }
+    }
+
     var latencyMetrics: LiveCaptureLatencyMetrics? {
+        lock.lock()
+        let config = _dspConfiguration
+        lock.unlock()
         let rate = outputDevice.sampleRate > 0 ? outputDevice.sampleRate : 48_000.0
         let snapshot = pitchControlStore.load()
         return LiveCaptureLatencyMetrics(
-            dspLatencySeconds: dspConfiguration.latencySeconds(at: rate),
+            dspLatencySeconds: config.latencySeconds(at: rate),
             audioIOBufferLatencySeconds: 1096.0 / rate,
             outputDeviceLatencySeconds: 494.0 / rate,
             sampleRate: rate,
-            fftSize: dspConfiguration.fftSize,
+            fftSize: config.fftSize,
             ioBufferFrameSize: 512,
             isMeasured: true,
             pitchShiftLatencySeconds: 4096.0 / rate,
@@ -758,11 +857,28 @@ private final class MockPassthroughSession: AudioPassthroughSession, @unchecked 
     init(
         outputDevice: AudioOutputDevice,
         dspConfiguration: DSPConfiguration = .standard,
-        pitchControlStore: PitchShiftControlStore = PitchShiftControlStore()
+        pitchControlStore: PitchShiftControlStore = PitchShiftControlStore(),
+        supportsInPlaceDSPUpdate: Bool = true
     ) {
         self.outputDevice = outputDevice
-        self.dspConfiguration = dspConfiguration
+        self._dspConfiguration = dspConfiguration
         self.pitchControlStore = pitchControlStore
+        self.supportsInPlaceDSPUpdate = supportsInPlaceDSPUpdate
+    }
+
+    func updateDSPConfiguration(_ configuration: DSPConfiguration) throws -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard supportsInPlaceDSPUpdate, _teardownCount == 0 else {
+            return false
+        }
+        if let error = _nextDSPUpdateError {
+            _nextDSPUpdateError = nil
+            throw error
+        }
+        _dspConfiguration = configuration
+        _inPlaceDSPUpdateCount += 1
+        return true
     }
 
     func teardown() {
@@ -781,6 +897,20 @@ private final class MockPassthroughBackend: AudioPassthroughBackend, @unchecked 
     private var _nextError: (any Error)?
     private var _queuedErrors: [AudioCaptureError] = []
     private var _startAttemptCount = 0
+    private var _supportsInPlaceDSPUpdate = true
+
+    var supportsInPlaceDSPUpdate: Bool {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _supportsInPlaceDSPUpdate
+        }
+        set {
+            lock.lock()
+            defer { lock.unlock() }
+            _supportsInPlaceDSPUpdate = newValue
+        }
+    }
 
     var dspConfiguration: DSPConfiguration {
         lock.lock()
@@ -871,7 +1001,8 @@ private final class MockPassthroughBackend: AudioPassthroughBackend, @unchecked 
         let session = MockPassthroughSession(
             outputDevice: _outputDevice,
             dspConfiguration: _dspConfiguration,
-            pitchControlStore: pitchControlStore
+            pitchControlStore: pitchControlStore,
+            supportsInPlaceDSPUpdate: _supportsInPlaceDSPUpdate
         )
         _createdSessions.append(session)
         return session

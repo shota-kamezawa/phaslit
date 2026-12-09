@@ -427,3 +427,68 @@ bool phaslit_atomic_pitch_shift_control_try_load(
     *out_reset_generation = reset_generation;
     return true;
 }
+
+void phaslit_atomic_pipeline_slot_init(
+    PhaslitAtomicPipelineSlot *slot,
+    uintptr_t initial_pointer,
+    uint64_t initial_generation
+) {
+    atomic_init(&slot->sequence, 0ULL);
+    atomic_init(&slot->published_pointer, initial_pointer);
+    atomic_init(&slot->published_generation, initial_generation);
+    atomic_init(&slot->acknowledged_generation, initial_generation);
+}
+
+void phaslit_atomic_pipeline_slot_publish(
+    PhaslitAtomicPipelineSlot *slot,
+    uintptr_t pointer,
+    uint64_t generation
+) {
+    uint64_t seq = atomic_load_explicit(&slot->sequence, memory_order_relaxed);
+    // Mark write in progress (odd sequence number).
+    atomic_store_explicit(&slot->sequence, seq + 1ULL, memory_order_relaxed);
+    atomic_thread_fence(memory_order_release);
+
+    atomic_store_explicit(&slot->published_pointer, pointer, memory_order_relaxed);
+    atomic_store_explicit(&slot->published_generation, generation, memory_order_relaxed);
+
+    // Publish consistent snapshot (even sequence number).
+    atomic_store_explicit(&slot->sequence, seq + 2ULL, memory_order_release);
+}
+
+bool phaslit_atomic_pipeline_slot_try_load(
+    const PhaslitAtomicPipelineSlot *slot,
+    uintptr_t *out_pointer,
+    uint64_t *out_generation
+) {
+    uint64_t s1 = atomic_load_explicit(&slot->sequence, memory_order_acquire);
+    if ((s1 & 1ULL) != 0ULL) {
+        return false;
+    }
+
+    uintptr_t pointer = atomic_load_explicit(&slot->published_pointer, memory_order_relaxed);
+    uint64_t generation = atomic_load_explicit(&slot->published_generation, memory_order_relaxed);
+
+    atomic_thread_fence(memory_order_acquire);
+    uint64_t s2 = atomic_load_explicit(&slot->sequence, memory_order_relaxed);
+    if (s1 != s2) {
+        return false;
+    }
+
+    *out_pointer = pointer;
+    *out_generation = generation;
+    return true;
+}
+
+void phaslit_atomic_pipeline_slot_acknowledge(
+    PhaslitAtomicPipelineSlot *slot,
+    uint64_t generation
+) {
+    atomic_store_explicit(&slot->acknowledged_generation, generation, memory_order_release);
+}
+
+uint64_t phaslit_atomic_pipeline_slot_acknowledged_generation(
+    const PhaslitAtomicPipelineSlot *slot
+) {
+    return atomic_load_explicit(&slot->acknowledged_generation, memory_order_acquire);
+}

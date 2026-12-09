@@ -1505,11 +1505,13 @@ struct PhaslitViewModelTests {
         #expect(liveStandard.fftSize == 2048)
         #expect(viewModel.compactLatencyText == "+66 ms")
 
-        // Switch FFT 2048 -> 1024 while live capture is running -> session reinitializes and latency drops ~21.3 ms.
+        // Switch FFT 2048 -> 1024 while live capture is running -> session updates in place
+        // without tearing down the Process Tap and latency drops ~21.3 ms.
         viewModel.selectFFTPreset(.lowLatency)
         #expect(viewModel.fftPreset == .lowLatency)
-        #expect(liveBackend.createdSessions.count == 2)
-        #expect(liveBackend.createdSessions[0].teardownCount == 1)
+        #expect(liveBackend.createdSessions.count == 1)
+        #expect(liveBackend.createdSessions[0].teardownCount == 0)
+        #expect(liveBackend.createdSessions[0].inPlaceDSPUpdateCount == 1)
         #expect(settingsStore.load().fftPreset == .lowLatency)
         let liveLow = try #require(viewModel.latencyMetrics)
         #expect(liveLow.fftSize == 1024)
@@ -1620,10 +1622,11 @@ private final class MockPermissionChecker: AudioCapturePermissionChecking, @unch
 
 private final class MockAudioSession: AudioPassthroughSession, @unchecked Sendable {
     let outputDevice: AudioOutputDevice
-    private let dspConfiguration: DSPConfiguration
     private let pitchControlStore: PitchShiftControlStore
     private let lock = NSLock()
+    private var _dspConfiguration: DSPConfiguration
     private var _teardownCount = 0
+    private var _inPlaceDSPUpdateCount = 0
 
     var teardownCount: Int {
         lock.lock()
@@ -1631,15 +1634,24 @@ private final class MockAudioSession: AudioPassthroughSession, @unchecked Sendab
         return _teardownCount
     }
 
+    var inPlaceDSPUpdateCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return _inPlaceDSPUpdateCount
+    }
+
     var latencyMetrics: LiveCaptureLatencyMetrics? {
+        lock.lock()
+        let config = _dspConfiguration
+        lock.unlock()
         let rate = outputDevice.sampleRate > 0 ? outputDevice.sampleRate : 48_000.0
         let snapshot = pitchControlStore.load()
         return LiveCaptureLatencyMetrics(
-            dspLatencySeconds: dspConfiguration.latencySeconds(at: rate),
+            dspLatencySeconds: config.latencySeconds(at: rate),
             audioIOBufferLatencySeconds: 1096.0 / rate,
             outputDeviceLatencySeconds: 494.0 / rate,
             sampleRate: rate,
-            fftSize: dspConfiguration.fftSize,
+            fftSize: config.fftSize,
             ioBufferFrameSize: 512,
             isMeasured: true,
             pitchShiftLatencySeconds: 4096.0 / rate,
@@ -1662,8 +1674,19 @@ private final class MockAudioSession: AudioPassthroughSession, @unchecked Sendab
         pitchControlStore: PitchShiftControlStore = PitchShiftControlStore()
     ) {
         self.outputDevice = outputDevice
-        self.dspConfiguration = dspConfiguration
+        self._dspConfiguration = dspConfiguration
         self.pitchControlStore = pitchControlStore
+    }
+
+    func updateDSPConfiguration(_ configuration: DSPConfiguration) throws -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard _teardownCount == 0 else {
+            return false
+        }
+        _dspConfiguration = configuration
+        _inPlaceDSPUpdateCount += 1
+        return true
     }
 
     func teardown() {
