@@ -11,6 +11,12 @@ package protocol AudioPassthroughSession: AnyObject, Sendable {
     var latencyMetrics: LiveCaptureLatencyMetrics? { get }
     /// Pitch-shift stage activation state and configured lookahead latency, or `nil` when unavailable.
     var pitchShiftLatencyInfo: LivePitchShiftLatencyInfo? { get }
+    /// Updates the active session's STFT / DSP configuration in place without tearing down
+    /// the underlying Process Tap, Aggregate Device, or running IOProc.
+    ///
+    /// - Returns: `true` if updated in place, or `false` if this session does not support
+    ///   in-place updates and requires a full restart fallback.
+    func updateDSPConfiguration(_ configuration: DSPConfiguration) throws -> Bool
     /// Stops audio I/O and releases all underlying resources (IOProc, Aggregate Device, Process Tap).
     /// Must be safe to call multiple times (idempotent).
     func teardown()
@@ -23,6 +29,10 @@ extension AudioPassthroughSession {
 
     package var pitchShiftLatencyInfo: LivePitchShiftLatencyInfo? {
         nil
+    }
+
+    package func updateDSPConfiguration(_ configuration: DSPConfiguration) throws -> Bool {
+        false
     }
 }
 
@@ -193,8 +203,12 @@ package final class ProcessTapAudioEngine: @unchecked Sendable {
         backend.setPitchTranspose(transpose)
     }
 
-    /// Updates the STFT / DSP configuration (such as FFT / hop size) and safely reinitializes
-    /// the active capture session when running or reconfiguring.
+    /// Updates the STFT / DSP configuration (such as FFT / hop size).
+    ///
+    /// When a capture session is active, updates the session's DSP pipeline in place without
+    /// tearing down the Process Tap or Aggregate Device (preventing temporary unmuting of raw
+    /// target audio). Falls back to restarting the session only for sessions that do not support
+    /// in-place updates.
     package func updateDSPConfiguration(_ configuration: DSPConfiguration) throws {
         guard configuration.supportsPerfectReconstruction else {
             throw AudioCaptureError.unsupportedAudioFormat(
@@ -208,13 +222,38 @@ package final class ProcessTapAudioEngine: @unchecked Sendable {
         }
 
         lock.lock()
+        let capturedGeneration = sessionGeneration
+        let sessionToUpdate = activeSession
         let sourceToRestart = activeSource
-        let wasActive = currentState.isActive
+        let stateSnapshot = currentState
         lock.unlock()
 
         backend.updateDSPConfiguration(configuration)
 
-        guard wasActive, let source = sourceToRestart else {
+        guard stateSnapshot.isActive, let source = sourceToRestart else {
+            return
+        }
+
+        if let sessionToUpdate {
+            do {
+                if try sessionToUpdate.updateDSPConfiguration(configuration) {
+                    return
+                }
+            } catch {
+                backend.updateDSPConfiguration(previous)
+                throw error
+            }
+        }
+
+        // Preserve any pending reconfiguration flow so it starts with the updated configuration.
+        if stateSnapshot.isReconfiguring {
+            return
+        }
+
+        lock.lock()
+        let shouldFallbackRestart = (sessionGeneration == capturedGeneration) && currentState.isRunning
+        lock.unlock()
+        guard shouldFallbackRestart else {
             return
         }
 

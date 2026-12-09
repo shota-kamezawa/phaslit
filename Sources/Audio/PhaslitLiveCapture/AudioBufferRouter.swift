@@ -115,6 +115,7 @@ package enum AudioBufferRouter {
         layout: PassthroughLayout,
         pipeline: StereoSTFTPipeline,
         scratch: StereoRenderScratch,
+        declickState: UnsafeMutablePointer<LivePipelineDeclickState>? = nil,
         pitchShiftStage: RealtimePitchShiftStage? = nil,
         pitchShiftControl: UnsafePointer<PhaslitAtomicPitchShiftControl>? = nil
     ) -> Int {
@@ -171,6 +172,13 @@ package enum AudioBufferRouter {
                 outputRight: scratch.outputRight,
                 frameCount: chunk
             )
+            if let declickState {
+                declickState.pointee.apply(
+                    left: scratch.outputLeft,
+                    right: scratch.outputRight,
+                    frameCount: chunk
+                )
+            }
             if let pitchShiftStage, let pitchShiftControl {
                 pitchShiftStage.process(
                     inputLeft: UnsafePointer(scratch.outputLeft),

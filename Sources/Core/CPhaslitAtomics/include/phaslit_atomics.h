@@ -243,6 +243,49 @@ bool phaslit_atomic_pitch_shift_control_try_load(
     uint64_t *out_reset_generation
 );
 
+/// Wait-free, lock-free pipeline pointer swap slot backed by C11 atomics.
+///
+/// The non-real-time control thread serializes publications externally, stores a newly
+/// constructed opaque pointer paired with a monotonically increasing generation using
+/// seqlock release semantics, and polls `acknowledged_generation` to safely reclaim
+/// retired pipelines only after the real-time audio thread has moved past them.
+///
+/// The real-time audio thread performs a single wait-free acquire load and publishes
+/// its adopted generation via a release store without allocating, locking, or spinning.
+typedef struct {
+    _Atomic uint64_t sequence;
+    _Atomic uintptr_t published_pointer;
+    _Atomic uint64_t published_generation;
+    _Atomic uint64_t acknowledged_generation;
+} PhaslitAtomicPipelineSlot;
+
+void phaslit_atomic_pipeline_slot_init(
+    PhaslitAtomicPipelineSlot *slot,
+    uintptr_t initial_pointer,
+    uint64_t initial_generation
+);
+
+void phaslit_atomic_pipeline_slot_publish(
+    PhaslitAtomicPipelineSlot *slot,
+    uintptr_t pointer,
+    uint64_t generation
+);
+
+bool phaslit_atomic_pipeline_slot_try_load(
+    const PhaslitAtomicPipelineSlot *slot,
+    uintptr_t *out_pointer,
+    uint64_t *out_generation
+);
+
+void phaslit_atomic_pipeline_slot_acknowledge(
+    PhaslitAtomicPipelineSlot *slot,
+    uint64_t generation
+);
+
+uint64_t phaslit_atomic_pipeline_slot_acknowledged_generation(
+    const PhaslitAtomicPipelineSlot *slot
+);
+
 #ifdef __cplusplus
 }
 #endif
