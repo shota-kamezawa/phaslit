@@ -1,6 +1,27 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/jdx/jactionlint/main/schema/jactionlint-config.json
+profile: pedantic
+
+required-checks:
+  - name: CI
+    events:
+      - pull_request
+
 rules:
   dependabot-cooldown:
     level: error
     days: 3
     default-days: 3
+  action-release-cooldown:
+    level: error
+    days: 3
+  timeout-too-long:
+    max: 30
+  forbidden-uses:
+    allow:
+      - actions/*
+      - github/gh-actions-lock
+      - jdx/mise-action
+      - peter-evans/create-pull-request
+  # TODO(#116): update-mise.yml の peter-evans/create-pull-request 自前置換完了後に削除する
+  superfluous-actions:
+    pedantic: false

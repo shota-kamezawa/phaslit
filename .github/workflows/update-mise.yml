@@ -12,14 +12,18 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   update-mise:
     name: Update mise tools
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
-      contents: write
-      pull-requests: write
+      contents: write # 更新ブランチへのコミット作成・プッシュのため
+      pull-requests: write # 更新 PR の作成・更新のため
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
@@ -40,7 +44,6 @@ jobs:
         run: mise lock --check
 
       - name: Prepare pull request body
-        shell: bash
         run: |
           DIFF_OUTPUT="$(git diff -- mise.toml)"
           {

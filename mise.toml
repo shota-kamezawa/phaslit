@@ -29,7 +29,7 @@ run = "./scripts/verify-release-version.sh"
 
 [tasks."lint:actions"]
 description = "GitHub Actions / Dependabot ワークフロー検証"
-run = "jactionlint"
+run = "jactionlint --strict-exit"
 
 [tasks."lint:shell"]
 description = "シェルスクリプトの shellcheck 静的検査"

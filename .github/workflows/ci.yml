@@ -12,10 +12,14 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   lint:
     name: Lint & Security
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: read
@@ -47,7 +51,9 @@ jobs:
         run: mise run check:arch
 
       - name: Lint GitHub Actions & Dependabot
-        run: mise run lint:actions
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: mise run lint:actions -- --online --online-max-wait=30s
 
       - name: Lint shell scripts with shellcheck
         run: mise run lint:shell
@@ -57,7 +63,7 @@ jobs:
 
   build-and-test:
     name: Build & Test (macOS)
-    runs-on: macos-latest
+    runs-on: macos-26
     timeout-minutes: 20
     permissions:
       contents: read
@@ -76,7 +82,6 @@ jobs:
 
       - name: Inspect Swift version
         id: swift-version
-        shell: bash
         run: |
           swift --version
           VERSION_HASH="$(swift --version | shasum -a 256 | awk '{print $1}')"
@@ -112,12 +117,11 @@ jobs:
     needs:
       - lint
       - build-and-test
-    if: always()
+    if: ${{ always() }}
     runs-on: ubuntu-slim
     timeout-minutes: 5
     steps:
       - name: Verify all CI jobs succeeded or were skipped
-        shell: bash
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
         run: |

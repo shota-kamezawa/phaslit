@@ -19,10 +19,14 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   verify-and-build:
     name: Verify & Build (macOS arm64)
-    runs-on: macos-latest
+    runs-on: macos-26
     timeout-minutes: 25
     permissions:
       contents: read
@@ -41,7 +45,6 @@ jobs:
 
       - name: Verify branch, version, and tag uniqueness
         id: verify-version
-        shell: bash
         env:
           INPUT_VERSION: ${{ inputs.version }}
           DRY_RUN: ${{ inputs.dry_run }}
@@ -72,7 +75,6 @@ jobs:
 
       - name: Inspect Swift version
         id: swift-version
-        shell: bash
         run: |
           swift --version
           VERSION_HASH="$(swift --version | shasum -a 256 | awk '{print $1}')"
@@ -97,7 +99,6 @@ jobs:
 
       - name: Package .zip archive and SHA-256 checksum
         id: package
-        shell: bash
         env:
           TAG: ${{ steps.verify-version.outputs.tag }}
         run: |
@@ -149,12 +150,12 @@ jobs:
     needs:
       - verify-and-build
     if: ${{ !inputs.dry_run && github.ref == 'refs/heads/main' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: read
-      id-token: write
-      attestations: write
+      id-token: write # actions/attest で OIDC トークンを発行するため
+      attestations: write # ビルド来歴の Artifact Attestation を登録するため
     steps:
       - name: Download release artifacts
         uses: actions/download-artifact@v8.0.2
@@ -163,7 +164,6 @@ jobs:
           path: dist
 
       - name: Verify checksum and expected digest
-        shell: bash
         env:
           ARCHIVE_NAME: ${{ needs.verify-and-build.outputs.archive_name }}
           CHECKSUM_NAME: ${{ needs.verify-and-build.outputs.checksum_name }}
@@ -190,10 +190,10 @@ jobs:
       - verify-and-build
       - attest
     if: ${{ !inputs.dry_run && github.ref == 'refs/heads/main' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
-      contents: write
+      contents: write # タグおよび GitHub Release を作成・公開するため
     steps:
       - name: Download release artifacts
         uses: actions/download-artifact@v8.0.2
@@ -202,7 +202,6 @@ jobs:
           path: dist
 
       - name: Verify checksum and expected digest
-        shell: bash
         env:
           ARCHIVE_NAME: ${{ needs.verify-and-build.outputs.archive_name }}
           CHECKSUM_NAME: ${{ needs.verify-and-build.outputs.checksum_name }}
@@ -219,7 +218,6 @@ jobs:
           fi
 
       - name: Create GitHub Release and tag
-        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           TARGET_REPO: ${{ github.repository }}
