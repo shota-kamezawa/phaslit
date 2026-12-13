@@ -86,4 +86,4 @@ description: >-
    ```bash
    gh run view <RUN_ID> --log-failed
    ```
-   （`verify-and-build` 段階で失敗した場合、タグおよび GitHub Release は作成されないため、原因修正後に再実行できる。）
+   （`verify-and-build` または `attest` 段階で失敗した場合、タグおよび GitHub Release は作成されないため、原因修正後に再実行できる。）

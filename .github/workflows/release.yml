@@ -31,6 +31,7 @@ jobs:
       build_number: ${{ steps.verify-version.outputs.build_number }}
       archive_name: ${{ steps.package.outputs.archive_name }}
       checksum_name: ${{ steps.package.outputs.checksum_name }}
+      archive_sha256: ${{ steps.package.outputs.archive_sha256 }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
@@ -121,10 +122,16 @@ jobs:
             shasum -a 256 "${ARCHIVE_NAME}" > "${CHECKSUM_NAME}"
             shasum -a 256 -c "${CHECKSUM_NAME}"
           )
+          ARCHIVE_SHA256="$(awk '{print $1}' "${DIST_DIR}/${CHECKSUM_NAME}")"
+          if [[ ! "${ARCHIVE_SHA256}" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "Error: 算出した SHA-256 ダイジェストの形式が不正です (${ARCHIVE_SHA256})。" >&2
+            exit 1
+          fi
 
           {
             echo "archive_name=${ARCHIVE_NAME}"
             echo "checksum_name=${CHECKSUM_NAME}"
+            echo "archive_sha256=${ARCHIVE_SHA256}"
           } >> "${GITHUB_OUTPUT}"
 
       - name: Upload release artifacts
@@ -137,10 +144,51 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+  attest:
+    name: Attest Build Provenance
+    needs:
+      - verify-and-build
+    if: ${{ !inputs.dry_run && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: release-assets-${{ needs.verify-and-build.outputs.tag }}
+          path: dist
+
+      - name: Verify checksum and expected digest
+        shell: bash
+        env:
+          ARCHIVE_NAME: ${{ needs.verify-and-build.outputs.archive_name }}
+          CHECKSUM_NAME: ${{ needs.verify-and-build.outputs.checksum_name }}
+          EXPECTED_SHA256: ${{ needs.verify-and-build.outputs.archive_sha256 }}
+        run: |
+          set -euo pipefail
+          cd dist
+          ls -la
+          sha256sum -c "${CHECKSUM_NAME}"
+          ACTUAL_SHA256="$(sha256sum "${ARCHIVE_NAME}" | awk '{print $1}')"
+          if [[ ! "${EXPECTED_SHA256}" =~ ^[0-9a-f]{64}$ || "${ACTUAL_SHA256}" != "${EXPECTED_SHA256}" ]]; then
+            echo "Error: ダウンロードした成果物の SHA-256 がビルド時の値と一致しません (expected: ${EXPECTED_SHA256}, actual: ${ACTUAL_SHA256})。" >&2
+            exit 1
+          fi
+
+      - name: Attest build provenance
+        uses: actions/attest@v4.2.2
+        with:
+          subject-path: dist/${{ needs.verify-and-build.outputs.archive_name }}
+
   publish:
     name: Publish GitHub Release
     needs:
       - verify-and-build
+      - attest
     if: ${{ !inputs.dry_run && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -153,15 +201,22 @@ jobs:
           name: release-assets-${{ needs.verify-and-build.outputs.tag }}
           path: dist
 
-      - name: Verify checksum
+      - name: Verify checksum and expected digest
         shell: bash
         env:
+          ARCHIVE_NAME: ${{ needs.verify-and-build.outputs.archive_name }}
           CHECKSUM_NAME: ${{ needs.verify-and-build.outputs.checksum_name }}
+          EXPECTED_SHA256: ${{ needs.verify-and-build.outputs.archive_sha256 }}
         run: |
           set -euo pipefail
           cd dist
           ls -la
           sha256sum -c "${CHECKSUM_NAME}"
+          ACTUAL_SHA256="$(sha256sum "${ARCHIVE_NAME}" | awk '{print $1}')"
+          if [[ ! "${EXPECTED_SHA256}" =~ ^[0-9a-f]{64}$ || "${ACTUAL_SHA256}" != "${EXPECTED_SHA256}" ]]; then
+            echo "Error: ダウンロードした成果物の SHA-256 がビルド時の値と一致しません (expected: ${EXPECTED_SHA256}, actual: ${ACTUAL_SHA256})。" >&2
+            exit 1
+          fi
 
       - name: Create GitHub Release and tag
         shell: bash
@@ -200,6 +255,14 @@ jobs:
 
           \`\`\`bash
           shasum -a 256 -c ${CHECKSUM_NAME}
+          \`\`\`
+
+          ### ビルド来歴検証（Artifact Attestation）
+
+          [GitHub CLI](https://cli.github.com/) を使用して、このアーカイブが本リポジトリの GitHub Actions ワークフローでビルドされたことを検証できます。
+
+          \`\`\`bash
+          gh attestation verify ${ARCHIVE_NAME} --repo ${TARGET_REPO}
           \`\`\`
           EOF
           )"
