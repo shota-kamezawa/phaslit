@@ -22,6 +22,7 @@ rules:
       - github/gh-actions-lock
       - jdx/mise-action
       - peter-evans/create-pull-request
-  # TODO(#116): update-mise.yml の peter-evans/create-pull-request 自前置換完了後に削除する
+  # update-mise.yml では main の required_signatures 要件（Verified 署名付きコミット）と
+  # 既存 PR の冪等更新のため peter-evans/create-pull-request を継続利用する
   superfluous-actions:
     pedantic: false
