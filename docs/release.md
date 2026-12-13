@@ -39,9 +39,10 @@ Phaslit のバージョニング規約と、GitHub Actions（[`.github/workflows
    gh workflow run release.yml --ref main -f version=X.Y.Z -f dry_run=true
    ```
 
-`release.yml` は、検証・テスト・リリースビルド・SHA-256 生成がすべて通った場合のみタグと GitHub Release を同時作成する設計となっており、途中失敗時にはタグを作成しません。
+`release.yml` は、検証・テスト・リリースビルド・SHA-256 生成・Artifact Attestation 付与がすべて通った場合のみタグと GitHub Release を同時作成する設計となっており、途中失敗時にはタグを作成しません。
 
 ## 配布バイナリ仕様と署名方針
 
 - 配布バイナリは当面 **Apple Silicon（`arm64`）向け単体ビルド** です（Intel Mac 環境ではソースからのビルドを案内します）。
 - 現行の配布アプリは **アドホック署名（Apple Notarization なし）** としています（将来の Developer ID 署名・Notarization 要件や Mac App Store 展開時の確認事項は [AGENTS.md](../AGENTS.md) を参照してください）。
+- 配布 `.zip` アーカイブには GitHub Artifact Attestations（SLSA Build Provenance）を付与しており、`gh attestation verify` でビルド来歴を検証できます。
