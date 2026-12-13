@@ -21,7 +21,3 @@ rules:
       - actions/*
       - github/gh-actions-lock
       - jdx/mise-action
-      - peter-evans/create-pull-request
-  # TODO(#116): update-mise.yml の peter-evans/create-pull-request 自前置換完了後に削除する
-  superfluous-actions:
-    pedantic: false
