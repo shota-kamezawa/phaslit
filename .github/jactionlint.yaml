@@ -22,7 +22,11 @@ rules:
       - github/gh-actions-lock
       - jdx/mise-action
       - peter-evans/create-pull-request
-  # update-mise.yml では main の required_signatures 要件（Verified 署名付きコミット）と
-  # 既存 PR の冪等更新のため peter-evans/create-pull-request を継続利用する
-  superfluous-actions:
-    pedantic: false
+
+ignores:
+  - rule: superfluous-actions
+    file: .github/workflows/update-mise.yml
+    job: update-mise
+    step: Create Pull Request
+    uses: peter-evans/create-pull-request
+    reason: "main の required_signatures 要件（Verified 署名付きコミット）と既存 PR の冪等更新のため継続利用する"
