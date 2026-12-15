@@ -38,6 +38,13 @@ MIN_TARGET_LINE_COVERAGE: dict[str, float] = {
     "PhaslitBenchmark": 90.0,
 }
 
+CLANG_COVERAGE_FLAGS: tuple[str, ...] = (
+    "-Xcc",
+    "-fprofile-instr-generate",
+    "-Xcc",
+    "-fcoverage-mapping",
+)
+
 KNOWN_LAYER_DIRS: frozenset[str] = frozenset(
     {"Core", "Audio", "Application", "Presentation"}
 )
@@ -728,9 +735,12 @@ def main(
 
     if options.run_tests:
         remove_stale_coverage_artifacts(codecov_dir, profdata_path, codecov_json)
+        # Swift 6.3 and earlier (native SwiftPM) do not pass coverage instrumentation
+        # flags to C/Clang targets such as CPhaslitAtomics under --enable-code-coverage.
         test_cmd = [
             str(run_tests_script),
             "--enable-code-coverage",
+            *CLANG_COVERAGE_FLAGS,
             *options.test_args,
         ]
         result = subprocess.run(test_cmd)

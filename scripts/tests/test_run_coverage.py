@@ -481,6 +481,57 @@ class MainIntegrationTests(unittest.TestCase):
             self.assertNotIn("Min Lines", stdout_buf.getvalue())
             self.assertIn("Skipping coverage threshold checks", stderr_buf.getvalue())
 
+    def test_run_tests_passes_clang_coverage_flags(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._setup_fixture(root, covered=4, count=4)
+            args_log = root / "test-args.log"
+            codecov_json = root / ".build/debug/codecov/Phaslit.json"
+            payload_backup = codecov_json.read_text(encoding="utf-8")
+
+            run_tests_stub = root / "scripts/run-tests.sh"
+            run_tests_stub.write_text(
+                "#!/usr/bin/env bash\n"
+                "if [[ \"$1\" == \"--show-codecov-path\" ]]; then\n"
+                f"  echo '{codecov_json}'\n"
+                "  exit 0\n"
+                "fi\n"
+                f"printf '%s\\n' \"$@\" > '{args_log}'\n"
+                f"cat <<'JSON' > '{codecov_json}'\n"
+                f"{payload_backup}\n"
+                "JSON\n",
+                encoding="utf-8",
+            )
+            run_tests_stub.chmod(run_tests_stub.stat().st_mode | stat.S_IXUSR)
+
+            stdout_buf = io.StringIO()
+            stderr_buf = io.StringIO()
+            with mock.patch.object(cov, "find_llvm_cov", return_value=None), \
+                mock.patch.object(cov, "load_package_target_paths", return_value=[]), \
+                redirect_stdout(stdout_buf), \
+                redirect_stderr(stderr_buf):
+                code = cov.main(
+                    ["--parallel"],
+                    root_dir=root,
+                    environ={},
+                    min_total=75.0,
+                    min_targets={"PhaslitDSP": 90.0},
+                )
+
+            self.assertEqual(code, 0, msg=stderr_buf.getvalue())
+            recorded_args = args_log.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(
+                recorded_args,
+                [
+                    "--enable-code-coverage",
+                    "-Xcc",
+                    "-fprofile-instr-generate",
+                    "-Xcc",
+                    "-fcoverage-mapping",
+                    "--parallel",
+                ],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
