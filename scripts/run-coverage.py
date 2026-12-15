@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -23,22 +24,42 @@ PREFERRED_TARGET_ORDER: tuple[str, ...] = (
     "PhaslitBenchmark",
 )
 
+MIN_TOTAL_LINE_COVERAGE: float = 75.0
+
+MIN_TARGET_LINE_COVERAGE: dict[str, float] = {
+    "CPhaslitAtomics": 90.0,
+    "PhaslitDSP": 90.0,
+    "PhaslitCoreAudioHAL": 70.0,
+    "PhaslitLiveCapture": 55.0,
+    "PhaslitFilePlayback": 80.0,
+    "PhaslitInputMonitor": 70.0,
+    "PhaslitApplication": 85.0,
+    "PhaslitApp": 60.0,
+    "PhaslitBenchmark": 90.0,
+}
+
 KNOWN_LAYER_DIRS: frozenset[str] = frozenset(
     {"Core", "Audio", "Application", "Presentation"}
 )
 
 USAGE_TEXT = """\
-Usage: python3 scripts/run-coverage.py [--skip-tests] [swift-test-args...]
+Usage: python3 scripts/run-coverage.py [--skip-tests] [--no-threshold] [swift-test-args...]
 
-Runs unit tests with SwiftPM code coverage enabled and summarizes coverage for
-production sources under Sources/ (excluding Tests/ and .build/).
+Runs unit tests with SwiftPM code coverage enabled, summarizes coverage for
+production sources under Sources/ (excluding Tests/ and .build/), and verifies
+minimum line coverage thresholds (Total and per-target).
 
 Options:
-  --skip-tests  Skip running tests and summarize existing coverage data under .build/.
-  -h, --help    Show this help message.
+  --skip-tests    Skip running tests and summarize existing coverage data under .build/.
+  --no-threshold  Skip minimum line coverage threshold checks.
+  -h, --help      Show this help message.
+
+Notes:
+  Threshold checks are automatically skipped when partial test selection flags
+  (--filter / --skip) are forwarded to `swift test`.
 
 Environment:
-  GITHUB_ACTIONS       When set to "true", also emits a ::notice workflow annotation.
+  GITHUB_ACTIONS       When set to "true", also emits ::notice / ::error workflow annotations.
   GITHUB_STEP_SUMMARY  When set, appends a Markdown coverage summary table to the file.
 """
 
@@ -47,9 +68,37 @@ class CoverageError(Exception):
     pass
 
 
-def parse_args(argv: list[str] | None = None) -> tuple[bool, list[str]]:
+@dataclass(frozen=True)
+class CoverageOptions:
+    run_tests: bool = True
+    enforce_thresholds: bool = True
+    test_args: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class ThresholdViolation:
+    scope: str
+    actual_pct: float | None
+    covered: int | None
+    count: int | None
+    minimum_pct: float
+
+    def format_message(self) -> str:
+        if self.actual_pct is None or self.covered is None or self.count is None:
+            return (
+                f"{self.scope}: missing from coverage data "
+                f"(minimum {self.minimum_pct:.1f}%)"
+            )
+        return (
+            f"{self.scope}: {self.actual_pct:.2f}% "
+            f"({self.covered}/{self.count}) < minimum {self.minimum_pct:.1f}%"
+        )
+
+
+def parse_args(argv: list[str] | None = None) -> CoverageOptions:
     raw = list(sys.argv[1:] if argv is None else argv)
     run_tests = True
+    enforce_thresholds = True
     test_args: list[str] = []
 
     i = 0
@@ -57,6 +106,9 @@ def parse_args(argv: list[str] | None = None) -> tuple[bool, list[str]]:
         arg = raw[i]
         if arg == "--skip-tests":
             run_tests = False
+            i += 1
+        elif arg == "--no-threshold":
+            enforce_thresholds = False
             i += 1
         elif arg in ("-h", "--help"):
             print(USAGE_TEXT, end="")
@@ -68,7 +120,19 @@ def parse_args(argv: list[str] | None = None) -> tuple[bool, list[str]]:
             test_args.append(arg)
             i += 1
 
-    return run_tests, test_args
+    return CoverageOptions(
+        run_tests=run_tests,
+        enforce_thresholds=enforce_thresholds,
+        test_args=tuple(test_args),
+    )
+
+
+def has_partial_test_filter(test_args: tuple[str, ...] | list[str]) -> bool:
+    """Return True when swift test arguments restrict which tests run."""
+    for arg in test_args:
+        if arg in ("--filter", "--skip") or arg.startswith(("--filter=", "--skip=")):
+            return True
+    return False
 
 
 def find_llvm_cov() -> str | None:
@@ -315,10 +379,87 @@ def aggregate_coverage(
     return targets, file_buckets, total
 
 
+def evaluate_thresholds(
+    targets: Mapping[str, Mapping[str, int]],
+    total: Mapping[str, int],
+    *,
+    min_total: float | None = MIN_TOTAL_LINE_COVERAGE,
+    min_targets: Mapping[str, float] | None = None,
+) -> list[ThresholdViolation]:
+    """Evaluate minimum line coverage thresholds for Total and each configured target."""
+    resolved_target_mins = (
+        MIN_TARGET_LINE_COVERAGE if min_targets is None else min_targets
+    )
+    violations: list[ThresholdViolation] = []
+
+    if min_total is not None:
+        total_covered = total["lines_covered"]
+        total_count = total["lines_count"]
+        total_pct = pct(total_covered, total_count)
+        if total_pct < min_total:
+            violations.append(
+                ThresholdViolation(
+                    scope="Total",
+                    actual_pct=total_pct,
+                    covered=total_covered,
+                    count=total_count,
+                    minimum_pct=min_total,
+                )
+            )
+
+    for target_name in sorted(resolved_target_mins.keys(), key=target_sort_key):
+        minimum_pct = resolved_target_mins[target_name]
+        if target_name not in targets:
+            violations.append(
+                ThresholdViolation(
+                    scope=target_name,
+                    actual_pct=None,
+                    covered=None,
+                    count=None,
+                    minimum_pct=minimum_pct,
+                )
+            )
+            continue
+
+        metrics = targets[target_name]
+        covered = metrics["lines_covered"]
+        count = metrics["lines_count"]
+        actual_pct = pct(covered, count)
+        if actual_pct < minimum_pct:
+            violations.append(
+                ThresholdViolation(
+                    scope=target_name,
+                    actual_pct=actual_pct,
+                    covered=covered,
+                    count=count,
+                    minimum_pct=minimum_pct,
+                )
+            )
+
+    return violations
+
+
+def fmt_threshold_plain(actual_pct: float, minimum_pct: float | None) -> str:
+    if minimum_pct is None:
+        return "-"
+    status = "PASS" if actual_pct >= minimum_pct else "FAIL"
+    return f">={minimum_pct:5.1f}% [{status}]"
+
+
+def fmt_threshold_md(actual_pct: float, minimum_pct: float | None) -> str:
+    if minimum_pct is None:
+        return "-"
+    status = "PASS" if actual_pct >= minimum_pct else "FAIL"
+    return f">={minimum_pct:.1f}% ({status})"
+
+
 def format_plain_report(
     targets: dict[str, dict[str, int]],
     file_buckets: dict[str, dict[str, Any]],
     total: dict[str, int],
+    *,
+    min_total: float | None = None,
+    min_targets: Mapping[str, float] | None = None,
 ) -> str:
     ordered_targets = sorted(targets.keys(), key=target_sort_key)
     ordered_files = sorted(
@@ -326,41 +467,81 @@ def format_plain_report(
         key=lambda p: (target_sort_key(file_buckets[p]["target"]), p),
     )
 
+    show_thresholds = min_total is not None or bool(min_targets)
+    target_mins = min_targets or {}
+
     target_col_width = max(len("Target"), *(len(t) for t in ordered_targets))
     metric_col_width = 20  # e.g. "100.0% (12799/16622)"
-    sep_len = target_col_width + 2 + metric_col_width * 3 + 4
+    threshold_col_width = 15  # e.g. ">=100.0% [PASS]"
+
+    if show_thresholds:
+        header = (
+            f"{'Target':<{target_col_width}}  "
+            f"{'Lines':<{metric_col_width}}  "
+            f"{'Min Lines':<{threshold_col_width}}  "
+            f"{'Functions':<{metric_col_width}}  "
+            "Regions"
+        )
+        sep_len = (
+            target_col_width + 2 + metric_col_width * 3 + threshold_col_width + 6
+        )
+    else:
+        header = (
+            f"{'Target':<{target_col_width}}  "
+            f"{'Lines':<{metric_col_width}}  "
+            f"{'Functions':<{metric_col_width}}  "
+            "Regions"
+        )
+        sep_len = target_col_width + 2 + metric_col_width * 3 + 4
 
     lines: list[str] = [
         "",
         "=== Code Coverage (Sources/) ===",
         "",
-        (
-            f"{'Target':<{target_col_width}}  "
-            f"{'Lines':<{metric_col_width}}  "
-            f"{'Functions':<{metric_col_width}}  "
-            "Regions"
-        ),
+        header,
         "-" * sep_len,
     ]
     for t in ordered_targets:
         m = targets[t]
-        lines.append(
-            f"{t:<{target_col_width}}  "
-            f"{fmt_metric_plain(m['lines_covered'], m['lines_count']):<{metric_col_width}}  "
-            f"{fmt_metric_plain(m['functions_covered'], m['functions_count']):<{metric_col_width}}  "
-            f"{fmt_metric_plain(m['regions_covered'], m['regions_count'])}"
+        if show_thresholds:
+            min_str = fmt_threshold_plain(
+                pct(m["lines_covered"], m["lines_count"]), target_mins.get(t)
+            )
+            lines.append(
+                f"{t:<{target_col_width}}  "
+                f"{fmt_metric_plain(m['lines_covered'], m['lines_count']):<{metric_col_width}}  "
+                f"{min_str:<{threshold_col_width}}  "
+                f"{fmt_metric_plain(m['functions_covered'], m['functions_count']):<{metric_col_width}}  "
+                f"{fmt_metric_plain(m['regions_covered'], m['regions_count'])}"
+            )
+        else:
+            lines.append(
+                f"{t:<{target_col_width}}  "
+                f"{fmt_metric_plain(m['lines_covered'], m['lines_count']):<{metric_col_width}}  "
+                f"{fmt_metric_plain(m['functions_covered'], m['functions_count']):<{metric_col_width}}  "
+                f"{fmt_metric_plain(m['regions_covered'], m['regions_count'])}"
+            )
+
+    if show_thresholds:
+        total_min_str = fmt_threshold_plain(
+            pct(total["lines_covered"], total["lines_count"]), min_total
         )
-    lines.extend(
-        [
-            "-" * sep_len,
-            (
-                f"{'Total':<{target_col_width}}  "
-                f"{fmt_metric_plain(total['lines_covered'], total['lines_count']):<{metric_col_width}}  "
-                f"{fmt_metric_plain(total['functions_covered'], total['functions_count']):<{metric_col_width}}  "
-                f"{fmt_metric_plain(total['regions_covered'], total['regions_count'])}"
-            ),
-        ]
-    )
+        total_row = (
+            f"{'Total':<{target_col_width}}  "
+            f"{fmt_metric_plain(total['lines_covered'], total['lines_count']):<{metric_col_width}}  "
+            f"{total_min_str:<{threshold_col_width}}  "
+            f"{fmt_metric_plain(total['functions_covered'], total['functions_count']):<{metric_col_width}}  "
+            f"{fmt_metric_plain(total['regions_covered'], total['regions_count'])}"
+        )
+    else:
+        total_row = (
+            f"{'Total':<{target_col_width}}  "
+            f"{fmt_metric_plain(total['lines_covered'], total['lines_count']):<{metric_col_width}}  "
+            f"{fmt_metric_plain(total['functions_covered'], total['functions_count']):<{metric_col_width}}  "
+            f"{fmt_metric_plain(total['regions_covered'], total['regions_count'])}"
+        )
+
+    lines.extend(["-" * sep_len, total_row])
 
     file_col_width = max(len("File"), *(len(p) for p in ordered_files))
     file_sep_len = file_col_width + 2 + metric_col_width * 3 + 4
@@ -408,10 +589,19 @@ def format_github_notice(
     return f"::notice title=Code Coverage::{notice_msg}"
 
 
+def format_github_threshold_error(violations: list[ThresholdViolation]) -> str:
+    details = "; ".join(v.format_message() for v in violations)
+    return f"::error title=Code Coverage Threshold::{details}"
+
+
 def format_github_step_summary(
     targets: dict[str, dict[str, int]],
     file_buckets: dict[str, dict[str, Any]],
     total: dict[str, int],
+    *,
+    min_total: float | None = None,
+    min_targets: Mapping[str, float] | None = None,
+    violations: list[ThresholdViolation] | None = None,
 ) -> str:
     ordered_targets = sorted(targets.keys(), key=target_sort_key)
     ordered_files = sorted(
@@ -419,24 +609,67 @@ def format_github_step_summary(
         key=lambda p: (target_sort_key(file_buckets[p]["target"]), p),
     )
 
-    lines_out = [
-        "## Code Coverage",
-        "",
-        "| Target | Lines | Functions | Regions |",
-        "| :--- | ---: | ---: | ---: |",
-    ]
-    for t in ordered_targets:
-        m = targets[t]
-        lines_out.append(
-            f"| `{t}` | {fmt_metric_md(m['lines_covered'], m['lines_count'])} "
-            f"| {fmt_metric_md(m['functions_covered'], m['functions_count'])} "
-            f"| {fmt_metric_md(m['regions_covered'], m['regions_count'])} |"
+    show_thresholds = min_total is not None or bool(min_targets)
+    target_mins = min_targets or {}
+
+    lines_out = ["## Code Coverage", ""]
+    if show_thresholds:
+        lines_out.extend(
+            [
+                "| Target | Lines | Min Lines | Functions | Regions |",
+                "| :--- | ---: | ---: | ---: | ---: |",
+            ]
         )
-    lines_out.append(
-        f"| **Total** | **{fmt_metric_md(total['lines_covered'], total['lines_count'])}** "
-        f"| **{fmt_metric_md(total['functions_covered'], total['functions_count'])}** "
-        f"| **{fmt_metric_md(total['regions_covered'], total['regions_count'])}** |"
-    )
+        for t in ordered_targets:
+            m = targets[t]
+            min_md = fmt_threshold_md(
+                pct(m["lines_covered"], m["lines_count"]), target_mins.get(t)
+            )
+            lines_out.append(
+                f"| `{t}` | {fmt_metric_md(m['lines_covered'], m['lines_count'])} "
+                f"| {min_md} "
+                f"| {fmt_metric_md(m['functions_covered'], m['functions_count'])} "
+                f"| {fmt_metric_md(m['regions_covered'], m['regions_count'])} |"
+            )
+        total_min_md = fmt_threshold_md(
+            pct(total["lines_covered"], total["lines_count"]), min_total
+        )
+        lines_out.append(
+            f"| **Total** | **{fmt_metric_md(total['lines_covered'], total['lines_count'])}** "
+            f"| **{total_min_md}** "
+            f"| **{fmt_metric_md(total['functions_covered'], total['functions_count'])}** "
+            f"| **{fmt_metric_md(total['regions_covered'], total['regions_count'])}** |"
+        )
+    else:
+        lines_out.extend(
+            [
+                "| Target | Lines | Functions | Regions |",
+                "| :--- | ---: | ---: | ---: |",
+            ]
+        )
+        for t in ordered_targets:
+            m = targets[t]
+            lines_out.append(
+                f"| `{t}` | {fmt_metric_md(m['lines_covered'], m['lines_count'])} "
+                f"| {fmt_metric_md(m['functions_covered'], m['functions_count'])} "
+                f"| {fmt_metric_md(m['regions_covered'], m['regions_count'])} |"
+            )
+        lines_out.append(
+            f"| **Total** | **{fmt_metric_md(total['lines_covered'], total['lines_count'])}** "
+            f"| **{fmt_metric_md(total['functions_covered'], total['functions_count'])}** "
+            f"| **{fmt_metric_md(total['regions_covered'], total['regions_count'])}** |"
+        )
+
+    if violations:
+        lines_out.extend(
+            [
+                "",
+                "### Threshold Violations",
+                "",
+                *(f"- {v.format_message()}" for v in violations),
+            ]
+        )
+
     lines_out.extend(
         [
             "",
@@ -463,9 +696,14 @@ def main(
     *,
     root_dir: Path | None = None,
     environ: Mapping[str, str] | None = None,
+    min_total: float | None = MIN_TOTAL_LINE_COVERAGE,
+    min_targets: Mapping[str, float] | None = None,
 ) -> int:
-    run_tests, test_args = parse_args(argv)
+    options = parse_args(argv)
     env = os.environ if environ is None else environ
+    resolved_target_mins = (
+        MIN_TARGET_LINE_COVERAGE if min_targets is None else min_targets
+    )
 
     resolved_root = (
         Path(__file__).resolve().parent.parent if root_dir is None else root_dir
@@ -488,9 +726,13 @@ def main(
     products_dir = codecov_dir.parent
     profdata_path = codecov_dir / "default.profdata"
 
-    if run_tests:
+    if options.run_tests:
         remove_stale_coverage_artifacts(codecov_dir, profdata_path, codecov_json)
-        test_cmd = [str(run_tests_script), "--enable-code-coverage", *test_args]
+        test_cmd = [
+            str(run_tests_script),
+            "--enable-code-coverage",
+            *options.test_args,
+        ]
         result = subprocess.run(test_cmd)
         if result.returncode != 0:
             return result.returncode
@@ -510,15 +752,67 @@ def main(
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 
-    print(format_plain_report(targets, file_buckets, total))
+    check_thresholds = options.enforce_thresholds
+    skipped_due_to_filter = False
+    if check_thresholds and has_partial_test_filter(options.test_args):
+        check_thresholds = False
+        skipped_due_to_filter = True
 
-    if env.get("GITHUB_ACTIONS", "").lower() == "true":
+    violations: list[ThresholdViolation] = []
+    report_min_total: float | None = None
+    report_min_targets: Mapping[str, float] | None = None
+    if check_thresholds:
+        report_min_total = min_total
+        report_min_targets = resolved_target_mins
+        violations = evaluate_thresholds(
+            targets,
+            total,
+            min_total=min_total,
+            min_targets=resolved_target_mins,
+        )
+
+    print(
+        format_plain_report(
+            targets,
+            file_buckets,
+            total,
+            min_total=report_min_total,
+            min_targets=report_min_targets,
+        )
+    )
+
+    is_github_actions = env.get("GITHUB_ACTIONS", "").lower() == "true"
+    if is_github_actions:
         print(format_github_notice(targets, total))
 
     summary_path = env.get("GITHUB_STEP_SUMMARY", "")
     if summary_path:
         with open(summary_path, "a", encoding="utf-8") as sf:
-            sf.write(format_github_step_summary(targets, file_buckets, total))
+            sf.write(
+                format_github_step_summary(
+                    targets,
+                    file_buckets,
+                    total,
+                    min_total=report_min_total,
+                    min_targets=report_min_targets,
+                    violations=violations,
+                )
+            )
+
+    if skipped_due_to_filter:
+        print(
+            "Note: Skipping coverage threshold checks because partial test "
+            "selection arguments (--filter/--skip) were provided.",
+            file=sys.stderr,
+        )
+
+    if violations:
+        print("Error: Code coverage threshold check failed:", file=sys.stderr)
+        for violation in violations:
+            print(f"  - {violation.format_message()}", file=sys.stderr)
+        if is_github_actions:
+            print(format_github_threshold_error(violations))
+        return 1
 
     return 0
 
