@@ -5,6 +5,9 @@ required-checks:
   - name: CI
     events:
       - pull_request
+  - name: CodeQL Analysis
+    events:
+      - pull_request
 
 rules:
   dependabot-cooldown:
@@ -19,6 +22,7 @@ rules:
   forbidden-uses:
     allow:
       - actions/*
+      - github/codeql-action/*
       - github/gh-actions-lock
       - jdx/mise-action
       - peter-evans/create-pull-request

@@ -1,0 +1,94 @@
+name: CodeQL
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  schedule:
+    # 毎週月曜 03:27 JST (日曜 18:27 UTC)
+    - cron: "27 18 * * 0"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    permissions:
+      actions: read # CodeQL のワークフロー解析・ステータス連携のため
+      contents: read
+      security-events: write # SARIF 解析結果のアップロードのため
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - language: actions
+            build-mode: none
+            runner: ubuntu-26.04
+          - language: c-cpp
+            build-mode: none
+            runner: ubuntu-26.04
+          - language: python
+            build-mode: none
+            runner: ubuntu-26.04
+          - language: swift
+            build-mode: manual
+            runner: macos-26
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Warm SwiftPM manifest cache
+        if: ${{ matrix.language == 'swift' }}
+        # CodeQL のトレース開始前に Package.swift のマニフェストキャッシュを生成し、
+        # swift build 冒頭でのマニフェスト再コンパイル・抽出を回避する。
+        run: swift package dump-package > /dev/null
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v4.39.6
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+
+      - name: Build Swift targets
+        if: ${{ matrix.language == 'swift' }}
+        # release 構成の WMO により swift-frontend 起動回数をターゲット単位に集約しつつ、
+        # -Onone で最適化コストを排除して CodeQL 抽出時間を短縮する。
+        run: swift build -c release --disable-index-store -Xswiftc -Onone
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@v4.39.6
+        with:
+          category: /language:${{ matrix.language }}
+
+  codeql-result:
+    name: CodeQL Analysis
+    # 将来ジョブを追加する場合は、すべての通常ジョブを needs に列挙すること。
+    needs:
+      - analyze
+    if: ${{ always() }}
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    steps:
+      - name: Verify all CodeQL jobs succeeded or were skipped
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result | tojson)"' <<< "${NEEDS_JSON}"
+          if ! jq -e 'type == "object" and (length > 0) and all(.[]; type == "object" and (.result == "success" or .result == "skipped"))' <<< "${NEEDS_JSON}" > /dev/null; then
+            echo "::error::One or more CodeQL jobs did not succeed or skip."
+            exit 1
+          fi
