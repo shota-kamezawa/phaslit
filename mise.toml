@@ -84,7 +84,7 @@ description = "Swift 単体テストを実行"
 run = "./scripts/run-tests.sh"
 
 [tasks.coverage]
-description = "Swift 単体テストのカバレッジを計測・集計"
+description = "Swift 単体テストのカバレッジ計測・集計および閾値検証"
 run = "python3 scripts/run-coverage.py"
 
 [tasks.screenshots]

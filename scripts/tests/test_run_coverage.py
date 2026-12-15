@@ -13,20 +13,55 @@ from unittest import mock
 from _loader import load_script_module
 
 cov = load_script_module("run_coverage", "run-coverage.py")
+arch = load_script_module("check_architecture", "check-architecture.py")
+
+
+class ThresholdConfigIntegrityTests(unittest.TestCase):
+    def test_thresholds_are_within_valid_percentage_range(self) -> None:
+        self.assertGreaterEqual(cov.MIN_TOTAL_LINE_COVERAGE, 0.0)
+        self.assertLessEqual(cov.MIN_TOTAL_LINE_COVERAGE, 100.0)
+        for target, threshold in cov.MIN_TARGET_LINE_COVERAGE.items():
+            with self.subTest(target=target):
+                self.assertGreaterEqual(threshold, 0.0)
+                self.assertLessEqual(threshold, 100.0)
+
+    def test_target_thresholds_match_production_targets(self) -> None:
+        self.assertEqual(
+            set(cov.MIN_TARGET_LINE_COVERAGE.keys()),
+            set(cov.PREFERRED_TARGET_ORDER),
+        )
+        self.assertEqual(
+            set(cov.MIN_TARGET_LINE_COVERAGE.keys()),
+            set(arch.TARGET_SPECS.keys()),
+        )
 
 
 class ParseArgsTests(unittest.TestCase):
     def test_defaults(self) -> None:
-        run_tests, test_args = cov.parse_args([])
-        self.assertTrue(run_tests)
-        self.assertEqual(test_args, [])
+        opts = cov.parse_args([])
+        self.assertTrue(opts.run_tests)
+        self.assertTrue(opts.enforce_thresholds)
+        self.assertEqual(opts.test_args, ())
 
-    def test_skip_tests_and_forwarded_args(self) -> None:
-        run_tests, test_args = cov.parse_args(
-            ["--skip-tests", "--filter", "PhaslitDSPTests", "--", "--skip-tests", "-v"]
+    def test_skip_tests_no_threshold_and_forwarded_args(self) -> None:
+        opts = cov.parse_args(
+            [
+                "--skip-tests",
+                "--no-threshold",
+                "--filter",
+                "PhaslitDSPTests",
+                "--",
+                "--skip-tests",
+                "--no-threshold",
+                "-v",
+            ]
         )
-        self.assertFalse(run_tests)
-        self.assertEqual(test_args, ["--filter", "PhaslitDSPTests", "--skip-tests", "-v"])
+        self.assertFalse(opts.run_tests)
+        self.assertFalse(opts.enforce_thresholds)
+        self.assertEqual(
+            opts.test_args,
+            ("--filter", "PhaslitDSPTests", "--skip-tests", "--no-threshold", "-v"),
+        )
 
     def test_help_exits_zero(self) -> None:
         stdout_buf = io.StringIO()
@@ -35,6 +70,16 @@ class ParseArgsTests(unittest.TestCase):
                 cov.parse_args(["--help"])
         self.assertEqual(ctx.exception.code, 0)
         self.assertIn("Usage:", stdout_buf.getvalue())
+        self.assertIn("--no-threshold", stdout_buf.getvalue())
+
+    def test_has_partial_test_filter_detection(self) -> None:
+        self.assertTrue(cov.has_partial_test_filter(["--filter", "DSP"]))
+        self.assertTrue(cov.has_partial_test_filter(["--filter=DSP"]))
+        self.assertTrue(cov.has_partial_test_filter(["--skip", "Slow"]))
+        self.assertTrue(cov.has_partial_test_filter(["--skip=Slow"]))
+        self.assertFalse(cov.has_partial_test_filter(["--skip-build", "--parallel"]))
+        self.assertFalse(cov.has_partial_test_filter(["--skip-update"]))
+        self.assertFalse(cov.has_partial_test_filter([]))
 
 
 class DiscoverTestBinariesTests(unittest.TestCase):
@@ -171,6 +216,37 @@ class AggregateAndFormatCoverageTests(unittest.TestCase):
         self.assertIn("| **Total** | **50.0% (10/20)** |", summary)
         self.assertIn("<summary>File-by-file breakdown (2 files)</summary>", summary)
 
+        plain_with_thresh = cov.format_plain_report(
+            targets,
+            file_buckets,
+            total,
+            min_total=50.0,
+            min_targets={"PhaslitDSP": 50.0, "PhaslitApp": 10.0},
+        )
+        self.assertIn("Min Lines", plain_with_thresh)
+        self.assertIn(">= 50.0% [PASS]", plain_with_thresh)
+        self.assertIn(">= 10.0% [FAIL]", plain_with_thresh)
+
+        violations = cov.evaluate_thresholds(
+            targets,
+            total,
+            min_total=50.0,
+            min_targets={"PhaslitDSP": 50.0, "PhaslitApp": 10.0},
+        )
+        summary_with_thresh = cov.format_github_step_summary(
+            targets,
+            file_buckets,
+            total,
+            min_total=50.0,
+            min_targets={"PhaslitDSP": 50.0, "PhaslitApp": 10.0},
+            violations=violations,
+        )
+        self.assertIn("| Target | Lines | Min Lines | Functions | Regions |", summary_with_thresh)
+        self.assertIn(">=50.0% (PASS)", summary_with_thresh)
+        self.assertIn(">=10.0% (FAIL)", summary_with_thresh)
+        self.assertIn("### Threshold Violations", summary_with_thresh)
+        self.assertIn("PhaslitApp: 0.00% (0/0) < minimum 10.0%", summary_with_thresh)
+
     def test_empty_data_raises_coverage_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(cov.CoverageError):
@@ -180,49 +256,120 @@ class AggregateAndFormatCoverageTests(unittest.TestCase):
                 cov.aggregate_coverage({"data": [{"files": []}]}, tmp, [])
 
 
+class EvaluateThresholdsTests(unittest.TestCase):
+    def _bucket(self, covered: int, count: int) -> dict[str, int]:
+        return {
+            "lines_covered": covered,
+            "lines_count": count,
+            "functions_covered": 0,
+            "functions_count": 0,
+            "regions_covered": 0,
+            "regions_count": 0,
+        }
+
+    def test_exact_boundary_passes(self) -> None:
+        targets = {"PhaslitDSP": self._bucket(90, 100)}
+        total = self._bucket(75, 100)
+        violations = cov.evaluate_thresholds(
+            targets,
+            total,
+            min_total=75.0,
+            min_targets={"PhaslitDSP": 90.0},
+        )
+        self.assertEqual(violations, [])
+
+    def test_slightly_below_threshold_fails_with_two_decimal_precision(self) -> None:
+        targets = {"PhaslitDSP": self._bucket(8999, 10000)}
+        total = self._bucket(7499, 10000)
+        violations = cov.evaluate_thresholds(
+            targets,
+            total,
+            min_total=75.0,
+            min_targets={"PhaslitDSP": 90.0},
+        )
+        self.assertEqual([v.scope for v in violations], ["Total", "PhaslitDSP"])
+        self.assertEqual(
+            violations[0].format_message(),
+            "Total: 74.99% (7499/10000) < minimum 75.0%",
+        )
+        self.assertEqual(
+            violations[1].format_message(),
+            "PhaslitDSP: 89.99% (8999/10000) < minimum 90.0%",
+        )
+
+    def test_reports_all_violations_including_missing_and_zero_line_targets(self) -> None:
+        targets = {
+            "PhaslitDSP": self._bucket(80, 100),
+            "PhaslitApp": self._bucket(0, 0),
+        }
+        total = self._bucket(80, 100)
+        violations = cov.evaluate_thresholds(
+            targets,
+            total,
+            min_total=85.0,
+            min_targets={
+                "PhaslitDSP": 90.0,
+                "PhaslitApp": 60.0,
+                "PhaslitBenchmark": 90.0,
+            },
+        )
+        self.assertEqual(
+            [v.scope for v in violations],
+            ["Total", "PhaslitDSP", "PhaslitApp", "PhaslitBenchmark"],
+        )
+        self.assertIn("0.00% (0/0) < minimum 60.0%", violations[2].format_message())
+        self.assertIn(
+            "PhaslitBenchmark: missing from coverage data (minimum 90.0%)",
+            violations[3].format_message(),
+        )
+
+
 class MainIntegrationTests(unittest.TestCase):
-    def test_skip_tests_emits_report_notice_and_summary(self) -> None:
+    def _setup_fixture(self, root: Path, covered: int, count: int) -> None:
+        scripts_dir = root / "scripts"
+        scripts_dir.mkdir(parents=True)
+        codecov_dir = root / ".build/debug/codecov"
+        codecov_dir.mkdir(parents=True)
+        codecov_json = codecov_dir / "Phaslit.json"
+
+        src_file = root / "Sources/Core/PhaslitDSP/DSP.swift"
+        src_file.parent.mkdir(parents=True)
+        src_file.write_text("// stub\n", encoding="utf-8")
+
+        codecov_json.write_text(
+            json.dumps(
+                {
+                    "data": [
+                        {
+                            "files": [
+                                {
+                                    "filename": str(src_file),
+                                    "summary": {
+                                        "lines": {"covered": covered, "count": count},
+                                        "functions": {"covered": 1, "count": 1},
+                                        "regions": {"covered": covered, "count": count},
+                                    },
+                                }
+                            ]
+                        }
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        # Stub scripts/run-tests.sh that returns codecov_json path
+        run_tests_stub = scripts_dir / "run-tests.sh"
+        run_tests_stub.write_text(
+            f"#!/usr/bin/env bash\necho '{codecov_json}'\n",
+            encoding="utf-8",
+        )
+        run_tests_stub.chmod(run_tests_stub.stat().st_mode | stat.S_IXUSR)
+
+    def test_skip_tests_passes_and_emits_report_notice_and_summary(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            scripts_dir = root / "scripts"
-            scripts_dir.mkdir(parents=True)
-            codecov_dir = root / ".build/debug/codecov"
-            codecov_dir.mkdir(parents=True)
-            codecov_json = codecov_dir / "Phaslit.json"
-
-            src_file = root / "Sources/Core/PhaslitDSP/DSP.swift"
-            src_file.parent.mkdir(parents=True)
-            src_file.write_text("// stub\n", encoding="utf-8")
-
-            codecov_json.write_text(
-                json.dumps(
-                    {
-                        "data": [
-                            {
-                                "files": [
-                                    {
-                                        "filename": str(src_file),
-                                        "summary": {
-                                            "lines": {"covered": 3, "count": 4},
-                                            "functions": {"covered": 1, "count": 1},
-                                            "regions": {"covered": 3, "count": 4},
-                                        },
-                                    }
-                                ]
-                            }
-                        ]
-                    }
-                ),
-                encoding="utf-8",
-            )
-
-            # Stub scripts/run-tests.sh that returns codecov_json path
-            run_tests_stub = scripts_dir / "run-tests.sh"
-            run_tests_stub.write_text(
-                f"#!/usr/bin/env bash\necho '{codecov_json}'\n",
-                encoding="utf-8",
-            )
-            run_tests_stub.chmod(run_tests_stub.stat().st_mode | stat.S_IXUSR)
+            self._setup_fixture(root, covered=3, count=4)
 
             summary_file = root / "step-summary.md"
             stdout_buf = io.StringIO()
@@ -238,15 +385,152 @@ class MainIntegrationTests(unittest.TestCase):
                         "GITHUB_ACTIONS": "true",
                         "GITHUB_STEP_SUMMARY": str(summary_file),
                     },
+                    min_total=75.0,
+                    min_targets={"PhaslitDSP": 75.0},
                 )
 
             self.assertEqual(code, 0, msg=stderr_buf.getvalue())
             out = stdout_buf.getvalue()
             self.assertIn("=== Code Coverage (Sources/) ===", out)
+            self.assertIn(">= 75.0% [PASS]", out)
             self.assertIn("::notice title=Code Coverage::", out)
+            self.assertNotIn("::error title=Code Coverage Threshold::", out)
             summary_content = summary_file.read_text(encoding="utf-8")
             self.assertIn("## Code Coverage", summary_content)
-            self.assertIn("| `PhaslitDSP` | 75.0% (3/4) |", summary_content)
+            self.assertIn("| `PhaslitDSP` | 75.0% (3/4) | >=75.0% (PASS) |", summary_content)
+
+    def test_threshold_failure_still_emits_report_summary_and_annotations(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._setup_fixture(root, covered=3, count=4)
+
+            summary_file = root / "step-summary.md"
+            stdout_buf = io.StringIO()
+            stderr_buf = io.StringIO()
+            with mock.patch.object(cov, "find_llvm_cov", return_value=None), \
+                mock.patch.object(cov, "load_package_target_paths", return_value=[]), \
+                redirect_stdout(stdout_buf), \
+                redirect_stderr(stderr_buf):
+                code = cov.main(
+                    ["--skip-tests"],
+                    root_dir=root,
+                    environ={
+                        "GITHUB_ACTIONS": "true",
+                        "GITHUB_STEP_SUMMARY": str(summary_file),
+                    },
+                    min_total=80.0,
+                    min_targets={"PhaslitDSP": 90.0},
+                )
+
+            self.assertEqual(code, 1)
+            out = stdout_buf.getvalue()
+            err = stderr_buf.getvalue()
+            self.assertIn("=== Code Coverage (Sources/) ===", out)
+            self.assertIn(">= 90.0% [FAIL]", out)
+            self.assertIn("::notice title=Code Coverage::", out)
+            self.assertIn("::error title=Code Coverage Threshold::", out)
+            self.assertIn("Total: 75.00% (3/4) < minimum 80.0%", err)
+            self.assertIn("PhaslitDSP: 75.00% (3/4) < minimum 90.0%", err)
+            summary_content = summary_file.read_text(encoding="utf-8")
+            self.assertIn("### Threshold Violations", summary_content)
+            self.assertIn("PhaslitDSP: 75.00% (3/4) < minimum 90.0%", summary_content)
+
+    def test_no_threshold_flag_allows_below_minimum(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._setup_fixture(root, covered=1, count=4)
+
+            stdout_buf = io.StringIO()
+            stderr_buf = io.StringIO()
+            with mock.patch.object(cov, "find_llvm_cov", return_value=None), \
+                mock.patch.object(cov, "load_package_target_paths", return_value=[]), \
+                redirect_stdout(stdout_buf), \
+                redirect_stderr(stderr_buf):
+                code = cov.main(
+                    ["--skip-tests", "--no-threshold"],
+                    root_dir=root,
+                    environ={},
+                    min_total=80.0,
+                    min_targets={"PhaslitDSP": 90.0},
+                )
+
+            self.assertEqual(code, 0, msg=stderr_buf.getvalue())
+            self.assertNotIn("Min Lines", stdout_buf.getvalue())
+            self.assertEqual(stderr_buf.getvalue(), "")
+
+    def test_filter_args_automatically_skip_thresholds_with_notice(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._setup_fixture(root, covered=1, count=4)
+
+            stdout_buf = io.StringIO()
+            stderr_buf = io.StringIO()
+            with mock.patch.object(cov, "find_llvm_cov", return_value=None), \
+                mock.patch.object(cov, "load_package_target_paths", return_value=[]), \
+                redirect_stdout(stdout_buf), \
+                redirect_stderr(stderr_buf):
+                code = cov.main(
+                    ["--skip-tests", "--filter", "PhaslitDSPTests"],
+                    root_dir=root,
+                    environ={},
+                    min_total=80.0,
+                    min_targets={"PhaslitDSP": 90.0},
+                )
+
+            self.assertEqual(code, 0)
+            self.assertNotIn("Min Lines", stdout_buf.getvalue())
+            self.assertIn("Skipping coverage threshold checks", stderr_buf.getvalue())
+
+    def test_run_tests_passes_clang_coverage_flags(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._setup_fixture(root, covered=4, count=4)
+            args_log = root / "test-args.log"
+            codecov_json = root / ".build/debug/codecov/Phaslit.json"
+            payload_backup = codecov_json.read_text(encoding="utf-8")
+
+            run_tests_stub = root / "scripts/run-tests.sh"
+            run_tests_stub.write_text(
+                "#!/usr/bin/env bash\n"
+                "if [[ \"$1\" == \"--show-codecov-path\" ]]; then\n"
+                f"  echo '{codecov_json}'\n"
+                "  exit 0\n"
+                "fi\n"
+                f"printf '%s\\n' \"$@\" > '{args_log}'\n"
+                f"cat <<'JSON' > '{codecov_json}'\n"
+                f"{payload_backup}\n"
+                "JSON\n",
+                encoding="utf-8",
+            )
+            run_tests_stub.chmod(run_tests_stub.stat().st_mode | stat.S_IXUSR)
+
+            stdout_buf = io.StringIO()
+            stderr_buf = io.StringIO()
+            with mock.patch.object(cov, "find_llvm_cov", return_value=None), \
+                mock.patch.object(cov, "load_package_target_paths", return_value=[]), \
+                redirect_stdout(stdout_buf), \
+                redirect_stderr(stderr_buf):
+                code = cov.main(
+                    ["--parallel"],
+                    root_dir=root,
+                    environ={},
+                    min_total=75.0,
+                    min_targets={"PhaslitDSP": 90.0},
+                )
+
+            self.assertEqual(code, 0, msg=stderr_buf.getvalue())
+            recorded_args = args_log.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(
+                recorded_args,
+                [
+                    "--enable-code-coverage",
+                    "-Xcc",
+                    "-fprofile-instr-generate",
+                    "-Xcc",
+                    "-fcoverage-mapping",
+                    "--parallel",
+                ],
+            )
 
 
 if __name__ == "__main__":

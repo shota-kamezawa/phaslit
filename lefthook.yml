@@ -27,5 +27,5 @@ pre-push:
       run: mise run build
     - name: build:app
       run: mise run build:app debug
-    - name: test
-      run: mise run test
+    - name: coverage
+      run: mise run coverage
