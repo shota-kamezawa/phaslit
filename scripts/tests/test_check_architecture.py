@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import io
+import json
 import os
+import subprocess
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 from _loader import load_script_module
 
@@ -246,6 +249,90 @@ class MainEntrypointTests(unittest.TestCase):
             code = arch.main(["--root", os.path.join(tempfile.gettempdir(), "phaslit-does-not-exist-xyz")])
         self.assertEqual(code, 1)
         self.assertIn("does not exist", stderr_buf.getvalue())
+
+
+class ParseTargetsDumpPackageTests(unittest.TestCase):
+    def test_parses_targets_paths_and_dependency_variants(self) -> None:
+        manifest = {
+            "targets": [
+                {
+                    "name": "PhaslitDSP",
+                    "type": "regular",
+                    "path": "Sources/Core/PhaslitDSP",
+                    "dependencies": [
+                        {"byName": ["CPhaslitAtomics", None]},
+                    ],
+                },
+                {
+                    "name": "PhaslitApp",
+                    "type": "executable",
+                    "dependencies": [
+                        {"target": ["PhaslitApplication", None]},
+                        {"product": ["SomeProduct", "SomePkg", None, None]},
+                    ],
+                },
+                {
+                    "name": "PhaslitDSPTests",
+                    "type": "test",
+                    "dependencies": [
+                        {"byName": ["PhaslitDSP", None]},
+                    ],
+                },
+            ]
+        }
+        completed = subprocess.CompletedProcess(
+            args=["swift", "package", "dump-package"],
+            returncode=0,
+            stdout=json.dumps(manifest),
+            stderr="",
+        )
+        with mock.patch.object(arch.subprocess, "run", return_value=completed):
+            targets = arch.parse_targets_dump_package("/tmp/repo")
+
+        by_name = {t.name: t for t in targets}
+        self.assertEqual(by_name["PhaslitDSP"].kind, "target")
+        self.assertEqual(by_name["PhaslitDSP"].path, "Sources/Core/PhaslitDSP")
+        self.assertEqual(by_name["PhaslitDSP"].dependencies, ("CPhaslitAtomics",))
+
+        self.assertEqual(by_name["PhaslitApp"].kind, "executableTarget")
+        self.assertEqual(by_name["PhaslitApp"].path, "Sources/PhaslitApp")
+        self.assertEqual(
+            by_name["PhaslitApp"].dependencies,
+            ("PhaslitApplication", "product:SomePkg/SomeProduct"),
+        )
+
+        self.assertEqual(by_name["PhaslitDSPTests"].kind, "testTarget")
+        self.assertEqual(by_name["PhaslitDSPTests"].path, "Tests/PhaslitDSPTests")
+
+    def test_error_paths_raise_package_parse_error(self) -> None:
+        with mock.patch.object(arch.subprocess, "run", side_effect=OSError("missing swift")):
+            with self.assertRaises(arch.PackageParseError):
+                arch.parse_targets_dump_package("/tmp/repo")
+
+        called_err = subprocess.CalledProcessError(
+            returncode=1,
+            cmd=["swift", "package", "dump-package"],
+            stderr="invalid manifest",
+        )
+        with mock.patch.object(arch.subprocess, "run", side_effect=called_err):
+            with self.assertRaises(arch.PackageParseError):
+                arch.parse_targets_dump_package("/tmp/repo")
+
+        for bad_stdout in (
+            "{not-json",
+            json.dumps({"targets": [{"type": "regular"}]}),
+            json.dumps({"targets": [{"name": "A", "dependencies": ["bad"]}]}),
+            json.dumps({"targets": [{"name": "A", "dependencies": [{"unknown": []}]}]}),
+        ):
+            completed = subprocess.CompletedProcess(
+                args=["swift", "package", "dump-package"],
+                returncode=0,
+                stdout=bad_stdout,
+                stderr="",
+            )
+            with mock.patch.object(arch.subprocess, "run", return_value=completed):
+                with self.assertRaises(arch.PackageParseError):
+                    arch.parse_targets_dump_package("/tmp/repo")
 
 
 if __name__ == "__main__":
