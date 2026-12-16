@@ -1,0 +1,394 @@
+from __future__ import annotations
+
+import json
+import os
+import py_compile
+import re
+import shutil
+import subprocess
+import tempfile
+import tomllib
+import unittest
+from dataclasses import dataclass
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+SCRIPTS_DIR = REPO_ROOT / "scripts"
+WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
+
+MAX_INLINE_WORKFLOW_RUN_LINES = 5
+ALLOWED_LONG_WORKFLOW_RUN_STEPS: frozenset[tuple[str, str, str]] = frozenset(
+    {
+        ("ci.yml", "ci-result", "Verify all CI jobs succeeded or were skipped"),
+    }
+)
+
+MISE_RUN_PATTERN = re.compile(
+    r"\bmise\s+run(?:\s+--[a-zA-Z0-9-]+)*\s+([A-Za-z0-9:_-]+)"
+)
+SCRIPT_REF_PATTERN = re.compile(r"(?:\./)?(scripts/[A-Za-z0-9_.-]+)")
+
+
+@dataclass(frozen=True)
+class WorkflowRunStep:
+    workflow_file: str
+    job_id: str
+    step_name: str
+    run_script: str
+
+
+def extract_workflow_run_steps(workflow_path: Path) -> list[WorkflowRunStep]:
+    """Extract `run:` step scripts from a GitHub Actions workflow YAML file without external deps."""
+    lines = workflow_path.read_text(encoding="utf-8").splitlines()
+    results: list[WorkflowRunStep] = []
+
+    in_jobs = False
+    current_job: str | None = None
+    in_steps = False
+    current_step_name = "<unnamed>"
+
+    idx = 0
+    while idx < len(lines):
+        line = lines[idx]
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            idx += 1
+            continue
+
+        indent = len(line) - len(line.lstrip(" "))
+
+        if indent == 0:
+            in_jobs = stripped == "jobs:"
+            current_job = None
+            in_steps = False
+            idx += 1
+            continue
+
+        if not in_jobs:
+            idx += 1
+            continue
+
+        if indent == 2 and stripped.endswith(":"):
+            current_job = stripped[:-1].strip()
+            in_steps = False
+            current_step_name = "<unnamed>"
+            idx += 1
+            continue
+
+        if indent == 4 and stripped == "steps:":
+            in_steps = True
+            current_step_name = "<unnamed>"
+            idx += 1
+            continue
+
+        if indent <= 4 and not stripped.startswith("- "):
+            if indent == 4 and stripped != "steps:":
+                in_steps = False
+            idx += 1
+            continue
+
+        if in_steps and current_job is not None:
+            if stripped.startswith("- name:"):
+                current_step_name = stripped[len("- name:") :].strip().strip("\"'")
+                idx += 1
+                continue
+            if stripped.startswith("name:") and indent >= 6:
+                current_step_name = stripped[len("name:") :].strip().strip("\"'")
+                idx += 1
+                continue
+
+            run_match = re.match(r"^(?:-\s+)?run:\s*(.*)$", stripped)
+            if run_match:
+                run_indent = indent + (2 if stripped.startswith("- ") else 0)
+                rest = run_match.group(1).strip()
+                if rest and rest[0] in ("|", ">"):
+                    block_lines: list[str] = []
+                    idx += 1
+                    block_indent: int | None = None
+                    while idx < len(lines):
+                        next_line = lines[idx]
+                        if not next_line.strip():
+                            block_lines.append("")
+                            idx += 1
+                            continue
+                        next_indent = len(next_line) - len(next_line.lstrip(" "))
+                        if next_indent <= run_indent:
+                            break
+                        if block_indent is None:
+                            block_indent = next_indent
+                        block_lines.append(next_line[min(block_indent, next_indent) :])
+                        idx += 1
+                    script = "\n".join(block_lines).rstrip("\n")
+                    results.append(
+                        WorkflowRunStep(
+                            workflow_file=workflow_path.name,
+                            job_id=current_job,
+                            step_name=current_step_name,
+                            run_script=script,
+                        )
+                    )
+                    continue
+                else:
+                    script = rest.strip("\"'")
+                    results.append(
+                        WorkflowRunStep(
+                            workflow_file=workflow_path.name,
+                            job_id=current_job,
+                            step_name=current_step_name,
+                            run_script=script,
+                        )
+                    )
+                    idx += 1
+                    continue
+
+        idx += 1
+
+    return results
+
+
+class MiseTomlContractTests(unittest.TestCase):
+    def _load_mise_tasks(self) -> dict[str, dict[str, object]]:
+        with (REPO_ROOT / "mise.toml").open("rb") as fh:
+            data = tomllib.load(fh)
+        tasks = data.get("tasks", {})
+        self.assertIsInstance(tasks, dict)
+        return tasks
+
+    def test_all_mise_tasks_are_single_line_and_reference_existing_scripts(self) -> None:
+        tasks = self._load_mise_tasks()
+        self.assertGreater(len(tasks), 0)
+
+        for task_name, task_def in tasks.items():
+            with self.subTest(task=task_name):
+                run = task_def.get("run")
+                if run is not None:
+                    self.assertIsInstance(run, str)
+                    assert isinstance(run, str)
+                    self.assertNotIn(
+                        "\n",
+                        run.strip(),
+                        msg=f"mise.toml task '{task_name}' contains a multi-line inline script; move logic to scripts/",
+                    )
+                    for ref in SCRIPT_REF_PATTERN.findall(run):
+                        script_path = REPO_ROOT / ref
+                        if ref == "scripts/tests":
+                            self.assertTrue(
+                                script_path.is_dir(),
+                                msg=f"mise.toml task '{task_name}' references missing directory: {ref}",
+                            )
+                            continue
+                        self.assertTrue(
+                            script_path.is_file(),
+                            msg=f"mise.toml task '{task_name}' references missing script: {ref}",
+                        )
+                        self.assertEqual(
+                            script_path.suffix,
+                            ".py",
+                            msg=f"mise.toml task '{task_name}' should invoke a Python script: {ref}",
+                        )
+
+    def test_mise_task_depends_exist_and_have_no_cycles(self) -> None:
+        tasks = self._load_mise_tasks()
+        for task_name, task_def in tasks.items():
+            deps = task_def.get("depends", [])
+            if isinstance(deps, str):
+                deps = [deps]
+            for dep in deps:
+                self.assertIn(
+                    dep,
+                    tasks,
+                    msg=f"mise.toml task '{task_name}' depends on unknown task '{dep}'",
+                )
+
+        # Cycle detection via DFS
+        visiting: set[str] = set()
+        visited: set[str] = set()
+
+        def visit(name: str) -> None:
+            if name in visited:
+                return
+            self.assertNotIn(name, visiting, msg=f"Circular depends detected at '{name}'")
+            visiting.add(name)
+            deps = tasks[name].get("depends", [])
+            if isinstance(deps, str):
+                deps = [deps]
+            for dep in deps:
+                visit(dep)
+            visiting.remove(name)
+            visited.add(name)
+
+        for name in tasks:
+            visit(name)
+
+
+class LefthookContractTests(unittest.TestCase):
+    def test_all_lefthook_mise_tasks_exist_and_test_scripts_globs_cover_configs(self) -> None:
+        with (REPO_ROOT / "mise.toml").open("rb") as fh:
+            mise_tasks = set(tomllib.load(fh).get("tasks", {}).keys())
+
+        lefthook_text = (REPO_ROOT / "lefthook.yml").read_text(encoding="utf-8")
+        referenced_tasks = MISE_RUN_PATTERN.findall(lefthook_text)
+        self.assertGreater(len(referenced_tasks), 0)
+        for task_name in referenced_tasks:
+            with self.subTest(task=task_name):
+                self.assertIn(
+                    task_name,
+                    mise_tasks,
+                    msg=f"lefthook.yml references unknown mise task '{task_name}'",
+                )
+
+        for expected_glob in (
+            '"scripts/**"',
+            '"mise.toml"',
+            '"lefthook.yml"',
+            '".github/workflows/*.yml"',
+        ):
+            self.assertIn(expected_glob, lefthook_text)
+
+
+class ScriptsHygieneContractTests(unittest.TestCase):
+    def test_all_top_level_scripts_are_executable_valid_python(self) -> None:
+        top_level_files = sorted(p for p in SCRIPTS_DIR.iterdir() if p.is_file())
+        self.assertGreater(len(top_level_files), 0)
+
+        for script_path in top_level_files:
+            with self.subTest(script=script_path.name):
+                self.assertEqual(
+                    script_path.suffix,
+                    ".py",
+                    msg=f"Non-Python script found under scripts/: {script_path.name}",
+                )
+                first_line = script_path.read_text(encoding="utf-8").splitlines()[0]
+                self.assertEqual(first_line, "#!/usr/bin/env python3")
+                self.assertTrue(
+                    os.access(script_path, os.X_OK),
+                    msg=f"Script is not executable: {script_path.name}",
+                )
+                with tempfile.TemporaryDirectory() as tmp:
+                    py_compile.compile(
+                        str(script_path),
+                        cfile=str(Path(tmp) / f"{script_path.stem}.pyc"),
+                        doraise=True,
+                    )
+
+    def test_every_script_is_referenced_and_has_unit_tests(self) -> None:
+        top_level_scripts = sorted(p.name for p in SCRIPTS_DIR.glob("*.py"))
+
+        config_blobs: list[str] = [
+            (REPO_ROOT / "mise.toml").read_text(encoding="utf-8"),
+            (REPO_ROOT / "lefthook.yml").read_text(encoding="utf-8"),
+            *[p.read_text(encoding="utf-8") for p in sorted(WORKFLOWS_DIR.glob("*.yml"))],
+        ]
+        combined_configs = "\n".join(config_blobs)
+
+        test_blobs = "\n".join(
+            p.read_text(encoding="utf-8")
+            for p in sorted((SCRIPTS_DIR / "tests").glob("test_*.py"))
+        )
+
+        for script_name in top_level_scripts:
+            with self.subTest(script=script_name):
+                self.assertIn(
+                    f"scripts/{script_name}",
+                    combined_configs,
+                    msg=f"Script scripts/{script_name} is not referenced by mise.toml or workflows",
+                )
+                self.assertIn(
+                    f'"{script_name}"',
+                    test_blobs,
+                    msg=f"Script {script_name} is not loaded by any test under scripts/tests/",
+                )
+
+
+class WorkflowContractTests(unittest.TestCase):
+    def test_workflows_reference_existing_tasks_and_scripts_and_limit_inline_runs(self) -> None:
+        with (REPO_ROOT / "mise.toml").open("rb") as fh:
+            mise_tasks = set(tomllib.load(fh).get("tasks", {}).keys())
+
+        workflow_files = sorted(WORKFLOWS_DIR.glob("*.yml"))
+        self.assertGreater(len(workflow_files), 0)
+
+        for wf in workflow_files:
+            steps = extract_workflow_run_steps(wf)
+            self.assertGreater(len(steps), 0, msg=f"No run steps extracted from {wf.name}")
+            for step in steps:
+                with self.subTest(workflow=step.workflow_file, job=step.job_id, step=step.step_name):
+                    for task_name in MISE_RUN_PATTERN.findall(step.run_script):
+                        self.assertIn(
+                            task_name,
+                            mise_tasks,
+                            msg=f"{step.workflow_file} ({step.step_name}) references unknown mise task '{task_name}'",
+                        )
+                    for ref in SCRIPT_REF_PATTERN.findall(step.run_script):
+                        self.assertTrue(
+                            (REPO_ROOT / ref).is_file(),
+                            msg=f"{step.workflow_file} ({step.step_name}) references missing script '{ref}'",
+                        )
+
+                    non_empty_lines = [
+                        line for line in step.run_script.splitlines() if line.strip()
+                    ]
+                    key = (step.workflow_file, step.job_id, step.step_name)
+                    if key not in ALLOWED_LONG_WORKFLOW_RUN_STEPS:
+                        self.assertLessEqual(
+                            len(non_empty_lines),
+                            MAX_INLINE_WORKFLOW_RUN_LINES,
+                            msg=(
+                                f"{step.workflow_file} / {step.job_id} / '{step.step_name}' has "
+                                f"{len(non_empty_lines)} inline lines (max {MAX_INLINE_WORKFLOW_RUN_LINES}); "
+                                "extract logic into scripts/."
+                            ),
+                        )
+
+
+class CIResultExtractedStepTests(unittest.TestCase):
+    def _extract_ci_result_script(self) -> str:
+        steps = extract_workflow_run_steps(WORKFLOWS_DIR / "ci.yml")
+        matches = [
+            s.run_script
+            for s in steps
+            if s.job_id == "ci-result"
+            and s.step_name == "Verify all CI jobs succeeded or were skipped"
+        ]
+        self.assertEqual(len(matches), 1, msg="Could not uniquely locate ci-result step in ci.yml")
+        return matches[0]
+
+    def _run_ci_result(self, payload: object) -> subprocess.CompletedProcess[str]:
+        self.assertIsNotNone(shutil.which("jq"), msg="jq is required to test ci-result step")
+        script = self._extract_ci_result_script()
+        env = dict(os.environ)
+        env["NEEDS_JSON"] = json.dumps(payload)
+        return subprocess.run(
+            ["bash", "-euo", "pipefail", "-c", script],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+
+    def test_succeeds_when_all_jobs_succeeded_or_skipped(self) -> None:
+        res_all_ok = self._run_ci_result(
+            {"lint": {"result": "success"}, "build-and-test": {"result": "success"}}
+        )
+        self.assertEqual(res_all_ok.returncode, 0, msg=res_all_ok.stderr)
+
+        res_with_skip = self._run_ci_result(
+            {"lint": {"result": "success"}, "build-and-test": {"result": "skipped"}}
+        )
+        self.assertEqual(res_with_skip.returncode, 0, msg=res_with_skip.stderr)
+
+    def test_fails_when_any_job_failed_cancelled_or_needs_empty(self) -> None:
+        failure_cases: list[tuple[str, object]] = [
+            ("one_failed", {"lint": {"result": "success"}, "build-and-test": {"result": "failure"}}),
+            ("one_cancelled", {"lint": {"result": "cancelled"}, "build-and-test": {"result": "success"}}),
+            ("unknown_result", {"lint": {"result": "unknown"}}),
+            ("empty_object", {}),
+            ("non_object_array", []),
+        ]
+        for label, payload in failure_cases:
+            with self.subTest(case=label):
+                res = self._run_ci_result(payload)
+                self.assertNotEqual(res.returncode, 0, msg=f"Case {label} unexpectedly passed")
+
+
+if __name__ == "__main__":
+    unittest.main()

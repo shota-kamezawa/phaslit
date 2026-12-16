@@ -17,7 +17,11 @@ pre-commit:
       glob: "*.swift"
       run: mise run lint:swift {staged_files}
     - name: test:scripts
-      glob: "scripts/**/*.py"
+      glob:
+        - "scripts/**"
+        - "mise.toml"
+        - "lefthook.yml"
+        - ".github/workflows/*.yml"
       run: mise run test:scripts
 
 pre-push:
