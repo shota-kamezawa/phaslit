@@ -17,7 +17,7 @@ run = "gitleaks git --redact --verbose"
 
 [tasks."check:compliance"]
 description = "静的規約チェック（非公開 API 参照・音声ファイル混入検知）"
-run = "./scripts/check-compliance.sh"
+run = "python3 scripts/check-compliance.py"
 
 [tasks."check:arch"]
 description = "アーキテクチャ検査（依存方向・禁止 import・ドキュメント 2 軸バジェット）"
@@ -25,7 +25,7 @@ run = "python3 scripts/check-architecture.py"
 
 [tasks."check:release-version"]
 description = "リリースバージョンと Info.plist の整合性検証"
-run = "./scripts/verify-release-version.sh"
+run = "python3 scripts/release.py verify-version"
 
 [tasks."lint:actions"]
 description = "GitHub Actions / Dependabot ワークフロー検証"
@@ -33,35 +33,11 @@ run = "jactionlint --strict-exit"
 
 [tasks."lint:shell"]
 description = "シェルスクリプトの shellcheck 静的検査"
-run = '''
-#!/usr/bin/env bash
-set -euo pipefail
-if [[ $# -gt 0 ]]; then
-  exec shellcheck "$@"
-fi
-sh_files=()
-sh_count=0
-while IFS= read -r -d '' file; do
-  sh_files+=("${file}")
-  sh_count=$((sh_count + 1))
-done < <(find . \( -path './.git' -o -path './.build' -o -path './build' \) -prune -o -type f -name '*.sh' -print0)
-if [[ ${sh_count} -eq 0 ]]; then
-  echo "No shell scripts found; skipping shellcheck."
-  exit 0
-fi
-exec shellcheck "${sh_files[@]}"
-'''
+run = "python3 scripts/lint-shell.py"
 
 [tasks."lint:swift"]
 description = "Swift フォーマット & リント検査"
-run = '''
-#!/usr/bin/env bash
-set -euo pipefail
-if [[ $# -gt 0 ]]; then
-  exec swift format lint --strict "$@"
-fi
-exec swift format lint --strict -r Sources Tests Package.swift
-'''
+run = "python3 scripts/lint-swift.py"
 
 [tasks."format:swift"]
 description = "Swift ソースコードの自動フォーマット"
@@ -77,11 +53,11 @@ run = "swift build"
 
 [tasks."build:app"]
 description = ".app バンドルを生成（debug / release）"
-run = "./scripts/build-app.sh"
+run = "python3 scripts/build-app.py"
 
 [tasks.test]
 description = "Swift 単体テストを実行"
-run = "./scripts/run-tests.sh"
+run = "python3 scripts/run-tests.py"
 
 [tasks.coverage]
 description = "Swift 単体テストのカバレッジ計測・集計および閾値検証"
@@ -89,7 +65,7 @@ run = "python3 scripts/run-coverage.py"
 
 [tasks.screenshots]
 description = "README 用スクリーンショットを再生成"
-run = "./scripts/generate-screenshots.sh"
+run = "python3 scripts/generate-screenshots.py"
 
 [tasks.check]
 description = "ローカル静的検証・スクリプトテストを一括実行"

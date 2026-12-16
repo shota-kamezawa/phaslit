@@ -44,30 +44,7 @@ jobs:
         run: mise lock --check
 
       - name: Prepare pull request body
-        run: |
-          DIFF_OUTPUT="$(git diff -- mise.toml)"
-          {
-            cat <<'EOF'
-          ## 概要
-
-          `mise upgrade --bump --no-global` により `mise.toml` および `mise.lock`（`linux-x64` / `macos-arm64` / `macos-x64`）を更新しました。
-
-          ### `mise.toml` の差分
-
-          ```diff
-          EOF
-            if [ -n "${DIFF_OUTPUT}" ]; then
-              printf '%s\n' "${DIFF_OUTPUT}"
-            else
-              printf '%s\n' "(mise.toml に差分はありません。mise.lock のみ更新されました)"
-            fi
-            cat <<'EOF'
-          ```
-
-          > [!NOTE]
-          > この PR は `GITHUB_TOKEN` で作成されているため、`pull_request` トリガーの CI は承認待ち（`action_required`）になります。内容を確認後、PR 画面の **Approve and run** から CI を実行してください。
-          EOF
-          } > "${RUNNER_TEMP}/pr-body.md"
+        run: python3 scripts/ci-helpers.py prepare-mise-update-pr
 
       - name: Create Pull Request
         uses: peter-evans/create-pull-request@v8.1.3
