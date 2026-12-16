@@ -44,9 +44,96 @@ private final class NoOpSessionMonitor: AudioSessionMonitoring {
     func stop() {}
 }
 
+/// Internal injectable wrapper over Core Audio HAL and POSIX process liveness queries
+/// for deterministic unit testing.
+internal struct CoreAudioSessionMonitorQuery: Sendable {
+    let nominalSampleRate: @Sendable (AudioDeviceID) -> Double?
+    let isDeviceAlive: @Sendable (AudioDeviceID) -> Bool
+    let processPID: @Sendable (AudioObjectID) -> pid_t?
+    let isProcessAlive: @Sendable (pid_t) -> Bool
+
+    static let live = CoreAudioSessionMonitorQuery(
+        nominalSampleRate: { CoreAudioHAL.nominalSampleRate(for: $0) },
+        isDeviceAlive: { CoreAudioHAL.isDeviceAlive($0) },
+        processPID: { CoreAudioHAL.processPID(for: $0) },
+        isProcessAlive: { liveIsProcessAlive($0) }
+    )
+
+    static func liveIsProcessAlive(_ pid: pid_t) -> Bool {
+        guard pid > 0 else {
+            return false
+        }
+        if kill(pid, 0) == 0 {
+            return true
+        }
+        return errno != ESRCH
+    }
+}
+
+/// Active handle for an OS process-exit watcher.
+internal protocol ProcessExitMonitoring: AnyObject, Sendable {
+    func cancel()
+}
+
+/// Factory that creates a process-exit watcher on the specified queue.
+internal protocol ProcessExitMonitorFactory: Sendable {
+    func startMonitoring(
+        pid: pid_t,
+        queue: DispatchQueue,
+        onExit: @escaping @Sendable () -> Void
+    ) -> any ProcessExitMonitoring
+}
+
+private final class DispatchProcessExitMonitor: ProcessExitMonitoring, @unchecked Sendable {
+    private let source: any DispatchSourceProcess
+
+    init(source: any DispatchSourceProcess) {
+        self.source = source
+    }
+
+    func cancel() {
+        source.cancel()
+    }
+}
+
+private struct DispatchProcessExitMonitorFactory: ProcessExitMonitorFactory {
+    func startMonitoring(
+        pid: pid_t,
+        queue: DispatchQueue,
+        onExit: @escaping @Sendable () -> Void
+    ) -> any ProcessExitMonitoring {
+        let source = DispatchSource.makeProcessSource(
+            identifier: pid,
+            eventMask: .exit,
+            queue: queue
+        )
+        source.setEventHandler(handler: onExit)
+        source.resume()
+        return DispatchProcessExitMonitor(source: source)
+    }
+}
+
 /// Live Core Audio HAL + POSIX kqueue monitor factory for production sessions.
 package final class CoreAudioSessionMonitorFactory: AudioSessionMonitorFactory {
-    package init() {}
+    private let listenerBackend: any HALPropertyListenerBackend
+    private let query: CoreAudioSessionMonitorQuery
+    private let processExitMonitorFactory: any ProcessExitMonitorFactory
+
+    package init() {
+        self.listenerBackend = LiveHALPropertyListenerBackend()
+        self.query = .live
+        self.processExitMonitorFactory = DispatchProcessExitMonitorFactory()
+    }
+
+    internal init(
+        listenerBackend: any HALPropertyListenerBackend,
+        query: CoreAudioSessionMonitorQuery,
+        processExitMonitorFactory: any ProcessExitMonitorFactory
+    ) {
+        self.listenerBackend = listenerBackend
+        self.query = query
+        self.processExitMonitorFactory = processExitMonitorFactory
+    }
 
     package func startMonitoring(
         source: AudioCaptureSource,
@@ -56,6 +143,9 @@ package final class CoreAudioSessionMonitorFactory: AudioSessionMonitorFactory {
         let monitor = CoreAudioSessionMonitor(
             source: source,
             outputDevice: outputDevice,
+            listenerBackend: listenerBackend,
+            query: query,
+            processExitMonitorFactory: processExitMonitorFactory,
             onEvent: onEvent
         )
         monitor.start()
@@ -64,31 +154,37 @@ package final class CoreAudioSessionMonitorFactory: AudioSessionMonitorFactory {
 }
 
 /// Observes Core Audio HAL output device properties and target process exit for a single session.
-private final class CoreAudioSessionMonitor: AudioSessionMonitoring, @unchecked Sendable {
-    private struct RegisteredListener {
-        let objectID: AudioObjectID
-        let address: AudioObjectPropertyAddress
-        let block: AudioObjectPropertyListenerBlock
-    }
-
+internal final class CoreAudioSessionMonitor: AudioSessionMonitoring, @unchecked Sendable {
     private let source: AudioCaptureSource
     private let outputDevice: AudioOutputDevice
+    private let listenerBackend: any HALPropertyListenerBackend
+    private let query: CoreAudioSessionMonitorQuery
+    private let processExitMonitorFactory: any ProcessExitMonitorFactory
     private let onEvent: @Sendable (AudioSessionMonitorEvent) -> Void
-    private let queue = DispatchQueue(label: "io.github.shota-kamezawa.phaslit.session-monitor")
+    private let queue: DispatchQueue
     private let lock = NSLock()
 
-    private var listeners: [RegisteredListener] = []
-    private var processExitSource: (any DispatchSourceProcess)?
+    private var registeredTokens: [HALPropertyListenerToken] = []
+    private var processExitMonitor: (any ProcessExitMonitoring)?
+    private var isStarted = false
     private var isStopped = false
     private var didEmitProcessTermination = false
 
     init(
         source: AudioCaptureSource,
         outputDevice: AudioOutputDevice,
+        listenerBackend: any HALPropertyListenerBackend = LiveHALPropertyListenerBackend(),
+        query: CoreAudioSessionMonitorQuery = .live,
+        processExitMonitorFactory: any ProcessExitMonitorFactory = DispatchProcessExitMonitorFactory(),
+        queue: DispatchQueue = DispatchQueue(label: "io.github.shota-kamezawa.phaslit.session-monitor"),
         onEvent: @escaping @Sendable (AudioSessionMonitorEvent) -> Void
     ) {
         self.source = source
         self.outputDevice = outputDevice
+        self.listenerBackend = listenerBackend
+        self.query = query
+        self.processExitMonitorFactory = processExitMonitorFactory
+        self.queue = queue
         self.onEvent = onEvent
     }
 
@@ -98,81 +194,107 @@ private final class CoreAudioSessionMonitor: AudioSessionMonitoring, @unchecked 
 
     func start() {
         lock.lock()
-        guard !isStopped else {
+        guard !isStarted, !isStopped else {
             lock.unlock()
             return
         }
+        isStarted = true
+        lock.unlock()
+
+        var tokens: [HALPropertyListenerToken] = []
 
         // 1. Default output device switches (e.g., Built-in Speakers <-> Headphones / USB DAC).
-        registerListenerLocked(
+        registerListener(
             objectID: AudioObjectID(kAudioObjectSystemObject),
             selector: kAudioHardwarePropertyDefaultOutputDevice,
-            scope: kAudioObjectPropertyScopeGlobal
+            scope: kAudioObjectPropertyScopeGlobal,
+            into: &tokens
         ) { [weak self] in
             self?.emit(.defaultOutputDeviceChanged)
         }
 
         // 2. Sample rate changes on the active output hardware device.
         let deviceID = outputDevice.id
-        registerListenerLocked(
+        registerListener(
             objectID: deviceID,
             selector: kAudioDevicePropertyNominalSampleRate,
-            scope: kAudioObjectPropertyScopeGlobal
+            scope: kAudioObjectPropertyScopeGlobal,
+            into: &tokens
         ) { [weak self] in
-            let rate = CoreAudioHAL.nominalSampleRate(for: deviceID) ?? 0
-            self?.emit(.outputDeviceSampleRateChanged(deviceID: deviceID, sampleRate: rate))
+            guard let self else {
+                return
+            }
+            let rate = self.query.nominalSampleRate(deviceID) ?? 0
+            self.emit(.outputDeviceSampleRateChanged(deviceID: deviceID, sampleRate: rate))
         }
 
         // 3. Disconnection / invalidation of the active output hardware device.
-        registerListenerLocked(
+        registerListener(
             objectID: deviceID,
             selector: kAudioDevicePropertyDeviceIsAlive,
-            scope: kAudioObjectPropertyScopeGlobal
+            scope: kAudioObjectPropertyScopeGlobal,
+            into: &tokens
         ) { [weak self] in
-            if !CoreAudioHAL.isDeviceAlive(deviceID) {
-                self?.emit(.outputDeviceDisconnected(deviceID: deviceID))
+            guard let self else {
+                return
+            }
+            if !self.query.isDeviceAlive(deviceID) {
+                self.emit(.outputDeviceDisconnected(deviceID: deviceID))
             }
         }
 
         // 4. Stream layout changes on the active output device (e.g., mono <-> stereo).
-        registerListenerLocked(
+        registerListener(
             objectID: deviceID,
             selector: kAudioDevicePropertyStreamConfiguration,
-            scope: kAudioDevicePropertyScopeOutput
+            scope: kAudioDevicePropertyScopeOutput,
+            into: &tokens
         ) { [weak self] in
             self?.emit(.outputDeviceConfigurationChanged(deviceID: deviceID))
         }
 
         // 5. Target application termination detection when tapping a specific process.
+        var createdExitMonitor: (any ProcessExitMonitoring)?
         var processAlreadyGone: AudioProcess?
         if case .process(let process) = source {
-            let exitSource = DispatchSource.makeProcessSource(
-                identifier: process.pid,
-                eventMask: .exit,
+            createdExitMonitor = processExitMonitorFactory.startMonitoring(
+                pid: process.pid,
                 queue: queue
-            )
-            exitSource.setEventHandler { [weak self] in
+            ) { [weak self] in
                 self?.emitProcessTerminationOnce(process)
             }
-            processExitSource = exitSource
-            exitSource.resume()
 
             // Fallback HAL process list check in case the process object vanishes from Core Audio.
-            registerListenerLocked(
+            registerListener(
                 objectID: AudioObjectID(kAudioObjectSystemObject),
                 selector: kAudioHardwarePropertyProcessObjectList,
-                scope: kAudioObjectPropertyScopeGlobal
+                scope: kAudioObjectPropertyScopeGlobal,
+                into: &tokens
             ) { [weak self] in
-                if !Self.isProcessAlive(process.pid) || CoreAudioHAL.processPID(for: process.id) == nil {
-                    self?.emitProcessTerminationOnce(process)
+                guard let self else {
+                    return
+                }
+                if !self.query.isProcessAlive(process.pid) || self.query.processPID(process.id) == nil {
+                    self.emitProcessTerminationOnce(process)
                 }
             }
 
-            if !Self.isProcessAlive(process.pid) || CoreAudioHAL.processPID(for: process.id) == nil {
+            if !query.isProcessAlive(process.pid) || query.processPID(process.id) == nil {
                 processAlreadyGone = process
             }
         }
 
+        lock.lock()
+        guard !isStopped else {
+            lock.unlock()
+            createdExitMonitor?.cancel()
+            for token in tokens {
+                listenerBackend.removeListener(token)
+            }
+            return
+        }
+        registeredTokens = tokens
+        processExitMonitor = createdExitMonitor
         lock.unlock()
 
         if let processAlreadyGone {
@@ -190,50 +312,40 @@ private final class CoreAudioSessionMonitor: AudioSessionMonitoring, @unchecked 
         }
         isStopped = true
 
-        let registeredListeners = listeners
-        listeners.removeAll()
-        let exitSource = processExitSource
-        processExitSource = nil
+        let tokens = registeredTokens
+        registeredTokens.removeAll()
+        let exitMonitor = processExitMonitor
+        processExitMonitor = nil
         lock.unlock()
 
-        exitSource?.cancel()
+        exitMonitor?.cancel()
 
-        for listener in registeredListeners {
-            var mutableAddress = listener.address
-            AudioObjectRemovePropertyListenerBlock(
-                listener.objectID,
-                &mutableAddress,
-                queue,
-                listener.block
-            )
+        for token in tokens {
+            listenerBackend.removeListener(token)
         }
     }
 
     // MARK: - Private Helpers
 
-    private func registerListenerLocked(
+    private func registerListener(
         objectID: AudioObjectID,
         selector: AudioObjectPropertySelector,
         scope: AudioObjectPropertyScope,
+        into tokens: inout [HALPropertyListenerToken],
         handler: @escaping @Sendable () -> Void
     ) {
-        var address = AudioObjectPropertyAddress(
+        let address = AudioObjectPropertyAddress(
             mSelector: selector,
             mScope: scope,
             mElement: kAudioObjectPropertyElementMain
         )
-        let block: AudioObjectPropertyListenerBlock = { _, _ in
-            handler()
-        }
-        let status = AudioObjectAddPropertyListenerBlock(objectID, &address, queue, block)
-        if status == noErr {
-            listeners.append(
-                RegisteredListener(
-                    objectID: objectID,
-                    address: address,
-                    block: block
-                )
-            )
+        if let token = listenerBackend.addListener(
+            objectID: objectID,
+            address: address,
+            queue: queue,
+            handler: handler
+        ) {
+            tokens.append(token)
         }
     }
 
@@ -256,12 +368,5 @@ private final class CoreAudioSessionMonitor: AudioSessionMonitoring, @unchecked 
         didEmitProcessTermination = true
         lock.unlock()
         onEvent(.targetProcessTerminated(process))
-    }
-
-    private static func isProcessAlive(_ pid: pid_t) -> Bool {
-        if kill(pid, 0) == 0 {
-            return true
-        }
-        return errno != ESRCH
     }
 }
