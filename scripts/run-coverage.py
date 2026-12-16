@@ -24,17 +24,17 @@ PREFERRED_TARGET_ORDER: tuple[str, ...] = (
     "PhaslitBenchmark",
 )
 
-MIN_TOTAL_LINE_COVERAGE: float = 75.0
+MIN_TOTAL_LINE_COVERAGE: float = 80.0
 
 MIN_TARGET_LINE_COVERAGE: dict[str, float] = {
     "CPhaslitAtomics": 90.0,
     "PhaslitDSP": 90.0,
-    "PhaslitCoreAudioHAL": 70.0,
-    "PhaslitLiveCapture": 55.0,
+    "PhaslitCoreAudioHAL": 80.0,
+    "PhaslitLiveCapture": 85.0,
     "PhaslitFilePlayback": 80.0,
-    "PhaslitInputMonitor": 70.0,
+    "PhaslitInputMonitor": 85.0,
     "PhaslitApplication": 85.0,
-    "PhaslitApp": 60.0,
+    "PhaslitApp": 65.0,
     "PhaslitBenchmark": 90.0,
 }
 

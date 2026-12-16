@@ -15,8 +15,8 @@ from io import StringIO
 from pathlib import Path
 from typing import Callable, Iterable, Mapping, Sequence, TextIO, TypeVar
 
-MIN_TOTAL_LINE_COVERAGE: float = 80.0
-MIN_FILE_LINE_COVERAGE: float = 75.0
+MIN_TOTAL_LINE_COVERAGE: float = 85.0
+MIN_FILE_LINE_COVERAGE: float = 80.0
 MIN_FILE_LINE_COVERAGE_OVERRIDES: dict[str, float] = {}
 
 DEFAULT_TEST_PATTERN: str = "test_*.py"
