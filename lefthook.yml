@@ -27,6 +27,8 @@ pre-commit:
 pre-push:
   piped: true
   jobs:
+    - name: coverage:scripts
+      run: mise run coverage:scripts
     - name: build
       run: mise run build
     - name: build:app

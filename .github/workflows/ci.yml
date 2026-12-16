@@ -58,8 +58,8 @@ jobs:
       - name: Lint shell scripts with shellcheck
         run: mise run lint:shell
 
-      - name: Run Python script unit tests
-        run: mise run test:scripts
+      - name: Run Python script unit tests with coverage
+        run: mise run coverage:scripts
 
   build-and-test:
     name: Build & Test (macOS)
