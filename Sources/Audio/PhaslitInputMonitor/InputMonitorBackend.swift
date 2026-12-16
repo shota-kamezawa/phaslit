@@ -281,6 +281,59 @@ internal enum InputMonitorHALLatencyTopology: Equatable, Sendable {
     }
 }
 
+/// Injectable control-thread Core Audio HAL operations for deterministic unit testing.
+///
+/// Used exclusively on non-real-time setup and teardown paths; the real-time IOProc
+/// (`inputMonitorIOProc`) remains zero-allocation, zero-lock, and zero-ARC.
+internal struct CoreAudioInputMonitorHAL: Sendable {
+    let isDeviceAlive: @Sendable (AudioDeviceID) -> Bool
+    let defaultOutputDevice: @Sendable () throws -> AudioOutputDevice
+    let streamConfigurationChannelCounts: @Sendable (AudioDeviceID, AudioObjectPropertyScope) -> [Int]
+    let streamIDs: @Sendable (AudioDeviceID, AudioObjectPropertyScope) -> [AudioStreamID]
+    let nominalSampleRate: @Sendable (AudioDeviceID) -> Double?
+    let isBufferFrameSizeSettable: @Sendable (AudioDeviceID) -> Bool
+    let setBufferFrameSize: @Sendable (InputMonitorBufferSize, AudioDeviceID) throws -> UInt32
+    let bufferFrameSize: @Sendable (AudioDeviceID) -> UInt32?
+    let streamVirtualFormat: @Sendable (AudioStreamID) throws -> AudioStreamBasicDescription
+    let deviceStreamFormat: @Sendable (AudioDeviceID, AudioObjectPropertyScope) throws -> AudioStreamBasicDescription
+    let deviceLatencyInfo: @Sendable (AudioDeviceID, Double) -> CoreAudioDeviceLatencyInfo
+    let createAggregateDevice: @Sendable (CFDictionary) -> (OSStatus, AudioDeviceID)
+    let destroyAggregateDevice: @Sendable (AudioDeviceID) -> OSStatus
+    let createIOProcID:
+        @Sendable (AudioDeviceID, AudioDeviceIOProc, UnsafeMutableRawPointer?) -> (OSStatus, AudioDeviceIOProcID?)
+    let destroyIOProcID: @Sendable (AudioDeviceID, AudioDeviceIOProcID) -> OSStatus
+    let startDevice: @Sendable (AudioDeviceID, AudioDeviceIOProcID) -> OSStatus
+    let stopDevice: @Sendable (AudioDeviceID, AudioDeviceIOProcID) -> OSStatus
+
+    static let live = CoreAudioInputMonitorHAL(
+        isDeviceAlive: { CoreAudioHAL.isDeviceAlive($0) },
+        defaultOutputDevice: { try CoreAudioHAL.defaultOutputDevice() },
+        streamConfigurationChannelCounts: { CoreAudioHAL.streamConfigurationChannelCounts(for: $0, scope: $1) },
+        streamIDs: { CoreAudioHAL.streamIDs(for: $0, scope: $1) },
+        nominalSampleRate: { CoreAudioHAL.nominalSampleRate(for: $0) },
+        isBufferFrameSizeSettable: { CoreAudioHAL.isBufferFrameSizeSettable(for: $0) },
+        setBufferFrameSize: { try CoreAudioHAL.setBufferFrameSize($0, for: $1) },
+        bufferFrameSize: { CoreAudioHAL.bufferFrameSize(for: $0) },
+        streamVirtualFormat: { try CoreAudioHAL.streamVirtualFormat(for: $0) },
+        deviceStreamFormat: { try CoreAudioHAL.deviceStreamFormat(for: $0, scope: $1) },
+        deviceLatencyInfo: { CoreAudioHAL.deviceLatencyInfo(for: $0, fallbackSampleRate: $1) },
+        createAggregateDevice: { description in
+            var aggregateID = AudioDeviceID(kAudioObjectUnknown)
+            let status = AudioHardwareCreateAggregateDevice(description, &aggregateID)
+            return (status, aggregateID)
+        },
+        destroyAggregateDevice: { AudioHardwareDestroyAggregateDevice($0) },
+        createIOProcID: { deviceID, ioProc, clientData in
+            var procID: AudioDeviceIOProcID?
+            let status = AudioDeviceCreateIOProcID(deviceID, ioProc, clientData, &procID)
+            return (status, procID)
+        },
+        destroyIOProcID: { AudioDeviceDestroyIOProcID($0, $1) },
+        startDevice: { AudioDeviceStart($0, $1) },
+        stopDevice: { AudioDeviceStop($0, $1) }
+    )
+}
+
 /// Production Core Audio backend for low-latency hardware input monitoring.
 ///
 /// Automatically selects the minimal-latency Core Audio topology:
@@ -293,39 +346,47 @@ internal enum InputMonitorHALLatencyTopology: Equatable, Sendable {
 /// Requires `NSMicrophoneUsageDescription` in `Resources/Info.plist`, and
 /// `com.apple.security.device.audio-input` when building with Hardened Runtime / Notarization.
 package final class CoreAudioInputMonitorBackend: InputMonitorBackend, Sendable {
-    package init() {}
+    private let hal: CoreAudioInputMonitorHAL
+
+    package convenience init() {
+        self.init(hal: .live)
+    }
+
+    internal init(hal: CoreAudioInputMonitorHAL) {
+        self.hal = hal
+    }
 
     package func startSession(
         inputDevice: AudioInputDevice,
         bufferSize: InputMonitorBufferSize,
         controlStore: InputMonitorControlStore
     ) throws -> any InputMonitorSession {
-        guard CoreAudioHAL.isDeviceAlive(inputDevice.id) else {
+        guard hal.isDeviceAlive(inputDevice.id) else {
             throw InputMonitorError.inputDeviceUnavailable(name: inputDevice.name)
         }
 
         let baseOutputDevice: AudioOutputDevice
         do {
-            baseOutputDevice = try CoreAudioHAL.defaultOutputDevice()
+            baseOutputDevice = try hal.defaultOutputDevice()
         } catch {
             throw InputMonitorError.wrap(error)
         }
-        guard CoreAudioHAL.isDeviceAlive(baseOutputDevice.id) else {
+        guard hal.isDeviceAlive(baseOutputDevice.id) else {
             throw InputMonitorError.outputDeviceUnavailable(name: baseOutputDevice.name)
         }
 
-        let inputDeviceBufferChannelCounts = CoreAudioHAL.streamConfigurationChannelCounts(
-            for: inputDevice.id,
-            scope: kAudioDevicePropertyScopeInput
+        let inputDeviceBufferChannelCounts = hal.streamConfigurationChannelCounts(
+            inputDevice.id,
+            kAudioDevicePropertyScopeInput
         )
         let inputTotalChannels = inputDeviceBufferChannelCounts.reduce(0, +)
         guard inputTotalChannels > 0 else {
             throw InputMonitorError.inputDeviceUnavailable(name: inputDevice.name)
         }
 
-        let outputDeviceBufferChannelCounts = CoreAudioHAL.streamConfigurationChannelCounts(
-            for: baseOutputDevice.id,
-            scope: kAudioDevicePropertyScopeOutput
+        let outputDeviceBufferChannelCounts = hal.streamConfigurationChannelCounts(
+            baseOutputDevice.id,
+            kAudioDevicePropertyScopeOutput
         )
         let outputTotalChannels = outputDeviceBufferChannelCounts.reduce(0, +)
         guard outputTotalChannels > 0 else {
@@ -349,13 +410,13 @@ package final class CoreAudioInputMonitorBackend: InputMonitorBackend, Sendable 
 
         func rollback() {
             if didStartIO, let activeProcID = ioProcID, ioDeviceID != kAudioObjectUnknown {
-                AudioDeviceStop(ioDeviceID, activeProcID)
+                _ = hal.stopDevice(ioDeviceID, activeProcID)
             }
             if let activeProcID = ioProcID, ioDeviceID != kAudioObjectUnknown {
-                AudioDeviceDestroyIOProcID(ioDeviceID, activeProcID)
+                _ = hal.destroyIOProcID(ioDeviceID, activeProcID)
             }
             if aggregateDeviceID != kAudioObjectUnknown {
-                AudioHardwareDestroyAggregateDevice(aggregateDeviceID)
+                _ = hal.destroyAggregateDevice(aggregateDeviceID)
             }
             if let context = renderContext {
                 context.deinitialize(count: 1)
@@ -370,24 +431,24 @@ package final class CoreAudioInputMonitorBackend: InputMonitorBackend, Sendable 
 
                 if useAggregateDevice {
                     leadingInputBufferCount =
-                        CoreAudioHAL.streamConfigurationChannelCounts(
-                            for: baseOutputDevice.id,
-                            scope: kAudioDevicePropertyScopeInput
+                        hal.streamConfigurationChannelCounts(
+                            baseOutputDevice.id,
+                            kAudioDevicePropertyScopeInput
                         ).count
                     leadingInputStreamCount =
-                        CoreAudioHAL.streamIDs(
-                            for: baseOutputDevice.id,
-                            scope: kAudioDevicePropertyScopeInput
+                        hal.streamIDs(
+                            baseOutputDevice.id,
+                            kAudioDevicePropertyScopeInput
                         ).count
 
                     let aggregateDescription = AggregateDeviceConfiguration.makeInputMonitorDescription(
                         inputDeviceUID: inputDevice.uid,
                         outputDeviceUID: baseOutputDevice.uid
                     )
-                    let aggregateStatus = AudioHardwareCreateAggregateDevice(
-                        aggregateDescription as CFDictionary,
-                        &aggregateDeviceID
+                    let (aggregateStatus, createdAggregateID) = hal.createAggregateDevice(
+                        aggregateDescription as CFDictionary
                     )
+                    aggregateDeviceID = createdAggregateID
                     guard aggregateStatus == noErr, aggregateDeviceID != kAudioObjectUnknown else {
                         throw InputMonitorError.aggregateDeviceCreationFailed(status: aggregateStatus)
                     }
@@ -413,7 +474,7 @@ package final class CoreAudioInputMonitorBackend: InputMonitorBackend, Sendable 
                 let resolvedSampleRate = Self.resolveSampleRate(
                     outputFormatRate: outputFormat.mSampleRate,
                     inputFormatRate: inputFormat.mSampleRate,
-                    deviceNominalRate: CoreAudioHAL.nominalSampleRate(for: ioDeviceID),
+                    deviceNominalRate: hal.nominalSampleRate(ioDeviceID),
                     fallbackOutputRate: baseOutputDevice.sampleRate
                 )
                 guard resolvedSampleRate > 0 else {
@@ -422,13 +483,13 @@ package final class CoreAudioInputMonitorBackend: InputMonitorBackend, Sendable 
                     )
                 }
 
-                let activeInputBufferChannelCounts = CoreAudioHAL.streamConfigurationChannelCounts(
-                    for: ioDeviceID,
-                    scope: kAudioDevicePropertyScopeInput
+                let activeInputBufferChannelCounts = hal.streamConfigurationChannelCounts(
+                    ioDeviceID,
+                    kAudioDevicePropertyScopeInput
                 )
-                let activeOutputBufferChannelCounts = CoreAudioHAL.streamConfigurationChannelCounts(
-                    for: ioDeviceID,
-                    scope: kAudioDevicePropertyScopeOutput
+                let activeOutputBufferChannelCounts = hal.streamConfigurationChannelCounts(
+                    ioDeviceID,
+                    kAudioDevicePropertyScopeOutput
                 )
 
                 let layout = try InputMonitorLayout.resolve(
@@ -445,25 +506,13 @@ package final class CoreAudioInputMonitorBackend: InputMonitorBackend, Sendable 
                 let halTopology: InputMonitorHALLatencyTopology
                 if useAggregateDevice {
                     halTopology = .aggregateDevice(
-                        aggregate: CoreAudioHAL.deviceLatencyInfo(
-                            for: aggregateDeviceID,
-                            fallbackSampleRate: resolvedSampleRate
-                        ),
-                        inputDevice: CoreAudioHAL.deviceLatencyInfo(
-                            for: inputDevice.id,
-                            fallbackSampleRate: inputDevice.sampleRate
-                        ),
-                        outputDevice: CoreAudioHAL.deviceLatencyInfo(
-                            for: baseOutputDevice.id,
-                            fallbackSampleRate: baseOutputDevice.sampleRate
-                        )
+                        aggregate: hal.deviceLatencyInfo(aggregateDeviceID, resolvedSampleRate),
+                        inputDevice: hal.deviceLatencyInfo(inputDevice.id, inputDevice.sampleRate),
+                        outputDevice: hal.deviceLatencyInfo(baseOutputDevice.id, baseOutputDevice.sampleRate)
                     )
                 } else {
                     halTopology = .singleDevice(
-                        CoreAudioHAL.deviceLatencyInfo(
-                            for: ioDeviceID,
-                            fallbackSampleRate: resolvedSampleRate
-                        )
+                        hal.deviceLatencyInfo(ioDeviceID, resolvedSampleRate)
                     )
                 }
 
@@ -488,19 +537,17 @@ package final class CoreAudioInputMonitorBackend: InputMonitorBackend, Sendable 
                 )
                 renderContext = allocatedContext
 
-                var createdIOProcID: AudioDeviceIOProcID?
-                let ioProcStatus = AudioDeviceCreateIOProcID(
+                let (ioProcStatus, createdIOProcID) = hal.createIOProcID(
                     ioDeviceID,
                     inputMonitorIOProc,
-                    allocatedContext,
-                    &createdIOProcID
+                    allocatedContext
                 )
                 guard ioProcStatus == noErr, let createdIOProcID else {
                     throw InputMonitorError.ioProcCreationFailed(status: ioProcStatus)
                 }
                 ioProcID = createdIOProcID
 
-                let startStatus = AudioDeviceStart(ioDeviceID, createdIOProcID)
+                let startStatus = hal.startDevice(ioDeviceID, createdIOProcID)
                 guard startStatus == noErr else {
                     throw InputMonitorError.ioStartFailed(status: startStatus)
                 }
@@ -511,7 +558,7 @@ package final class CoreAudioInputMonitorBackend: InputMonitorBackend, Sendable 
                     uid: inputDevice.uid,
                     name: inputDevice.name,
                     inputChannelCount: inputTotalChannels,
-                    sampleRate: CoreAudioHAL.nominalSampleRate(for: inputDevice.id) ?? resolvedSampleRate,
+                    sampleRate: hal.nominalSampleRate(inputDevice.id) ?? resolvedSampleRate,
                     transportType: inputDevice.transportType,
                     isDefault: inputDevice.isDefault
                 )
@@ -535,7 +582,8 @@ package final class CoreAudioInputMonitorBackend: InputMonitorBackend, Sendable 
                     ioDeviceID: ioDeviceID,
                     aggregateDeviceID: aggregateDeviceID,
                     ioProcID: createdIOProcID,
-                    renderContext: allocatedContext
+                    renderContext: allocatedContext,
+                    hal: hal
                 )
             } catch {
                 rollback()
@@ -550,17 +598,17 @@ package final class CoreAudioInputMonitorBackend: InputMonitorBackend, Sendable 
         _ bufferSize: InputMonitorBufferSize,
         to deviceID: AudioDeviceID
     ) throws -> UInt32 {
-        if CoreAudioHAL.isBufferFrameSizeSettable(for: deviceID) {
+        if hal.isBufferFrameSizeSettable(deviceID) {
             do {
-                return try CoreAudioHAL.setBufferFrameSize(bufferSize, for: deviceID)
+                return try hal.setBufferFrameSize(bufferSize, deviceID)
             } catch AudioCaptureError.devicePropertyUnavailable(_, let status)
                 where status == OSStatus(kAudioHardwareUnsupportedOperationError)
                 || status == OSStatus(kAudioHardwareUnknownPropertyError)
             {
-                return CoreAudioHAL.bufferFrameSize(for: deviceID) ?? bufferSize.rawValue
+                return hal.bufferFrameSize(deviceID) ?? bufferSize.rawValue
             }
         }
-        return CoreAudioHAL.bufferFrameSize(for: deviceID) ?? bufferSize.rawValue
+        return hal.bufferFrameSize(deviceID) ?? bufferSize.rawValue
     }
 
     private func resolveInputFormat(
@@ -568,30 +616,30 @@ package final class CoreAudioInputMonitorBackend: InputMonitorBackend, Sendable 
         fallbackInputDeviceID: AudioDeviceID,
         leadingInputStreamCount: Int
     ) throws -> AudioStreamBasicDescription {
-        let streams = CoreAudioHAL.streamIDs(
-            for: ioDeviceID,
-            scope: kAudioDevicePropertyScopeInput
+        let streams = hal.streamIDs(
+            ioDeviceID,
+            kAudioDevicePropertyScopeInput
         )
         if leadingInputStreamCount >= 0,
             leadingInputStreamCount < streams.count,
-            let format = try? CoreAudioHAL.streamVirtualFormat(for: streams[leadingInputStreamCount])
+            let format = try? hal.streamVirtualFormat(streams[leadingInputStreamCount])
         {
             return format
         }
         if let lastStream = streams.last,
-            let format = try? CoreAudioHAL.streamVirtualFormat(for: lastStream)
+            let format = try? hal.streamVirtualFormat(lastStream)
         {
             return format
         }
-        if let format = try? CoreAudioHAL.deviceStreamFormat(
-            for: ioDeviceID,
-            scope: kAudioDevicePropertyScopeInput
+        if let format = try? hal.deviceStreamFormat(
+            ioDeviceID,
+            kAudioDevicePropertyScopeInput
         ) {
             return format
         }
-        return try CoreAudioHAL.deviceStreamFormat(
-            for: fallbackInputDeviceID,
-            scope: kAudioDevicePropertyScopeInput
+        return try hal.deviceStreamFormat(
+            fallbackInputDeviceID,
+            kAudioDevicePropertyScopeInput
         )
     }
 
@@ -599,24 +647,24 @@ package final class CoreAudioInputMonitorBackend: InputMonitorBackend, Sendable 
         ioDeviceID: AudioDeviceID,
         fallbackOutputDeviceID: AudioDeviceID
     ) throws -> AudioStreamBasicDescription {
-        let streams = CoreAudioHAL.streamIDs(
-            for: ioDeviceID,
-            scope: kAudioDevicePropertyScopeOutput
+        let streams = hal.streamIDs(
+            ioDeviceID,
+            kAudioDevicePropertyScopeOutput
         )
         if let firstStream = streams.first,
-            let format = try? CoreAudioHAL.streamVirtualFormat(for: firstStream)
+            let format = try? hal.streamVirtualFormat(firstStream)
         {
             return format
         }
-        if let format = try? CoreAudioHAL.deviceStreamFormat(
-            for: ioDeviceID,
-            scope: kAudioDevicePropertyScopeOutput
+        if let format = try? hal.deviceStreamFormat(
+            ioDeviceID,
+            kAudioDevicePropertyScopeOutput
         ) {
             return format
         }
-        return try CoreAudioHAL.deviceStreamFormat(
-            for: fallbackOutputDeviceID,
-            scope: kAudioDevicePropertyScopeOutput
+        return try hal.deviceStreamFormat(
+            fallbackOutputDeviceID,
+            kAudioDevicePropertyScopeOutput
         )
     }
 
@@ -652,6 +700,7 @@ package final class CoreAudioInputMonitorSession: InputMonitorSession, @unchecke
     private let controlStore: InputMonitorControlStore
     private let levelBox: InputMonitorLevelBox
     private let latencySnapshotBox: AtomicLatencySnapshotBox
+    private let hal: CoreAudioInputMonitorHAL
 
     private let lock = NSLock()
     private var ioDeviceID: AudioDeviceID
@@ -676,7 +725,8 @@ package final class CoreAudioInputMonitorSession: InputMonitorSession, @unchecke
         ioDeviceID: AudioDeviceID,
         aggregateDeviceID: AudioDeviceID,
         ioProcID: AudioDeviceIOProcID?,
-        renderContext: UnsafeMutablePointer<InputMonitorRenderContext>?
+        renderContext: UnsafeMutablePointer<InputMonitorRenderContext>?,
+        hal: CoreAudioInputMonitorHAL = .live
     ) {
         self.inputDevice = inputDevice
         self.outputDevice = outputDevice
@@ -690,6 +740,7 @@ package final class CoreAudioInputMonitorSession: InputMonitorSession, @unchecke
         self.aggregateDeviceID = aggregateDeviceID
         self.ioProcID = ioProcID
         self.renderContext = renderContext
+        self.hal = hal
     }
 
     deinit {
@@ -741,12 +792,12 @@ package final class CoreAudioInputMonitorSession: InputMonitorSession, @unchecke
 
         if let activeProcID, activeDeviceID != kAudioObjectUnknown {
             // AudioDeviceStop blocks until any in-flight IOProc callback completes.
-            AudioDeviceStop(activeDeviceID, activeProcID)
-            AudioDeviceDestroyIOProcID(activeDeviceID, activeProcID)
+            _ = hal.stopDevice(activeDeviceID, activeProcID)
+            _ = hal.destroyIOProcID(activeDeviceID, activeProcID)
         }
 
         if activeAggregateID != kAudioObjectUnknown {
-            AudioHardwareDestroyAggregateDevice(activeAggregateID)
+            _ = hal.destroyAggregateDevice(activeAggregateID)
         }
 
         if let activeContext {

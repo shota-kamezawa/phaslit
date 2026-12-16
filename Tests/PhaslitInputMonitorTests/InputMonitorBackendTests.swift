@@ -421,4 +421,513 @@ struct InputMonitorBackendTests {
             )
         }
     }
+
+    @Test("Starts single full-duplex device session directly without Aggregate Device and tears down cleanly")
+    func singleFullDuplexDeviceSessionLifecycle() throws {
+        let state = MockInputMonitorHALState()
+        let sharedDevice = AudioInputDevice(
+            id: 101,
+            uid: "Scarlett-2i2",
+            name: "Scarlett 2i2",
+            inputChannelCount: 2,
+            sampleRate: 48_000,
+            transportType: .usb
+        )
+        state.defaultOutput = AudioOutputDevice(
+            id: 101,
+            uid: "Scarlett-2i2",
+            name: "Scarlett 2i2",
+            sampleRate: 48_000,
+            transportType: .usb
+        )
+        state.aliveIDs = [101]
+        state.inputChannels[101] = [2]
+        state.outputChannels[101] = [2]
+        state.inputStreamIDs[101] = [501]
+        state.outputStreamIDs[101] = [502]
+        state.streamFormats[501] = MockInputMonitorHALState.makeASBD(rate: 48_000, channels: 2)
+        state.streamFormats[502] = MockInputMonitorHALState.makeASBD(rate: 48_000, channels: 2)
+        state.settableBufferDevices = [101]
+        state.setBufferReturn = 64
+
+        let backend = CoreAudioInputMonitorBackend(hal: state.hal)
+        let session = try backend.startSession(
+            inputDevice: sharedDevice,
+            bufferSize: .frames64,
+            controlStore: InputMonitorControlStore()
+        )
+
+        #expect(!session.isAggregateDevice)
+        #expect(session.actualBufferFrameSize == 64)
+        #expect(session.inputDevice.id == 101)
+        #expect(session.outputDevice.id == 101)
+        #expect(state.events == ["createIOProc:101", "startDevice:101"])
+
+        let metrics = try #require(session.latencyMetrics)
+        #expect(!metrics.isAggregateDevice)
+        #expect(!metrics.isMeasured)
+
+        session.teardown()
+        session.teardown()
+        #expect(
+            state.events == [
+                "createIOProc:101",
+                "startDevice:101",
+                "stopDevice:101",
+                "destroyIOProc:101",
+            ]
+        )
+    }
+
+    @Test("Starts Private Aggregate Device for distinct devices, resolves multi-stage formats, and tears down in order")
+    func crossDeviceAggregateSessionAndFormatFallbacks() throws {
+        let state = MockInputMonitorHALState()
+        let inputDevice = AudioInputDevice(
+            id: 201,
+            uid: "USB-Guitar-In",
+            name: "USB Guitar",
+            inputChannelCount: 2,
+            sampleRate: 48_000,
+            transportType: .usb
+        )
+        state.defaultOutput = AudioOutputDevice(
+            id: 202,
+            uid: "BuiltInSpeakers",
+            name: "Built-in Speakers",
+            sampleRate: 48_000,
+            transportType: .builtIn
+        )
+        state.aliveIDs = [201, 202, 300]
+        state.inputChannels[201] = [2]
+        state.inputChannels[202] = [1]  // leading mic buffer on output device
+        state.inputChannels[300] = [1, 2]
+        state.outputChannels[202] = [2]
+        state.outputChannels[300] = [2]
+        state.inputStreamIDs[202] = [600]  // leadingInputStreamCount = 1
+        state.inputStreamIDs[300] = [600, 601]
+        state.streamFormats[601] = MockInputMonitorHALState.makeASBD(rate: 48_000, channels: 2)
+        // Output format falls back: aggregate streams empty -> aggregate deviceStreamFormat missing -> base output.
+        state.outputStreamIDs[300] = []
+        state.deviceOutputFormats[202] = MockInputMonitorHALState.makeASBD(rate: 48_000, channels: 2)
+
+        // Absorb UnsupportedOperationError when setting buffer size and fall back to read value.
+        state.settableBufferDevices = [300]
+        state.setBufferError = AudioCaptureError.devicePropertyUnavailable(
+            property: "bufferFrameSize",
+            status: OSStatus(kAudioHardwareUnsupportedOperationError)
+        )
+        state.readBufferFrameSize[300] = 256
+
+        let backend = CoreAudioInputMonitorBackend(hal: state.hal)
+        let session = try backend.startSession(
+            inputDevice: inputDevice,
+            bufferSize: .frames128,
+            controlStore: InputMonitorControlStore()
+        )
+
+        #expect(session.isAggregateDevice)
+        #expect(session.actualBufferFrameSize == 256)
+        #expect(
+            state.events == [
+                "createAggregate",
+                "createIOProc:300",
+                "startDevice:300",
+            ]
+        )
+
+        session.teardown()
+        #expect(
+            state.events == [
+                "createAggregate",
+                "createIOProc:300",
+                "startDevice:300",
+                "stopDevice:300",
+                "destroyIOProc:300",
+                "destroyAggregate:300",
+            ]
+        )
+    }
+
+    @Test("Exercises input/output format fallbacks and buffer size non-settable / error paths")
+    func formatAndBufferSizeFallbacks() throws {
+        // 1. Non-settable buffer size -> falls back to requested rawValue when read returns nil.
+        //    Input format falls back to lastStream -> ioDevice deviceStreamFormat -> fallbackInputDevice.
+        //    Output format falls back to ioDevice deviceStreamFormat.
+        let state = MockInputMonitorHALState()
+        let inputDevice = AudioInputDevice(
+            id: 201,
+            uid: "InUID",
+            name: "Input",
+            inputChannelCount: 2,
+            sampleRate: 48_000,
+            transportType: .usb
+        )
+        state.defaultOutput = AudioOutputDevice(
+            id: 202,
+            uid: "OutUID",
+            name: "Output",
+            sampleRate: 48_000
+        )
+        state.aliveIDs = [201, 202, 300]
+        state.inputChannels[201] = [2]
+        state.inputChannels[300] = [2]
+        state.outputChannels[202] = [2]
+        state.outputChannels[300] = [2]
+        state.inputStreamIDs[300] = []
+        state.deviceInputFormats[201] = MockInputMonitorHALState.makeASBD(rate: 48_000, channels: 2)
+        state.outputStreamIDs[300] = []
+        state.deviceOutputFormats[300] = MockInputMonitorHALState.makeASBD(rate: 48_000, channels: 2)
+
+        let backend = CoreAudioInputMonitorBackend(hal: state.hal)
+        let session = try backend.startSession(
+            inputDevice: inputDevice,
+            bufferSize: .frames128,
+            controlStore: InputMonitorControlStore()
+        )
+        #expect(session.actualBufferFrameSize == 128)
+        session.teardown()
+
+        // 2. Input format falls back to lastStream when leadingInputStreamCount exceeds stream count,
+        //    and also tests ioDevice deviceStreamFormat.
+        let stateLastStream = MockInputMonitorHALState()
+        stateLastStream.defaultOutput = state.defaultOutput
+        stateLastStream.aliveIDs = [201, 202, 300]
+        stateLastStream.inputChannels[201] = [2]
+        stateLastStream.inputChannels[300] = [2]
+        stateLastStream.outputChannels[202] = [2]
+        stateLastStream.outputChannels[300] = [2]
+        stateLastStream.inputStreamIDs[202] = [701, 702]  // leading = 2
+        stateLastStream.inputStreamIDs[300] = [703]  // count = 1 < leading -> uses streams.last
+        stateLastStream.streamFormats[703] = MockInputMonitorHALState.makeASBD(rate: 48_000, channels: 2)
+        stateLastStream.outputStreamIDs[300] = [704]
+        stateLastStream.streamFormats[704] = MockInputMonitorHALState.makeASBD(rate: 48_000, channels: 2)
+
+        let sessionLast = try CoreAudioInputMonitorBackend(hal: stateLastStream.hal).startSession(
+            inputDevice: inputDevice,
+            bufferSize: .frames64,
+            controlStore: InputMonitorControlStore()
+        )
+        sessionLast.teardown()
+
+        // 3. Input format via ioDevice deviceStreamFormat + UnknownProperty buffer error absorption.
+        let stateDeviceFormat = MockInputMonitorHALState()
+        stateDeviceFormat.defaultOutput = state.defaultOutput
+        stateDeviceFormat.aliveIDs = [201, 202, 300]
+        stateDeviceFormat.inputChannels[201] = [2]
+        stateDeviceFormat.inputChannels[300] = [2]
+        stateDeviceFormat.outputChannels[202] = [2]
+        stateDeviceFormat.outputChannels[300] = [2]
+        stateDeviceFormat.deviceInputFormats[300] = MockInputMonitorHALState.makeASBD(rate: 48_000, channels: 2)
+        stateDeviceFormat.deviceOutputFormats[300] = MockInputMonitorHALState.makeASBD(rate: 48_000, channels: 2)
+        stateDeviceFormat.settableBufferDevices = [300]
+        stateDeviceFormat.setBufferError = AudioCaptureError.devicePropertyUnavailable(
+            property: "bufferFrameSize",
+            status: OSStatus(kAudioHardwareUnknownPropertyError)
+        )
+        let sessionDevFmt = try CoreAudioInputMonitorBackend(hal: stateDeviceFormat.hal).startSession(
+            inputDevice: inputDevice,
+            bufferSize: .frames256,
+            controlStore: InputMonitorControlStore()
+        )
+        #expect(sessionDevFmt.actualBufferFrameSize == 256)
+        sessionDevFmt.teardown()
+    }
+
+    @Test("Validates device preconditions and rolls back aggregate, IOProc, and context on startup failures")
+    func validationErrorsAndReverseRollbacks() {
+        let inputDevice = AudioInputDevice(
+            id: 201,
+            uid: "InUID",
+            name: "USB Mic",
+            inputChannelCount: 2,
+            sampleRate: 48_000,
+            transportType: .usb
+        )
+        let outputDevice = AudioOutputDevice(
+            id: 202,
+            uid: "OutUID",
+            name: "Speakers",
+            sampleRate: 48_000
+        )
+
+        // 1. Default output lookup fails
+        do {
+            let state = MockInputMonitorHALState()
+            state.aliveIDs = [201]
+            state.defaultOutputError = AudioCaptureError.noDefaultOutputDevice
+            #expect(throws: InputMonitorError.noDefaultOutputDevice) {
+                _ = try CoreAudioInputMonitorBackend(hal: state.hal).startSession(
+                    inputDevice: inputDevice,
+                    bufferSize: .frames128,
+                    controlStore: InputMonitorControlStore()
+                )
+            }
+        }
+
+        // 2. Output device dead
+        do {
+            let state = MockInputMonitorHALState()
+            state.defaultOutput = outputDevice
+            state.aliveIDs = [201]
+            #expect(throws: InputMonitorError.outputDeviceUnavailable(name: "Speakers")) {
+                _ = try CoreAudioInputMonitorBackend(hal: state.hal).startSession(
+                    inputDevice: inputDevice,
+                    bufferSize: .frames128,
+                    controlStore: InputMonitorControlStore()
+                )
+            }
+        }
+
+        // 3. Input 0 channels / Output 0 channels
+        do {
+            let state = MockInputMonitorHALState()
+            state.defaultOutput = outputDevice
+            state.aliveIDs = [201, 202]
+            state.inputChannels[201] = []
+            #expect(throws: InputMonitorError.inputDeviceUnavailable(name: "USB Mic")) {
+                _ = try CoreAudioInputMonitorBackend(hal: state.hal).startSession(
+                    inputDevice: inputDevice,
+                    bufferSize: .frames128,
+                    controlStore: InputMonitorControlStore()
+                )
+            }
+
+            state.inputChannels[201] = [2]
+            state.outputChannels[202] = []
+            #expect(throws: InputMonitorError.outputDeviceUnavailable(name: "Speakers")) {
+                _ = try CoreAudioInputMonitorBackend(hal: state.hal).startSession(
+                    inputDevice: inputDevice,
+                    bufferSize: .frames128,
+                    controlStore: InputMonitorControlStore()
+                )
+            }
+        }
+
+        // 4. Aggregate creation failure
+        do {
+            let state = MockInputMonitorHALState()
+            state.defaultOutput = outputDevice
+            state.aliveIDs = [201, 202]
+            state.inputChannels[201] = [2]
+            state.outputChannels[202] = [2]
+            state.createAggregateResult = (OSStatus(-10851), kAudioObjectUnknown)
+            #expect(throws: InputMonitorError.aggregateDeviceCreationFailed(status: OSStatus(-10851))) {
+                _ = try CoreAudioInputMonitorBackend(hal: state.hal).startSession(
+                    inputDevice: inputDevice,
+                    bufferSize: .frames128,
+                    controlStore: InputMonitorControlStore()
+                )
+            }
+            #expect(state.events == ["createAggregate"])
+        }
+
+        // 5. Unhandled buffer size error -> destroys aggregate
+        do {
+            let state = MockInputMonitorHALState()
+            state.defaultOutput = outputDevice
+            state.aliveIDs = [201, 202, 300]
+            state.inputChannels[201] = [2]
+            state.outputChannels[202] = [2]
+            state.settableBufferDevices = [300]
+            state.setBufferError = AudioCaptureError.devicePropertyUnavailable(property: "buf", status: -50)
+            #expect(throws: InputMonitorError.devicePropertyUnavailable(property: "buf", status: -50)) {
+                _ = try CoreAudioInputMonitorBackend(hal: state.hal).startSession(
+                    inputDevice: inputDevice,
+                    bufferSize: .frames128,
+                    controlStore: InputMonitorControlStore()
+                )
+            }
+            #expect(state.events == ["createAggregate", "destroyAggregate:300"])
+        }
+
+        // 6. Invalid resolved sample rate (0 Hz) -> destroys aggregate
+        do {
+            let state = MockInputMonitorHALState()
+            state.defaultOutput = AudioOutputDevice(id: 202, uid: "OutUID", name: "Speakers", sampleRate: 0)
+            state.aliveIDs = [201, 202, 300]
+            state.inputChannels[201] = [2]
+            state.outputChannels[202] = [2]
+            state.deviceInputFormats[300] = MockInputMonitorHALState.makeASBD(rate: 0, channels: 2)
+            state.deviceOutputFormats[300] = MockInputMonitorHALState.makeASBD(rate: 0, channels: 2)
+            #expect(throws: InputMonitorError.self) {
+                _ = try CoreAudioInputMonitorBackend(hal: state.hal).startSession(
+                    inputDevice: inputDevice,
+                    bufferSize: .frames128,
+                    controlStore: InputMonitorControlStore()
+                )
+            }
+            #expect(state.events == ["createAggregate", "destroyAggregate:300"])
+        }
+
+        // 7. IOProc creation failure -> deallocates renderContext + destroys aggregate
+        do {
+            let state = MockInputMonitorHALState()
+            state.defaultOutput = outputDevice
+            state.aliveIDs = [201, 202, 300]
+            state.inputChannels[201] = [2]
+            state.inputChannels[300] = [2]
+            state.outputChannels[202] = [2]
+            state.outputChannels[300] = [2]
+            state.deviceInputFormats[300] = MockInputMonitorHALState.makeASBD(rate: 48_000, channels: 2)
+            state.deviceOutputFormats[300] = MockInputMonitorHALState.makeASBD(rate: 48_000, channels: 2)
+            state.createIOProcStatus = OSStatus(-50)
+            #expect(throws: InputMonitorError.ioProcCreationFailed(status: OSStatus(-50))) {
+                _ = try CoreAudioInputMonitorBackend(hal: state.hal).startSession(
+                    inputDevice: inputDevice,
+                    bufferSize: .frames128,
+                    controlStore: InputMonitorControlStore()
+                )
+            }
+            #expect(state.events == ["createAggregate", "createIOProc:300", "destroyAggregate:300"])
+        }
+
+        // 8. AudioDeviceStart failure -> destroys IOProc + aggregate + renderContext
+        do {
+            let state = MockInputMonitorHALState()
+            state.defaultOutput = outputDevice
+            state.aliveIDs = [201, 202, 300]
+            state.inputChannels[201] = [2]
+            state.inputChannels[300] = [2]
+            state.outputChannels[202] = [2]
+            state.outputChannels[300] = [2]
+            state.deviceInputFormats[300] = MockInputMonitorHALState.makeASBD(rate: 48_000, channels: 2)
+            state.deviceOutputFormats[300] = MockInputMonitorHALState.makeASBD(rate: 48_000, channels: 2)
+            state.startDeviceStatus = OSStatus(-10863)
+            #expect(throws: InputMonitorError.ioStartFailed(status: OSStatus(-10863))) {
+                _ = try CoreAudioInputMonitorBackend(hal: state.hal).startSession(
+                    inputDevice: inputDevice,
+                    bufferSize: .frames128,
+                    controlStore: InputMonitorControlStore()
+                )
+            }
+            #expect(
+                state.events == [
+                    "createAggregate",
+                    "createIOProc:300",
+                    "startDevice:300",
+                    "destroyIOProc:300",
+                    "destroyAggregate:300",
+                ]
+            )
+        }
+    }
+}
+
+private final class MockInputMonitorHALState: @unchecked Sendable {
+    var aliveIDs: Set<AudioDeviceID> = []
+    var defaultOutput = AudioOutputDevice(id: 202, uid: "OutUID", name: "Speakers", sampleRate: 48_000)
+    var defaultOutputError: Error?
+    var inputChannels: [AudioDeviceID: [Int]] = [:]
+    var outputChannels: [AudioDeviceID: [Int]] = [:]
+    var inputStreamIDs: [AudioDeviceID: [AudioStreamID]] = [:]
+    var outputStreamIDs: [AudioDeviceID: [AudioStreamID]] = [:]
+    var nominalRates: [AudioDeviceID: Double] = [:]
+    var settableBufferDevices: Set<AudioDeviceID> = []
+    var setBufferReturn: UInt32 = 128
+    var setBufferError: Error?
+    var readBufferFrameSize: [AudioDeviceID: UInt32] = [:]
+    var streamFormats: [AudioStreamID: AudioStreamBasicDescription] = [:]
+    var deviceInputFormats: [AudioDeviceID: AudioStreamBasicDescription] = [:]
+    var deviceOutputFormats: [AudioDeviceID: AudioStreamBasicDescription] = [:]
+    var createAggregateResult: (OSStatus, AudioDeviceID) = (noErr, 300)
+    var createIOProcStatus: OSStatus = noErr
+    var startDeviceStatus: OSStatus = noErr
+    var events: [String] = []
+
+    static func makeASBD(rate: Double, channels: UInt32) -> AudioStreamBasicDescription {
+        AudioStreamBasicDescription(
+            mSampleRate: rate,
+            mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
+            mBytesPerPacket: 4 * channels,
+            mFramesPerPacket: 1,
+            mBytesPerFrame: 4 * channels,
+            mChannelsPerFrame: channels,
+            mBitsPerChannel: 32,
+            mReserved: 0
+        )
+    }
+
+    var hal: CoreAudioInputMonitorHAL {
+        CoreAudioInputMonitorHAL(
+            isDeviceAlive: { self.aliveIDs.contains($0) },
+            defaultOutputDevice: {
+                if let error = self.defaultOutputError {
+                    throw error
+                }
+                return self.defaultOutput
+            },
+            streamConfigurationChannelCounts: { deviceID, scope in
+                scope == kAudioDevicePropertyScopeInput
+                    ? (self.inputChannels[deviceID] ?? [])
+                    : (self.outputChannels[deviceID] ?? [])
+            },
+            streamIDs: { deviceID, scope in
+                scope == kAudioDevicePropertyScopeInput
+                    ? (self.inputStreamIDs[deviceID] ?? [])
+                    : (self.outputStreamIDs[deviceID] ?? [])
+            },
+            nominalSampleRate: { self.nominalRates[$0] },
+            isBufferFrameSizeSettable: { self.settableBufferDevices.contains($0) },
+            setBufferFrameSize: { _, _ in
+                if let error = self.setBufferError {
+                    throw error
+                }
+                return self.setBufferReturn
+            },
+            bufferFrameSize: { self.readBufferFrameSize[$0] },
+            streamVirtualFormat: { streamID in
+                if let format = self.streamFormats[streamID] {
+                    return format
+                }
+                throw AudioCaptureError.devicePropertyUnavailable(property: "streamVirtualFormat", status: -50)
+            },
+            deviceStreamFormat: { deviceID, scope in
+                let table = scope == kAudioDevicePropertyScopeInput ? self.deviceInputFormats : self.deviceOutputFormats
+                if let format = table[deviceID] {
+                    return format
+                }
+                throw AudioCaptureError.devicePropertyUnavailable(property: "deviceStreamFormat", status: -50)
+            },
+            deviceLatencyInfo: { _, fallbackSampleRate in
+                CoreAudioDeviceLatencyInfo(
+                    sampleRate: fallbackSampleRate,
+                    bufferFrameSize: 128,
+                    inputDeviceLatency: 32,
+                    inputSafetyOffset: 16,
+                    inputStreamLatency: 8,
+                    outputDeviceLatency: 48,
+                    outputSafetyOffset: 16,
+                    outputStreamLatency: 12
+                )
+            },
+            createAggregateDevice: { _ in
+                self.events.append("createAggregate")
+                return self.createAggregateResult
+            },
+            destroyAggregateDevice: { deviceID in
+                self.events.append("destroyAggregate:\(deviceID)")
+                return noErr
+            },
+            createIOProcID: { deviceID, ioProc, _ in
+                self.events.append("createIOProc:\(deviceID)")
+                guard self.createIOProcStatus == noErr else {
+                    return (self.createIOProcStatus, nil)
+                }
+                return (noErr, ioProc)
+            },
+            destroyIOProcID: { deviceID, _ in
+                self.events.append("destroyIOProc:\(deviceID)")
+                return noErr
+            },
+            startDevice: { deviceID, _ in
+                self.events.append("startDevice:\(deviceID)")
+                return self.startDeviceStatus
+            },
+            stopDevice: { deviceID, _ in
+                self.events.append("stopDevice:\(deviceID)")
+                return noErr
+            }
+        )
+    }
 }
