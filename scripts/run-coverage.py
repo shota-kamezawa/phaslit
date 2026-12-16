@@ -715,11 +715,11 @@ def main(
     resolved_root = (
         Path(__file__).resolve().parent.parent if root_dir is None else root_dir
     )
-    run_tests_script = resolved_root / "scripts" / "run-tests.sh"
+    run_tests_script = resolved_root / "scripts" / "run-tests.py"
 
     try:
         proc = subprocess.run(
-            [str(run_tests_script), "--show-codecov-path"],
+            [sys.executable, str(run_tests_script), "--show-codecov-path"],
             check=True,
             capture_output=True,
             text=True,
@@ -738,6 +738,7 @@ def main(
         # Swift 6.3 and earlier (native SwiftPM) do not pass coverage instrumentation
         # flags to C/Clang targets such as CPhaslitAtomics under --enable-code-coverage.
         test_cmd = [
+            sys.executable,
             str(run_tests_script),
             "--enable-code-coverage",
             *CLANG_COVERAGE_FLAGS,

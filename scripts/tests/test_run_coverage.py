@@ -358,10 +358,10 @@ class MainIntegrationTests(unittest.TestCase):
             encoding="utf-8",
         )
 
-        # Stub scripts/run-tests.sh that returns codecov_json path
-        run_tests_stub = scripts_dir / "run-tests.sh"
+        # Stub scripts/run-tests.py that returns codecov_json path
+        run_tests_stub = scripts_dir / "run-tests.py"
         run_tests_stub.write_text(
-            f"#!/usr/bin/env bash\necho '{codecov_json}'\n",
+            f"#!/usr/bin/env python3\nprint({str(codecov_json)!r})\n",
             encoding="utf-8",
         )
         run_tests_stub.chmod(run_tests_stub.stat().st_mode | stat.S_IXUSR)
@@ -489,17 +489,16 @@ class MainIntegrationTests(unittest.TestCase):
             codecov_json = root / ".build/debug/codecov/Phaslit.json"
             payload_backup = codecov_json.read_text(encoding="utf-8")
 
-            run_tests_stub = root / "scripts/run-tests.sh"
+            run_tests_stub = root / "scripts/run-tests.py"
             run_tests_stub.write_text(
-                "#!/usr/bin/env bash\n"
-                "if [[ \"$1\" == \"--show-codecov-path\" ]]; then\n"
-                f"  echo '{codecov_json}'\n"
-                "  exit 0\n"
-                "fi\n"
-                f"printf '%s\\n' \"$@\" > '{args_log}'\n"
-                f"cat <<'JSON' > '{codecov_json}'\n"
-                f"{payload_backup}\n"
-                "JSON\n",
+                "#!/usr/bin/env python3\n"
+                "import sys\n"
+                "from pathlib import Path\n"
+                "if len(sys.argv) > 1 and sys.argv[1] == '--show-codecov-path':\n"
+                f"    print({str(codecov_json)!r})\n"
+                "    raise SystemExit(0)\n"
+                f"Path({str(args_log)!r}).write_text('\\n'.join(sys.argv[1:]) + '\\n', encoding='utf-8')\n"
+                f"Path({str(codecov_json)!r}).write_text({payload_backup!r}, encoding='utf-8')\n",
                 encoding="utf-8",
             )
             run_tests_stub.chmod(run_tests_stub.stat().st_mode | stat.S_IXUSR)

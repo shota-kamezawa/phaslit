@@ -82,10 +82,7 @@ jobs:
 
       - name: Inspect Swift version
         id: swift-version
-        run: |
-          swift --version
-          VERSION_HASH="$(swift --version | shasum -a 256 | awk '{print $1}')"
-          echo "hash=${VERSION_HASH}" >> "${GITHUB_OUTPUT}"
+        run: python3 scripts/ci-helpers.py swift-version-hash
 
       - name: Verify architecture against SwiftPM manifest
         run: mise run --skip-tools check:arch --dump-package
