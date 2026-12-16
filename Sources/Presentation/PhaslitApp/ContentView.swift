@@ -285,6 +285,15 @@ struct ContentView: View {
     }
 
     private func handleFileDrop(_ providers: [NSItemProvider]) -> Bool {
+        Self.handleFileDrop(providers) { url in
+            viewModel.loadAudioFile(at: url)
+        }
+    }
+
+    internal static func handleFileDrop(
+        _ providers: [NSItemProvider],
+        onLoadURL: @escaping @MainActor (URL) -> Void
+    ) -> Bool {
         guard let provider = providers.first(where: { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) })
         else {
             return false
@@ -294,7 +303,7 @@ struct ContentView: View {
                 return
             }
             Task { @MainActor in
-                viewModel.loadAudioFile(at: url)
+                onLoadURL(url)
             }
         }
         return true

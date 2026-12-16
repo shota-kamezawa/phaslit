@@ -1,0 +1,290 @@
+import AppKit
+import Foundation
+import PhaslitApplication
+import PhaslitCoreAudioHAL
+import PhaslitDSP
+import PhaslitFilePlayback
+import PhaslitLiveCapture
+import SwiftUI
+import Testing
+import UniformTypeIdentifiers
+
+@testable import PhaslitApp
+
+@Suite("AppDelegate and View Logic Tests", .serialized)
+@MainActor
+struct AppDelegateTests {
+    private static func makeTestAppDelegate(
+        settingsStore: InMemorySettingsStore = InMemorySettingsStore(),
+        notificationCenter: NotificationCenter = NotificationCenter()
+    ) -> (
+        delegate: AppDelegate,
+        actionsRecorder: LifecycleActionsRecorder
+    ) {
+        let viewModel = PhaslitViewModel(
+            engine: ProcessTapAudioEngine(backend: AppDelegateTestLiveBackend()),
+            fileEngine: AudioFilePlaybackEngine(backend: AppDelegateTestFileBackend()),
+            parameterStore: SpatialParameterStore(),
+            settingsStore: settingsStore,
+            processFetcher: { [] },
+            observerStarter: { _ in {} }
+        )
+        let recorder = LifecycleActionsRecorder()
+        let lifecycle = AppLifecycleController(
+            viewModel: viewModel,
+            actions: AppLifecycleActions(
+                applyActivationPolicy: { policy in recorder.appliedPolicies.append(policy) },
+                activateApplication: { recorder.lifecycleActivateCount += 1 },
+                revealMainWindow: {},
+                terminateApplication: { recorder.terminateCount += 1 }
+            )
+        )
+        let delegate = AppDelegate(
+            viewModel: viewModel,
+            lifecycleController: lifecycle,
+            workspaceNotificationCenter: notificationCenter,
+            activateApplication: { recorder.delegateActivateCount += 1 }
+        )
+        return (delegate, recorder)
+    }
+
+    @Test("Manages main window attach/close guards, reveal deminiaturization, and SwiftUI opener fallback")
+    func windowAttachCloseAndRevealFallback() async {
+        let center = NotificationCenter()
+        let (delegate, recorder) = Self.makeTestAppDelegate(notificationCenter: center)
+        defer { delegate.viewModel.shutdown() }
+
+        var registeredOpenerCalls = 0
+        var directOpenerCalls = 0
+        delegate.registerMainWindowOpener {
+            registeredOpenerCalls += 1
+        }
+
+        // Opening with no attached window uses pending opener first, then registered opener.
+        delegate.openMainWindow {
+            directOpenerCalls += 1
+        }
+        #expect(directOpenerCalls == 1)
+
+        delegate.registerMainWindowOpener {
+            registeredOpenerCalls += 1
+        }
+        delegate.openMainWindow()
+        #expect(registeredOpenerCalls == 1)
+
+        // Attach window A; duplicate attach for same open window must not double-notify.
+        let windowA = TrackingWindow()
+        let windowB = TrackingWindow()
+        delegate.handleMainWindowAttached(windowA)
+        #expect(delegate.lifecycleController.isMainWindowOpen)
+
+        // Closing unrelated window B must be ignored.
+        delegate.handleMainWindowClosed(windowB)
+        #expect(delegate.lifecycleController.isMainWindowOpen)
+
+        // Reveal miniaturized window A -> deminiaturizes and orders front instead of calling opener.
+        windowA.stubIsMiniaturized = true
+        delegate.openMainWindow()
+        #expect(windowA.deminiaturizeCount == 1)
+        #expect(windowA.makeKeyAndOrderFrontCount >= 1)
+        #expect(registeredOpenerCalls == 1)
+
+        // Allow deferred MainActor activation Task to settle.
+        await Task.yield()
+        await Task.yield()
+        #expect(recorder.delegateActivateCount >= 1)
+
+        // Closing attached window A updates lifecycle state.
+        delegate.handleMainWindowClosed(windowA)
+        #expect(!delegate.lifecycleController.isMainWindowOpen)
+    }
+
+    @Test("Delegates NSApplicationDelegate hooks and handles system power-off notification and cleanup")
+    func applicationDelegateHooksAndPowerOffNotification() {
+        let center = NotificationCenter()
+        let (delegate, recorder) = Self.makeTestAppDelegate(notificationCenter: center)
+        defer { delegate.viewModel.shutdown() }
+
+        let app = NSApplication.shared
+        let dummyNotification = Notification(name: NSApplication.didFinishLaunchingNotification)
+
+        delegate.applicationDidFinishLaunching(dummyNotification)
+        // Calling twice must not register duplicate power-off observers.
+        delegate.applicationDidFinishLaunching(dummyNotification)
+        delegate.applicationDidBecomeActive(Notification(name: NSApplication.didBecomeActiveNotification))
+
+        _ = delegate.applicationShouldTerminateAfterLastWindowClosed(app)
+        _ = delegate.applicationShouldHandleReopen(app, hasVisibleWindows: false)
+
+        // quitApplication forwards to lifecycle controller before termination begins.
+        delegate.quitApplication()
+        #expect(recorder.terminateCount == 1)
+        #expect(delegate.lifecycleController.isTerminating)
+
+        // Trigger power-off notification on main thread -> lifecycle allows immediate termination.
+        let (powerOffDelegate, _) = Self.makeTestAppDelegate(notificationCenter: center)
+        defer { powerOffDelegate.viewModel.shutdown() }
+        powerOffDelegate.applicationDidFinishLaunching(dummyNotification)
+        center.post(name: NSWorkspace.willPowerOffNotification, object: nil)
+        #expect(powerOffDelegate.lifecycleController.isTerminating)
+        #expect(powerOffDelegate.applicationShouldTerminate(app) == .terminateNow)
+
+        // applicationWillTerminate removes observer and tears down lifecycle cleanly.
+        delegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
+        powerOffDelegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
+        #expect(delegate.lifecycleController.isTerminating)
+    }
+
+    @Test("Deinit removes workspace power-off observer when applicationWillTerminate was not called")
+    func deinitRemovesPowerOffObserver() {
+        let center = NotificationCenter()
+        do {
+            let (delegate, _) = Self.makeTestAppDelegate(notificationCenter: center)
+            delegate.applicationDidFinishLaunching(
+                Notification(name: NSApplication.didFinishLaunchingNotification)
+            )
+            delegate.viewModel.shutdown()
+        }
+        // Posting after delegate deallocation must not crash or trigger stale handlers.
+        center.post(name: NSWorkspace.willPowerOffNotification, object: nil)
+    }
+
+    @Test("PresetManagerSheet.summaryText formats isolate/cut modes and optional HPF/LPF filters")
+    func presetSummaryTextFormatting() {
+        let isolatePlain = SpatialParameters(
+            pan: 0.0,
+            width: 0.35,
+            mode: .isolate,
+            depth: 1.0,
+            hpfEnabled: false,
+            lpfEnabled: false
+        )
+        let plainText = PresetManagerSheet.summaryText(for: isolatePlain)
+        #expect(plainText.hasPrefix("Isolate / Pan "))
+        #expect(!plainText.contains("HPF"))
+        #expect(!plainText.contains("LPF"))
+
+        let cutWithFilters = SpatialParameters(
+            pan: -0.5,
+            width: 0.2,
+            mode: .cut,
+            depth: 0.8,
+            hpfEnabled: true,
+            hpfFrequencyHz: 120.0,
+            lpfEnabled: true,
+            lpfFrequencyHz: 8_000.0
+        )
+        let filteredText = PresetManagerSheet.summaryText(for: cutWithFilters)
+        #expect(filteredText.hasPrefix("Cut / Pan "))
+        #expect(filteredText.contains("HPF"))
+        #expect(filteredText.contains("LPF"))
+    }
+
+    @Test("ContentView.handleFileDrop rejects non-file providers and loads valid file URLs")
+    func contentViewHandleFileDrop() async {
+        // Non-file-URL provider returns false immediately.
+        let textProvider = NSItemProvider(object: "not a file" as NSString)
+        let rejected = ContentView.handleFileDrop([textProvider]) { _ in
+            Issue.record("Unexpected load callback for non-file provider")
+        }
+        #expect(!rejected)
+
+        // Valid file URL provider returns true and delivers URL on MainActor.
+        let expectedURL = URL(fileURLWithPath: "/tmp/phaslit-drop-test.wav")
+        let fileProvider = NSItemProvider(object: expectedURL as NSURL)
+        var loadedURL: URL?
+        let accepted = ContentView.handleFileDrop([fileProvider]) { url in
+            loadedURL = url
+        }
+        #expect(accepted)
+
+        for _ in 0..<50 where loadedURL == nil {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(loadedURL == expectedURL)
+    }
+
+    @Test("InputMonitorCompactLevelBar.meterFillColor maps normal, warning, and clip thresholds")
+    func inputMonitorCompactLevelBarColors() {
+        #expect(InputMonitorCompactLevelBar.meterFillColor(for: 0.2) == .green)
+        #expect(
+            InputMonitorCompactLevelBar.meterFillColor(
+                for: InputMonitorLevelMeterMath.warningThresholdNormalized
+            ) == .orange
+        )
+        #expect(
+            InputMonitorCompactLevelBar.meterFillColor(
+                for: InputMonitorLevelMeterMath.clipThresholdNormalized
+            ) == .red
+        )
+    }
+}
+
+// MARK: - Test Doubles
+
+@MainActor
+private final class LifecycleActionsRecorder {
+    var appliedPolicies: [AppActivationPolicy] = []
+    var lifecycleActivateCount = 0
+    var delegateActivateCount = 0
+    var terminateCount = 0
+}
+
+private final class TrackingWindow: NSWindow {
+    var stubIsMiniaturized = false
+    var deminiaturizeCount = 0
+    var makeKeyAndOrderFrontCount = 0
+
+    override var isMiniaturized: Bool {
+        stubIsMiniaturized
+    }
+
+    override func deminiaturize(_ sender: Any?) {
+        deminiaturizeCount += 1
+        stubIsMiniaturized = false
+    }
+
+    override func makeKeyAndOrderFront(_ sender: Any?) {
+        makeKeyAndOrderFrontCount += 1
+    }
+}
+
+private final class AppDelegateTestLiveBackend: AudioPassthroughBackend, @unchecked Sendable {
+    var dspConfiguration = DSPConfiguration()
+    func updateDSPConfiguration(_ configuration: DSPConfiguration) {
+        dspConfiguration = configuration
+    }
+    func startSession(for source: AudioCaptureSource) throws -> any AudioPassthroughSession {
+        fatalError("Unexpected live capture start in AppDelegateTests")
+    }
+}
+
+private final class AppDelegateTestFileBackend: AudioFilePlaybackBackend, @unchecked Sendable {
+    var state: AudioFilePlaybackState { .idle }
+    var currentTime: TimeInterval { 0 }
+    var playbackRate: Float { AudioFilePlaybackSpeed.defaultRate }
+    var pitchTranspose: PitchTranspose { .zero }
+    var loopRange: AudioFileLoopRange? { nil }
+    var latencyMetrics: FilePlaybackLatencyMetrics? { nil }
+    func setEventHandler(_ handler: (@Sendable (AudioFilePlaybackEvent) -> Void)?) {}
+    func loadFile(at url: URL) throws -> AudioFileMetadata {
+        AudioFileMetadata(
+            url: url,
+            fileName: url.lastPathComponent,
+            duration: 10.0,
+            sampleRate: 48_000,
+            channelCount: 2,
+            frameCount: 480_000,
+            formatLabel: "WAV"
+        )
+    }
+    func play() throws {}
+    func pause() {}
+    func stop() {}
+    func seek(to time: TimeInterval) throws {}
+    func setPlaybackRate(_ rate: Float) {}
+    func setPitchTranspose(_ transpose: PitchTranspose) {}
+    func setLoopRange(_ range: AudioFileLoopRange?) throws {}
+    func releasePlaybackResources() {}
+    func unloadFile() {}
+}

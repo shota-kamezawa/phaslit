@@ -217,7 +217,7 @@ private struct PresetNameEditorSheet: View {
 }
 
 /// Management sheet listing user presets (apply / rename / delete) and built-in presets.
-private struct PresetManagerSheet: View {
+internal struct PresetManagerSheet: View {
     @Bindable var viewModel: PhaslitViewModel
     @Bindable var uiState: PresetUIState
     let onClose: () -> Void
@@ -371,7 +371,7 @@ private struct PresetManagerSheet: View {
         )
     }
 
-    private static func summaryText(for parameters: SpatialParameters) -> String {
+    internal static func summaryText(for parameters: SpatialParameters) -> String {
         let modeText = parameters.mode == .isolate ? "Isolate" : "Cut"
         var parts: [String] = [
             modeText,
