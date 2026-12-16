@@ -186,7 +186,10 @@ package enum AudioProcessCatalog {
         return "Process \(descriptor.pid)"
     }
 
-    private static func readProcessName(for pid: pid_t) -> String? {
+    internal static func readProcessName(for pid: pid_t) -> String? {
+        guard pid > 0 else {
+            return nil
+        }
         var buffer = [CChar](repeating: 0, count: 256)
         let length = proc_name(pid, &buffer, UInt32(buffer.count))
         guard length > 0 else {
@@ -200,16 +203,31 @@ package enum AudioProcessCatalog {
 /// Observes Core Audio HAL process list changes and invokes a callback when processes appear or disappear.
 package final class AudioProcessListObserver: @unchecked Sendable {
     private let queue: DispatchQueue
+    private let listenerBackend: any HALPropertyListenerBackend
     private let onChange: @Sendable () -> Void
-    private var listenerBlock: AudioObjectPropertyListenerBlock?
+    private var listenerToken: HALPropertyListenerToken?
     private let lock = NSLock()
+    private var isStarting = false
     private var isObserving = false
 
-    package init(
+    package convenience init(
         queue: DispatchQueue = DispatchQueue(label: "io.github.shota-kamezawa.phaslit.process-list-observer"),
         onChange: @escaping @Sendable () -> Void
     ) {
+        self.init(
+            queue: queue,
+            listenerBackend: LiveHALPropertyListenerBackend(),
+            onChange: onChange
+        )
+    }
+
+    internal init(
+        queue: DispatchQueue = DispatchQueue(label: "io.github.shota-kamezawa.phaslit.process-list-observer"),
+        listenerBackend: any HALPropertyListenerBackend,
+        onChange: @escaping @Sendable () -> Void
+    ) {
         self.queue = queue
+        self.listenerBackend = listenerBackend
         self.onChange = onChange
     }
 
@@ -220,52 +238,64 @@ package final class AudioProcessListObserver: @unchecked Sendable {
     /// Starts observing HAL process object list notifications.
     package func start() {
         lock.lock()
-        defer { lock.unlock() }
-        guard !isObserving else {
+        guard !isObserving, !isStarting else {
+            lock.unlock()
             return
         }
+        isStarting = true
+        lock.unlock()
 
-        var address = AudioObjectPropertyAddress(
+        let address = AudioObjectPropertyAddress(
             mSelector: kAudioHardwarePropertyProcessObjectList,
             mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain
         )
-        let callback = onChange
-        let block: AudioObjectPropertyListenerBlock = { _, _ in
-            callback()
+        let token = listenerBackend.addListener(
+            objectID: AudioObjectID(kAudioObjectSystemObject),
+            address: address,
+            queue: queue
+        ) { [weak self] in
+            self?.handleChange()
         }
-        let status = AudioObjectAddPropertyListenerBlock(
-            AudioObjectID(kAudioObjectSystemObject),
-            &address,
-            queue,
-            block
-        )
-        if status == noErr {
-            listenerBlock = block
+
+        lock.lock()
+        guard isStarting else {
+            lock.unlock()
+            if let token {
+                listenerBackend.removeListener(token)
+            }
+            return
+        }
+        isStarting = false
+        if let token {
+            listenerToken = token
             isObserving = true
         }
+        lock.unlock()
     }
 
     /// Stops observing HAL process object list notifications.
     package func stop() {
         lock.lock()
-        defer { lock.unlock() }
-        guard isObserving, let block = listenerBlock else {
+        isStarting = false
+        guard isObserving, let token = listenerToken else {
+            lock.unlock()
             return
         }
-
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyProcessObjectList,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        AudioObjectRemovePropertyListenerBlock(
-            AudioObjectID(kAudioObjectSystemObject),
-            &address,
-            queue,
-            block
-        )
-        listenerBlock = nil
+        listenerToken = nil
         isObserving = false
+        lock.unlock()
+
+        listenerBackend.removeListener(token)
+    }
+
+    private func handleChange() {
+        lock.lock()
+        let observing = isObserving
+        lock.unlock()
+        guard observing else {
+            return
+        }
+        onChange()
     }
 }

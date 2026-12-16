@@ -178,8 +178,14 @@ package enum AudioInputDeviceCatalog {
 
     /// Fetches the current default audio input device, returning `nil` if no default input device is configured.
     package static func fetchDefaultInputDevice() throws -> AudioInputDevice? {
+        try fetchDefaultInputDevice(provider: { try CoreAudioHAL.defaultInputDevice() })
+    }
+
+    internal static func fetchDefaultInputDevice(
+        provider: () throws -> AudioInputDevice
+    ) throws -> AudioInputDevice? {
         do {
-            return try CoreAudioHAL.defaultInputDevice()
+            return try provider()
         } catch AudioCaptureError.noDefaultInputDevice {
             return nil
         }

@@ -9,7 +9,7 @@ import PhaslitDSP
 /// Holds pre-allocated, unmanaged references so the IO callback performs zero heap allocations,
 /// zero locks, and zero Swift ARC traffic. Ownership is released strictly after `AudioDeviceStop`
 /// completes in `CoreAudioPassthroughSession.teardown()` or setup rollback.
-private struct PassthroughRenderContext {
+internal struct PassthroughRenderContext {
     let layout: PassthroughLayout
     let sampleRate: Double
     let pipelineSlot: UnsafeMutablePointer<PhaslitAtomicPipelineSlot>
@@ -23,7 +23,7 @@ private struct PassthroughRenderContext {
 }
 
 /// C-compatible Core Audio IOProc callback executing on the real-time audio thread.
-private let passthroughIOProc: AudioDeviceIOProc = {
+internal let passthroughIOProc: AudioDeviceIOProc = {
     _, _, inInputData, inInputTime, outOutputData, inOutputTime, inClientData in
     guard let inClientData else {
         return noErr
@@ -75,11 +75,75 @@ private let passthroughIOProc: AudioDeviceIOProc = {
     return noErr
 }
 
+/// Injectable control-thread Core Audio HAL operations for deterministic unit testing.
+///
+/// Used exclusively on non-real-time setup and teardown paths; the real-time IOProc
+/// (`passthroughIOProc`) operates directly on pre-allocated unmanaged storage.
+internal struct CoreAudioPassthroughHAL: Sendable {
+    let defaultOutputDevice: @Sendable () throws -> AudioOutputDevice
+    let isDeviceAlive: @Sendable (AudioDeviceID) -> Bool
+    let streamConfigurationChannelCounts: @Sendable (AudioDeviceID, AudioObjectPropertyScope) -> [Int]
+    let translatePIDToProcessObject: @Sendable (pid_t) -> AudioObjectID?
+    let processObjectList: @Sendable () throws -> [AudioObjectID]
+    let processPID: @Sendable (AudioObjectID) -> pid_t?
+    let createProcessTap: @Sendable (CATapDescription) -> (OSStatus, AudioObjectID)
+    let destroyProcessTap: @Sendable (AudioObjectID) -> OSStatus
+    let tapUID: @Sendable (AudioObjectID) throws -> String
+    let tapFormat: @Sendable (AudioObjectID) throws -> AudioStreamBasicDescription
+    let createAggregateDevice: @Sendable (CFDictionary) -> (OSStatus, AudioDeviceID)
+    let destroyAggregateDevice: @Sendable (AudioDeviceID) -> OSStatus
+    let streamIDs: @Sendable (AudioDeviceID, AudioObjectPropertyScope) -> [AudioStreamID]
+    let streamVirtualFormat: @Sendable (AudioStreamID) throws -> AudioStreamBasicDescription
+    let deviceStreamFormat: @Sendable (AudioDeviceID, AudioObjectPropertyScope) throws -> AudioStreamBasicDescription
+    let deviceLatencyInfo: @Sendable (AudioDeviceID, Double) -> CoreAudioDeviceLatencyInfo
+    let createIOProcID:
+        @Sendable (AudioDeviceID, AudioDeviceIOProc, UnsafeMutableRawPointer?) -> (OSStatus, AudioDeviceIOProcID?)
+    let destroyIOProcID: @Sendable (AudioDeviceID, AudioDeviceIOProcID) -> OSStatus
+    let startDevice: @Sendable (AudioDeviceID, AudioDeviceIOProcID) -> OSStatus
+    let stopDevice: @Sendable (AudioDeviceID, AudioDeviceIOProcID) -> OSStatus
+
+    static let live = CoreAudioPassthroughHAL(
+        defaultOutputDevice: { try CoreAudioHAL.defaultOutputDevice() },
+        isDeviceAlive: { CoreAudioHAL.isDeviceAlive($0) },
+        streamConfigurationChannelCounts: { CoreAudioHAL.streamConfigurationChannelCounts(for: $0, scope: $1) },
+        translatePIDToProcessObject: { CoreAudioHAL.translatePIDToProcessObject($0) },
+        processObjectList: { try CoreAudioHAL.processObjectList() },
+        processPID: { CoreAudioHAL.processPID(for: $0) },
+        createProcessTap: { description in
+            var tapID = AudioObjectID(kAudioObjectUnknown)
+            let status = AudioHardwareCreateProcessTap(description, &tapID)
+            return (status, tapID)
+        },
+        destroyProcessTap: { AudioHardwareDestroyProcessTap($0) },
+        tapUID: { try CoreAudioHAL.tapUID(for: $0) },
+        tapFormat: { try CoreAudioHAL.tapFormat(for: $0) },
+        createAggregateDevice: { description in
+            var aggregateID = AudioDeviceID(kAudioObjectUnknown)
+            let status = AudioHardwareCreateAggregateDevice(description, &aggregateID)
+            return (status, aggregateID)
+        },
+        destroyAggregateDevice: { AudioHardwareDestroyAggregateDevice($0) },
+        streamIDs: { CoreAudioHAL.streamIDs(for: $0, scope: $1) },
+        streamVirtualFormat: { try CoreAudioHAL.streamVirtualFormat(for: $0) },
+        deviceStreamFormat: { try CoreAudioHAL.deviceStreamFormat(for: $0, scope: $1) },
+        deviceLatencyInfo: { CoreAudioHAL.deviceLatencyInfo(for: $0, fallbackSampleRate: $1) },
+        createIOProcID: { deviceID, ioProc, clientData in
+            var procID: AudioDeviceIOProcID?
+            let status = AudioDeviceCreateIOProcID(deviceID, ioProc, clientData, &procID)
+            return (status, procID)
+        },
+        destroyIOProcID: { AudioDeviceDestroyIOProcID($0, $1) },
+        startDevice: { AudioDeviceStart($0, $1) },
+        stopDevice: { AudioDeviceStop($0, $1) }
+    )
+}
+
 /// Live Core Audio Process Tap + Aggregate Device backend.
 package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unchecked Sendable {
     private let configLock = NSLock()
     private var currentDSPConfiguration: DSPConfiguration
     private let spectralProcessorFactory: @Sendable (DSPConfiguration, Double) -> (any StereoSpectralProcessor)?
+    private let hal: CoreAudioPassthroughHAL
     package let pitchShiftControlStore: PitchShiftControlStore
 
     package var dspConfiguration: DSPConfiguration {
@@ -92,24 +156,57 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
         pitchShiftControlStore.transpose
     }
 
-    package init(
+    package convenience init(
         dspConfiguration: DSPConfiguration = DSPConfiguration(),
         spectralProcessor: (any StereoSpectralProcessor)? = nil,
         pitchShiftControlStore: PitchShiftControlStore = PitchShiftControlStore()
     ) {
+        self.init(
+            dspConfiguration: dspConfiguration,
+            spectralProcessor: spectralProcessor,
+            pitchShiftControlStore: pitchShiftControlStore,
+            hal: .live
+        )
+    }
+
+    internal init(
+        dspConfiguration: DSPConfiguration = DSPConfiguration(),
+        spectralProcessor: (any StereoSpectralProcessor)? = nil,
+        pitchShiftControlStore: PitchShiftControlStore = PitchShiftControlStore(),
+        hal: CoreAudioPassthroughHAL
+    ) {
         self.currentDSPConfiguration = dspConfiguration
         self.spectralProcessorFactory = { _, _ in spectralProcessor }
         self.pitchShiftControlStore = pitchShiftControlStore
+        self.hal = hal
     }
 
     /// Creates a backend that constructs a fresh `SpatialIsolationProcessor` bound to
     /// `parameterStore` and optional `spectrumBuffer` for each capture session.
-    package init(
+    package convenience init(
         dspConfiguration: DSPConfiguration = DSPConfiguration(),
         parameterStore: SpatialParameterStore,
         smoothingFactor: Float = SpatialIsolationProcessor.defaultSmoothingFactor,
         spectrumBuffer: SpatialSpectrumBuffer? = nil,
         pitchShiftControlStore: PitchShiftControlStore = PitchShiftControlStore()
+    ) {
+        self.init(
+            dspConfiguration: dspConfiguration,
+            parameterStore: parameterStore,
+            smoothingFactor: smoothingFactor,
+            spectrumBuffer: spectrumBuffer,
+            pitchShiftControlStore: pitchShiftControlStore,
+            hal: .live
+        )
+    }
+
+    internal init(
+        dspConfiguration: DSPConfiguration = DSPConfiguration(),
+        parameterStore: SpatialParameterStore,
+        smoothingFactor: Float = SpatialIsolationProcessor.defaultSmoothingFactor,
+        spectrumBuffer: SpatialSpectrumBuffer? = nil,
+        pitchShiftControlStore: PitchShiftControlStore = PitchShiftControlStore(),
+        hal: CoreAudioPassthroughHAL
     ) {
         self.currentDSPConfiguration = dspConfiguration
         self.spectralProcessorFactory = { configuration, sampleRate in
@@ -128,6 +225,7 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
             )
         }
         self.pitchShiftControlStore = pitchShiftControlStore
+        self.hal = hal
     }
 
     package func updateDSPConfiguration(_ configuration: DSPConfiguration) {
@@ -161,19 +259,18 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
         let activeDSPConfig = dspConfiguration
 
         // Query default output device first (also ensures a HAL client connection exists for self-PID lookup).
-        let baseOutputDevice = try CoreAudioHAL.defaultOutputDevice()
-        guard CoreAudioHAL.isDeviceAlive(baseOutputDevice.id) else {
+        let baseOutputDevice = try hal.defaultOutputDevice()
+        guard hal.isDeviceAlive(baseOutputDevice.id) else {
             throw AudioCaptureError.outputDeviceUnavailable(name: baseOutputDevice.name)
         }
-        let outputDeviceInputBufferCount = CoreAudioHAL.streamConfigurationChannelCounts(
-            for: baseOutputDevice.id,
-            scope: kAudioDevicePropertyScopeInput
+        let outputDeviceInputBufferCount = hal.streamConfigurationChannelCounts(
+            baseOutputDevice.id,
+            kAudioDevicePropertyScopeInput
         ).count
 
         // Build and create the Process Tap.
         let tapDescription = try makeTapDescription(for: source)
-        var tapID = AudioObjectID(kAudioObjectUnknown)
-        let tapStatus = AudioHardwareCreateProcessTap(tapDescription, &tapID)
+        let (tapStatus, tapID) = hal.createProcessTap(tapDescription)
         guard tapStatus == noErr, tapID != kAudioObjectUnknown else {
             if AudioCaptureError.isPermissionStatus(tapStatus) {
                 throw AudioCaptureError.permissionDenied(status: tapStatus)
@@ -191,16 +288,16 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
 
         func rollback() {
             if didStartIO, let activeProcID = ioProcID, aggregateDeviceID != kAudioObjectUnknown {
-                AudioDeviceStop(aggregateDeviceID, activeProcID)
+                _ = hal.stopDevice(aggregateDeviceID, activeProcID)
             }
             if let activeProcID = ioProcID, aggregateDeviceID != kAudioObjectUnknown {
-                AudioDeviceDestroyIOProcID(aggregateDeviceID, activeProcID)
+                _ = hal.destroyIOProcID(aggregateDeviceID, activeProcID)
             }
             if aggregateDeviceID != kAudioObjectUnknown {
-                AudioHardwareDestroyAggregateDevice(aggregateDeviceID)
+                _ = hal.destroyAggregateDevice(aggregateDeviceID)
             }
             if tapID != kAudioObjectUnknown {
-                AudioHardwareDestroyProcessTap(tapID)
+                _ = hal.destroyProcessTap(tapID)
             }
             pipelineSwapBox?.releaseAllAfterAudioStopped()
             if let context = renderContext {
@@ -212,17 +309,17 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
         }
 
         do {
-            let tapUID = try CoreAudioHAL.tapUID(for: tapID)
-            let tapFormat = try CoreAudioHAL.tapFormat(for: tapID)
+            let tapUID = try hal.tapUID(tapID)
+            let tapFormat = try hal.tapFormat(tapID)
 
             let aggregateDescription = AggregateDeviceConfiguration.makeDescription(
                 outputDeviceUID: baseOutputDevice.uid,
                 tapUID: tapUID
             )
-            let aggregateStatus = AudioHardwareCreateAggregateDevice(
-                aggregateDescription as CFDictionary,
-                &aggregateDeviceID
+            let (aggregateStatus, createdAggregateID) = hal.createAggregateDevice(
+                aggregateDescription as CFDictionary
             )
+            aggregateDeviceID = createdAggregateID
             guard aggregateStatus == noErr, aggregateDeviceID != kAudioObjectUnknown else {
                 throw AudioCaptureError.aggregateDeviceCreationFailed(status: aggregateStatus)
             }
@@ -246,9 +343,9 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
                 )
             }
 
-            let aggregateInputChannels = CoreAudioHAL.streamConfigurationChannelCounts(
-                for: aggregateDeviceID,
-                scope: kAudioDevicePropertyScopeInput
+            let aggregateInputChannels = hal.streamConfigurationChannelCounts(
+                aggregateDeviceID,
+                kAudioDevicePropertyScopeInput
             )
             let layout = try PassthroughLayout.resolve(
                 tapFormat: resolvedTapFormat,
@@ -260,10 +357,7 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
             let resolvedSampleRate =
                 outputFormat.mSampleRate > 0 ? outputFormat.mSampleRate : baseOutputDevice.sampleRate
 
-            let halLatencyInfo = CoreAudioHAL.deviceLatencyInfo(
-                for: aggregateDeviceID,
-                fallbackSampleRate: resolvedSampleRate
-            )
+            let halLatencyInfo = hal.deviceLatencyInfo(aggregateDeviceID, resolvedSampleRate)
 
             let pipeline = try StereoSTFTPipeline(
                 configuration: activeDSPConfig,
@@ -296,19 +390,17 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
             )
             renderContext = allocatedContext
 
-            var createdIOProcID: AudioDeviceIOProcID?
-            let ioProcStatus = AudioDeviceCreateIOProcID(
+            let (ioProcStatus, createdIOProcID) = hal.createIOProcID(
                 aggregateDeviceID,
                 passthroughIOProc,
-                allocatedContext,
-                &createdIOProcID
+                allocatedContext
             )
             guard ioProcStatus == noErr, let createdIOProcID else {
                 throw AudioCaptureError.ioProcCreationFailed(status: ioProcStatus)
             }
             ioProcID = createdIOProcID
 
-            let startStatus = AudioDeviceStart(aggregateDeviceID, createdIOProcID)
+            let startStatus = hal.startDevice(aggregateDeviceID, createdIOProcID)
             guard startStatus == noErr else {
                 throw AudioCaptureError.ioStartFailed(status: startStatus)
             }
@@ -334,7 +426,8 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
                 tapID: tapID,
                 aggregateDeviceID: aggregateDeviceID,
                 ioProcID: createdIOProcID,
-                renderContext: allocatedContext
+                renderContext: allocatedContext,
+                hal: hal
             )
         } catch {
             rollback()
@@ -351,7 +444,7 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
             }
             description = CATapDescription(stereoGlobalTapButExcludeProcesses: [selfProcessID])
         case .process(let process):
-            guard CoreAudioHAL.processPID(for: process.id) != nil else {
+            guard hal.processPID(process.id) != nil else {
                 throw AudioCaptureError.processNotFound(process.id)
             }
             description = CATapDescription(stereoMixdownOfProcesses: [process.id])
@@ -366,14 +459,14 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
 
     private func resolveSelfProcessObjectID() -> AudioObjectID? {
         let selfPID = ProcessInfo.processInfo.processIdentifier
-        if let objectID = CoreAudioHAL.translatePIDToProcessObject(selfPID) {
+        if let objectID = hal.translatePIDToProcessObject(selfPID) {
             return objectID
         }
         // Fallback: scan HAL process list in case PID translation hasn't cached yet.
-        guard let objectIDs = try? CoreAudioHAL.processObjectList() else {
+        guard let objectIDs = try? hal.processObjectList() else {
             return nil
         }
-        for objectID in objectIDs where CoreAudioHAL.processPID(for: objectID) == selfPID {
+        for objectID in objectIDs where hal.processPID(objectID) == selfPID {
             return objectID
         }
         return nil
@@ -383,24 +476,24 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
         aggregateDeviceID: AudioDeviceID,
         fallbackOutputDeviceID: AudioDeviceID
     ) throws -> AudioStreamBasicDescription {
-        let aggregateOutputStreams = CoreAudioHAL.streamIDs(
-            for: aggregateDeviceID,
-            scope: kAudioDevicePropertyScopeOutput
+        let aggregateOutputStreams = hal.streamIDs(
+            aggregateDeviceID,
+            kAudioDevicePropertyScopeOutput
         )
         if let firstStream = aggregateOutputStreams.first,
-            let format = try? CoreAudioHAL.streamVirtualFormat(for: firstStream)
+            let format = try? hal.streamVirtualFormat(firstStream)
         {
             return format
         }
-        if let format = try? CoreAudioHAL.deviceStreamFormat(
-            for: aggregateDeviceID,
-            scope: kAudioDevicePropertyScopeOutput
+        if let format = try? hal.deviceStreamFormat(
+            aggregateDeviceID,
+            kAudioDevicePropertyScopeOutput
         ) {
             return format
         }
-        return try CoreAudioHAL.deviceStreamFormat(
-            for: fallbackOutputDeviceID,
-            scope: kAudioDevicePropertyScopeOutput
+        return try hal.deviceStreamFormat(
+            fallbackOutputDeviceID,
+            kAudioDevicePropertyScopeOutput
         )
     }
 
@@ -408,12 +501,12 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
         aggregateDeviceID: AudioDeviceID,
         fallbackTapFormat: AudioStreamBasicDescription
     ) -> AudioStreamBasicDescription {
-        let aggregateInputStreams = CoreAudioHAL.streamIDs(
-            for: aggregateDeviceID,
-            scope: kAudioDevicePropertyScopeInput
+        let aggregateInputStreams = hal.streamIDs(
+            aggregateDeviceID,
+            kAudioDevicePropertyScopeInput
         )
         if let tapStream = aggregateInputStreams.last,
-            let streamFormat = try? CoreAudioHAL.streamVirtualFormat(for: tapStream)
+            let streamFormat = try? hal.streamVirtualFormat(tapStream)
         {
             return streamFormat
         }
@@ -422,7 +515,7 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
 }
 
 /// Owns live Core Audio handles for an active passthrough session and tears them down deterministically.
-private final class CoreAudioPassthroughSession: AudioPassthroughSession, @unchecked Sendable {
+internal final class CoreAudioPassthroughSession: AudioPassthroughSession, @unchecked Sendable {
     let outputDevice: AudioOutputDevice
     private let halLatencyInfo: CoreAudioDeviceLatencyInfo
     private let latencySnapshotBox: AtomicLatencySnapshotBox
@@ -430,6 +523,7 @@ private final class CoreAudioPassthroughSession: AudioPassthroughSession, @unche
     private let pitchShiftConfiguredLatencySeconds: TimeInterval
     private let pipelineSwapBox: LivePipelineSwapBox
     private let spectralProcessorFactory: @Sendable (DSPConfiguration, Double) -> (any StereoSpectralProcessor)?
+    private let hal: CoreAudioPassthroughHAL
 
     private let lock = NSLock()
     private let dspUpdateLock = NSLock()
@@ -451,8 +545,9 @@ private final class CoreAudioPassthroughSession: AudioPassthroughSession, @unche
         spectralProcessorFactory: @escaping @Sendable (DSPConfiguration, Double) -> (any StereoSpectralProcessor)?,
         tapID: AudioObjectID,
         aggregateDeviceID: AudioDeviceID,
-        ioProcID: AudioDeviceIOProcID,
-        renderContext: UnsafeMutablePointer<PassthroughRenderContext>
+        ioProcID: AudioDeviceIOProcID?,
+        renderContext: UnsafeMutablePointer<PassthroughRenderContext>,
+        hal: CoreAudioPassthroughHAL = .live
     ) {
         self.outputDevice = outputDevice
         self.currentDSPConfiguration = dspConfiguration
@@ -466,6 +561,7 @@ private final class CoreAudioPassthroughSession: AudioPassthroughSession, @unche
         self.aggregateDeviceID = aggregateDeviceID
         self.ioProcID = ioProcID
         self.renderContext = renderContext
+        self.hal = hal
     }
 
     var latencyMetrics: LiveCaptureLatencyMetrics? {
@@ -567,16 +663,16 @@ private final class CoreAudioPassthroughSession: AudioPassthroughSession, @unche
 
         if let procID, aggID != kAudioObjectUnknown {
             // AudioDeviceStop waits until any in-flight IOProc invocation completes.
-            AudioDeviceStop(aggID, procID)
-            AudioDeviceDestroyIOProcID(aggID, procID)
+            _ = hal.stopDevice(aggID, procID)
+            _ = hal.destroyIOProcID(aggID, procID)
         }
 
         if aggID != kAudioObjectUnknown {
-            AudioHardwareDestroyAggregateDevice(aggID)
+            _ = hal.destroyAggregateDevice(aggID)
         }
 
         if currentTapID != kAudioObjectUnknown {
-            AudioHardwareDestroyProcessTap(currentTapID)
+            _ = hal.destroyProcessTap(currentTapID)
         }
 
         pipelineSwapBox.releaseAllAfterAudioStopped()

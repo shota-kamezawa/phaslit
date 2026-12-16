@@ -414,7 +414,7 @@ struct InputMonitorSectionView: View {
 }
 
 /// Compact inline input level bar shown in the collapsed header while monitoring is active.
-private struct InputMonitorCompactLevelBar: View {
+internal struct InputMonitorCompactLevelBar: View {
     let levelDisplay: InputMonitorLevelDisplay
 
     var body: some View {
@@ -448,6 +448,10 @@ private struct InputMonitorCompactLevelBar: View {
     }
 
     private func meterFillColor(for peakFraction: Double) -> Color {
+        Self.meterFillColor(for: peakFraction)
+    }
+
+    internal static func meterFillColor(for peakFraction: Double) -> Color {
         if peakFraction >= InputMonitorLevelMeterMath.clipThresholdNormalized {
             return .red
         }

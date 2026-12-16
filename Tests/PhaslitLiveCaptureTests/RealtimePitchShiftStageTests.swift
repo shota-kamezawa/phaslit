@@ -1,4 +1,5 @@
 import Accelerate
+import AudioToolbox
 import CPhaslitAtomics
 import CoreAudio
 import Foundation
@@ -466,6 +467,182 @@ struct RealtimePitchShiftStageTests {
         )
         let spec44k = analyzeSpectrum(out44kL[22_050..<(22_050 + 16_384)], sampleRate: 44_100)
         #expect(abs(1200.0 * log2(spec44k.peakHz / expectedHz)) < 1.5)
+    }
+
+    @Test("Handles mid-fadeout reversal, multi-chunk fadeout completion, bypassed reset, and zero-frame calls")
+    func midFadeoutReversalMultiChunkAndBypassEdgeCases() throws {
+        let sampleRate = 48_000.0
+
+        // 1. Mid-fadeout reversal (+2 -> 0 -> back to +2 inside 5 ms fadeout) stays click-free and active.
+        do {
+            let totalFrames = 32_768
+            let tinyBlock = 64
+            let switchOffFrame = 24_064
+            let cosine = (0..<totalFrames).map {
+                Float(0.5 * cos(2.0 * Double.pi * 440.0 * Double($0) / sampleRate))
+            }
+            let store = PitchShiftControlStore(initial: PitchTranspose(semitones: 2))
+            let stage = try RealtimePitchShiftStage(sampleRate: sampleRate, initialControl: store.load())
+            var outLeft = [Float](repeating: 0, count: totalFrames)
+            var outRight = [Float](repeating: 0, count: totalFrames)
+
+            cosine.withUnsafeBufferPointer { inPtr in
+                outLeft.withUnsafeMutableBufferPointer { outLPtr in
+                    outRight.withUnsafeMutableBufferPointer { outRPtr in
+                        guard let inBase = inPtr.baseAddress,
+                            let outLBase = outLPtr.baseAddress,
+                            let outRBase = outRPtr.baseAddress
+                        else {
+                            return
+                        }
+                        for offset in stride(from: 0, to: totalFrames, by: tinyBlock) {
+                            if offset == switchOffFrame {
+                                store.store(.zero)
+                            } else if offset == switchOffFrame + 128 {
+                                // Reverse back to active halfway through the fadeout.
+                                store.store(PitchTranspose(semitones: 2))
+                            }
+                            let count = min(tinyBlock, totalFrames - offset)
+                            stage.process(
+                                inputLeft: inBase.advanced(by: offset),
+                                inputRight: inBase.advanced(by: offset),
+                                outputLeft: outLBase.advanced(by: offset),
+                                outputRight: outRBase.advanced(by: offset),
+                                frameCount: count,
+                                controlPointer: UnsafePointer(store.pointer)
+                            )
+                        }
+                    }
+                }
+            }
+            #expect(allFinite(outLeft))
+            #expect(maxSampleDelta(outLeft[(switchOffFrame - 64)..<(switchOffFrame + 1024)]) < 0.08)
+        }
+
+        // 2. Multi-chunk call (frameCount > maxFrames) where chunk 1 finishes fadeout and chunk 2 runs dry tail.
+        do {
+            let store = PitchShiftControlStore(initial: PitchTranspose(semitones: 3))
+            let stage = try RealtimePitchShiftStage(
+                sampleRate: sampleRate,
+                maxFrames: 256,
+                initialControl: store.load()
+            )
+            let input = makeSineWave(frequencyHz: 440.0, amplitude: 0.5, sampleRate: sampleRate, frameCount: 768)
+            var outL = [Float](repeating: 0, count: 768)
+            var outR = [Float](repeating: 0, count: 768)
+
+            // Prime AU briefly, then request bypass and process 768 frames (> maxFrames 256) in one call.
+            store.store(.zero)
+            input.withUnsafeBufferPointer { inPtr in
+                outL.withUnsafeMutableBufferPointer { outLPtr in
+                    outR.withUnsafeMutableBufferPointer { outRPtr in
+                        guard let inBase = inPtr.baseAddress,
+                            let outLBase = outLPtr.baseAddress,
+                            let outRBase = outRPtr.baseAddress
+                        else {
+                            return
+                        }
+                        stage.process(
+                            inputLeft: inBase,
+                            inputRight: inBase,
+                            outputLeft: outLBase,
+                            outputRight: outRBase,
+                            frameCount: 768,
+                            controlPointer: UnsafePointer(store.pointer)
+                        )
+                        // Zero-frame call is a safe no-op.
+                        stage.process(
+                            inputLeft: inBase,
+                            inputRight: inBase,
+                            outputLeft: outLBase,
+                            outputRight: outRBase,
+                            frameCount: 0,
+                            controlPointer: UnsafePointer(store.pointer)
+                        )
+                    }
+                }
+            }
+            // Trailing chunk (512..<768) must be bit-identical dry passthrough.
+            #expect(Array(outL[512..<768]) == Array(input[512..<768]))
+            #expect(Array(outR[512..<768]) == Array(input[512..<768]))
+
+            // Bypassed requestReset() + bypassed transpose re-store keeps bit-identical passthrough.
+            store.requestReset()
+            store.store(.zero)
+            var afterResetL = [Float](repeating: 0, count: 128)
+            var afterResetR = [Float](repeating: 0, count: 128)
+            processBlocks(
+                stage: stage,
+                store: store,
+                inputLeft: Array(input[0..<128]),
+                inputRight: Array(input[0..<128]),
+                outputLeft: &afterResetL,
+                outputRight: &afterResetR,
+                blockSizes: [128]
+            )
+            #expect(afterResetL == Array(input[0..<128]))
+        }
+    }
+
+    @Test("pitchShiftRenderInputCallback validates buffers and zero-pads underruns")
+    func renderInputCallbackValidationAndUnderrunPadding() {
+        var context = PitchShiftPullContext()
+        var flags = AudioUnitRenderActionFlags()
+        var timestamp = AudioTimeStamp()
+
+        // 1. nil ioData -> kAudio_ParamError
+        let nilStatus = withUnsafeMutablePointer(to: &context) { ctxPtr in
+            pitchShiftRenderInputCallback(ctxPtr, &flags, &timestamp, 0, 4, nil)
+        }
+        #expect(nilStatus == kAudio_ParamError)
+
+        // 2. Single-buffer ioData (< 2 stereo planar buffers) -> kAudio_ParamError
+        withMutableAudioBufferList(buffers: [(channels: 1, samples: [Float](repeating: 0, count: 4))]) { list, _ in
+            let status = withUnsafeMutablePointer(to: &context) { ctxPtr in
+                pitchShiftRenderInputCallback(ctxPtr, &flags, &timestamp, 0, 4, list)
+            }
+            #expect(status == kAudio_ParamError)
+        }
+
+        // 3. Underrun (requested 6 frames with only 2 available) copies 2 frames and zero-pads 4 frames.
+        let srcL: [Float] = [0.25, -0.5]
+        let srcR: [Float] = [0.75, -0.25]
+        srcL.withUnsafeBufferPointer { lPtr in
+            srcR.withUnsafeBufferPointer { rPtr in
+                context.inputLeft = lPtr.baseAddress
+                context.inputRight = rPtr.baseAddress
+                context.availableFrames = 2
+                context.consumedFrames = 0
+
+                let dstInit = [Float](repeating: 9.0, count: 6)
+                withMutableAudioBufferList(
+                    buffers: [(channels: 1, samples: dstInit), (channels: 1, samples: dstInit)]
+                ) { list, extract in
+                    let status = withUnsafeMutablePointer(to: &context) { ctxPtr in
+                        pitchShiftRenderInputCallback(ctxPtr, &flags, &timestamp, 0, 6, list)
+                    }
+                    #expect(status == noErr)
+                    let results = extract()
+                    #expect(results[0] == [0.25, -0.5, 0.0, 0.0, 0.0, 0.0])
+                    #expect(results[1] == [0.75, -0.25, 0.0, 0.0, 0.0, 0.0])
+                    #expect(context.consumedFrames == 2)
+                }
+            }
+        }
+    }
+
+    @Test("RealtimePitchShiftError provides Japanese descriptions and recovery suggestions for all cases")
+    func errorDescriptionsAndSuggestions() {
+        let cases: [RealtimePitchShiftError] = [
+            .invalidSampleRate(0),
+            .invalidMaxFrames(-1),
+            .audioUnitComponentNotFound,
+            .audioUnitFailure(operation: "AudioUnitInitialize", status: -50),
+        ]
+        for error in cases {
+            #expect(error.errorDescription?.isEmpty == false)
+            #expect(error.recoverySuggestion?.isEmpty == false)
+        }
     }
 }
 

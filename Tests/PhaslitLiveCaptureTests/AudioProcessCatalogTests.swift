@@ -1,4 +1,5 @@
 import CoreAudio
+import Foundation
 import PhaslitCoreAudioHAL
 import Testing
 
@@ -242,5 +243,100 @@ struct AudioProcessCatalogTests {
         #expect(result[0].pid == 102)
         #expect(result[0].name == "ActiveProc")
         #expect(result[0].bundleID == "com.example.active")
+    }
+
+    @Test("readProcessName resolves current process name and returns nil for invalid PIDs")
+    func readProcessNameCurrentAndInvalid() {
+        let currentPID = ProcessInfo.processInfo.processIdentifier
+        let name = AudioProcessCatalog.readProcessName(for: currentPID)
+        #expect(name != nil)
+        #expect(name?.isEmpty == false)
+        #expect(AudioProcessCatalog.readProcessName(for: 0) == nil)
+        #expect(AudioProcessCatalog.readProcessName(for: -1) == nil)
+        #expect(AudioProcessCatalog.readProcessName(for: pid_t.max) == nil)
+    }
+
+    @Test("AudioProcessListObserver registers once, forwards changes, handles failure, and cleans up on stop/deinit")
+    func processListObserverLifecycle() {
+        let backend = MockLiveCaptureHALListenerBackend()
+        let counter = ProcessObserverCounter()
+
+        do {
+            let observer = AudioProcessListObserver(listenerBackend: backend) {
+                counter.increment()
+            }
+            observer.start()
+            observer.start()
+            #expect(backend.activeCount == 1)
+            #expect(
+                backend.hasListener(
+                    objectID: AudioObjectID(kAudioObjectSystemObject),
+                    selector: kAudioHardwarePropertyProcessObjectList,
+                    scope: kAudioObjectPropertyScopeGlobal
+                )
+            )
+
+            backend.fire(
+                objectID: AudioObjectID(kAudioObjectSystemObject),
+                selector: kAudioHardwarePropertyProcessObjectList
+            )
+            #expect(counter.value == 1)
+
+            // Capture handler before stop to verify late callback suppression.
+            let lateHandler = backend.handler(
+                objectID: AudioObjectID(kAudioObjectSystemObject),
+                selector: kAudioHardwarePropertyProcessObjectList
+            )
+            observer.stop()
+            observer.stop()
+            #expect(backend.activeCount == 0)
+            #expect(backend.removedCount == 1)
+
+            lateHandler?()
+            #expect(counter.value == 1)
+
+            // Failed addListener must not leave observer in observing state.
+            backend.shouldFailAdd = true
+            observer.start()
+            #expect(backend.activeCount == 0)
+            backend.shouldFailAdd = false
+
+            // Re-starting after failure succeeds, and deinit cleans up automatically.
+            observer.start()
+            #expect(backend.activeCount == 1)
+        }
+
+        #expect(backend.activeCount == 0)
+        #expect(backend.removedCount == 2)
+    }
+
+    @Test("AudioProcessListObserver rolls back listener if stop races with start")
+    func processListObserverStopDuringStartRollsBack() {
+        let backend = MockLiveCaptureHALListenerBackend()
+        let observer = AudioProcessListObserver(listenerBackend: backend) {}
+        backend.onAddListener = { _ in
+            observer.stop()
+        }
+
+        observer.start()
+        #expect(backend.activeCount == 0)
+        #expect(backend.removedCount == 1)
+    }
+}
+
+private final class ProcessObserverCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+
+    var value: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return count
+    }
+
+    func increment() {
+        lock.lock()
+        count += 1
+        lock.unlock()
     }
 }

@@ -52,15 +52,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let viewModel: PhaslitViewModel
     let lifecycleController: AppLifecycleController
 
+    private let workspaceNotificationCenter: NotificationCenter
+    private let activateApplication: @MainActor () -> Void
     private weak var mainWindow: NSWindow?
     private var swiftUIOpenMainWindow: (@MainActor () -> Void)?
     private var pendingMainWindowOpener: (@MainActor () -> Void)?
     private nonisolated(unsafe) var powerOffObserverToken: (any NSObjectProtocol)?
 
-    override init() {
+    override convenience init() {
         let viewModel = PhaslitViewModel()
-        self.viewModel = viewModel
-        self.lifecycleController = AppLifecycleController(
+        let lifecycleController = AppLifecycleController(
             viewModel: viewModel,
             actions: AppLifecycleActions(
                 applyActivationPolicy: { policy in
@@ -75,6 +76,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             )
         )
+        self.init(
+            viewModel: viewModel,
+            lifecycleController: lifecycleController,
+            workspaceNotificationCenter: NSWorkspace.shared.notificationCenter,
+            activateApplication: {
+                NSApp.activate()
+            }
+        )
+    }
+
+    internal init(
+        viewModel: PhaslitViewModel,
+        lifecycleController: AppLifecycleController,
+        workspaceNotificationCenter: NotificationCenter,
+        activateApplication: @escaping @MainActor () -> Void
+    ) {
+        self.viewModel = viewModel
+        self.lifecycleController = lifecycleController
+        self.workspaceNotificationCenter = workspaceNotificationCenter
+        self.activateApplication = activateApplication
         super.init()
 
         lifecycleController.updateActions { [weak self] actions in
@@ -86,7 +107,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     deinit {
         if let token = powerOffObserverToken {
-            NSWorkspace.shared.notificationCenter.removeObserver(token)
+            workspaceNotificationCenter.removeObserver(token)
         }
     }
 
@@ -138,7 +159,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         if let token = powerOffObserverToken {
-            NSWorkspace.shared.notificationCenter.removeObserver(token)
+            workspaceNotificationCenter.removeObserver(token)
             powerOffObserverToken = nil
         }
         lifecycleController.handleApplicationWillTerminate()
@@ -166,8 +187,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         // Ensure frontmost focus after an accessory -> regular activation policy switch.
+        let activate = activateApplication
         Task { @MainActor [weak self] in
-            NSApp.activate()
+            activate()
             self?.mainWindow?.makeKeyAndOrderFront(nil)
         }
     }
@@ -176,7 +198,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard powerOffObserverToken == nil else {
             return
         }
-        powerOffObserverToken = NSWorkspace.shared.notificationCenter.addObserver(
+        powerOffObserverToken = workspaceNotificationCenter.addObserver(
             forName: NSWorkspace.willPowerOffNotification,
             object: nil,
             queue: nil

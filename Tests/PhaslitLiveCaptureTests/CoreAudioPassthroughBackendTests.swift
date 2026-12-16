@@ -1,0 +1,539 @@
+import CPhaslitAtomics
+import CoreAudio
+import Foundation
+import PhaslitCoreAudioHAL
+import PhaslitDSP
+import Testing
+
+@testable import PhaslitLiveCapture
+
+@Suite("CoreAudioPassthroughBackend Tests")
+struct CoreAudioPassthroughBackendTests {
+    private static func makeFloat32ASBD(
+        sampleRate: Double = 48_000,
+        channels: UInt32 = 2,
+        nonInterleaved: Bool = false
+    ) -> AudioStreamBasicDescription {
+        let bytesPerFrame: UInt32 = nonInterleaved ? 4 : 4 * channels
+        let flags: AudioFormatFlags =
+            nonInterleaved
+            ? (kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked | kAudioFormatFlagIsNonInterleaved)
+            : (kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked)
+        return AudioStreamBasicDescription(
+            mSampleRate: sampleRate,
+            mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: flags,
+            mBytesPerPacket: bytesPerFrame,
+            mFramesPerPacket: 1,
+            mBytesPerFrame: bytesPerFrame,
+            mChannelsPerFrame: channels,
+            mBitsPerChannel: 32,
+            mReserved: 0
+        )
+    }
+
+    @Test("Starts system audio session via PID lookup fallback, runs IOProc, updates DSP, and tears down in order")
+    func systemAudioSessionLifecycleAndTeardownOrder() throws {
+        let state = MockPassthroughHALState()
+        // Force fallback from translatePIDToProcessObject(nil) -> processObjectList scan.
+        let selfPID = ProcessInfo.processInfo.processIdentifier
+        state.translateSelfProcessID = nil
+        state.processObjectIDs = [77, 88]
+        state.processPIDs = [77: selfPID + 1, 88: selfPID]
+        // Output format resolves via fallback #2 (aggregate deviceStreamFormat) and tap via aggregate input stream.
+        state.aggregateOutputStreamIDs = []
+        state.aggregateDeviceOutputFormat = Self.makeFloat32ASBD(sampleRate: 48_000, channels: 2)
+        state.aggregateInputStreamIDs = [901, 902]
+        state.streamVirtualFormats[902] = Self.makeFloat32ASBD(sampleRate: 48_000, channels: 2)
+        state.outputDeviceInputChannelCounts = [2]
+        state.aggregateInputChannelCounts = [2, 2]
+
+        let paramStore = SpatialParameterStore()
+        let spectrumBuffer = SpatialSpectrumBuffer()
+        let backend = CoreAudioPassthroughBackend(
+            dspConfiguration: DSPConfiguration(fftSize: 512, hopSize: 128),
+            parameterStore: paramStore,
+            spectrumBuffer: spectrumBuffer,
+            hal: state.hal
+        )
+        backend.updateDSPConfiguration(DSPConfiguration(fftSize: 1024, hopSize: 256))
+        #expect(backend.dspConfiguration == DSPConfiguration(fftSize: 1024, hopSize: 256))
+
+        let session = try backend.startSession(for: .systemAudio)
+        #expect(session.outputDevice.id == 100)
+        #expect(session.outputDevice.sampleRate == 48_000)
+        #expect(state.lastTapDescription?.isPrivate == true)
+        #expect(state.lastTapDescription?.muteBehavior == .mutedWhenTapped)
+        #expect(state.events == ["createTap", "createAggregate", "createIOProc", "startDevice"])
+
+        // Invoke captured IOProc directly (including nil clientData guard and valid/invalid timestamps).
+        let capturedProc = try #require(state.capturedIOProc)
+        let clientData = try #require(state.capturedClientData)
+
+        var now = AudioTimeStamp()
+        var inTime = AudioTimeStamp()
+        var outTime = AudioTimeStamp()
+        var dummyIn = AudioBufferList()
+        var dummyOut = AudioBufferList()
+        #expect(capturedProc(300, &now, &dummyIn, &inTime, &dummyOut, &outTime, nil) == noErr)
+
+        // Metrics before IOProc measurement use fallback DSP + HAL calculation.
+        let initialMetrics = try #require(session.latencyMetrics)
+        #expect(!initialMetrics.isMeasured)
+        #expect(initialMetrics.pitchShiftLatencySeconds == 0)
+        let initialPitchInfo = try #require(session.pitchShiftLatencyInfo)
+        #expect(!initialPitchInfo.isActive)
+
+        // Enable pitch shift and run IOProc with valid timestamps to record round-trip latency.
+        backend.setPitchTranspose(PitchTranspose(semitones: 2))
+        let pitchInfoActive = try #require(session.pitchShiftLatencyInfo)
+        #expect(pitchInfoActive.isActive)
+        #expect(pitchInfoActive.configuredLatencySeconds > 0)
+
+        inTime.mFlags = .sampleTimeValid
+        inTime.mSampleTime = 1_000
+        outTime.mFlags = .sampleTimeValid
+        outTime.mSampleTime = 1_512
+
+        let micBuffer = [Float](repeating: 0.0, count: 512)
+        let tapBuffer = [Float](repeating: 0.25, count: 512)
+        let outBuffer = [Float](repeating: 0.0, count: 512)
+        withMockAudioBufferList(buffers: [(2, micBuffer), (2, tapBuffer)]) { inList in
+            withMockMutableAudioBufferList(buffers: [(2, outBuffer)]) { outList, _ in
+                let status = capturedProc(300, &now, inList, &inTime, outList, &outTime, clientData)
+                #expect(status == noErr)
+            }
+        }
+
+        let measuredMetrics = try #require(session.latencyMetrics)
+        #expect(measuredMetrics.isMeasured)
+        #expect(measuredMetrics.pitchShiftLatencySeconds > 0)
+
+        // Invalid timestamp delta (negative) must not corrupt the stored measurement.
+        inTime.mSampleTime = 2_000
+        outTime.mSampleTime = 1_900
+        withMockAudioBufferList(buffers: [(2, micBuffer), (2, tapBuffer)]) { inList in
+            withMockMutableAudioBufferList(buffers: [(2, outBuffer)]) { outList, _ in
+                _ = capturedProc(300, &now, inList, &inTime, outList, &outTime, clientData)
+            }
+        }
+        let metricsAfterInvalidTimestamp = try #require(session.latencyMetrics)
+        #expect(metricsAfterInvalidTimestamp.isMeasured)
+
+        // Live DSP update: invalid rejected, identical is no-op, valid publishes swap & is consumed by IOProc.
+        #expect(throws: AudioCaptureError.self) {
+            _ = try session.updateDSPConfiguration(DSPConfiguration(fftSize: 1000, hopSize: 250))
+        }
+        #expect(try session.updateDSPConfiguration(DSPConfiguration(fftSize: 1024, hopSize: 256)) == true)
+        #expect(try session.updateDSPConfiguration(DSPConfiguration(fftSize: 2048, hopSize: 512)) == true)
+
+        withMockAudioBufferList(buffers: [(2, micBuffer), (2, tapBuffer)]) { inList in
+            withMockMutableAudioBufferList(buffers: [(2, outBuffer)]) { outList, _ in
+                _ = capturedProc(300, &now, inList, &inTime, outList, &outTime, clientData)
+            }
+        }
+        let updatedMetrics = try #require(session.latencyMetrics)
+        #expect(updatedMetrics.fftSize == 2048)
+
+        // Teardown must execute strictly in reverse order and remain idempotent.
+        session.teardown()
+        session.teardown()
+        #expect(
+            state.events == [
+                "createTap",
+                "createAggregate",
+                "createIOProc",
+                "startDevice",
+                "stopDevice:300",
+                "destroyIOProc:300",
+                "destroyAggregate:300",
+                "destroyTap:200",
+            ]
+        )
+
+        #expect(session.latencyMetrics == nil)
+        #expect(session.pitchShiftLatencyInfo == nil)
+        #expect(try session.updateDSPConfiguration(DSPConfiguration(fftSize: 512, hopSize: 128)) == false)
+    }
+
+    @Test("Starts process-targeted session with base output format fallback and cleans up on deinit")
+    func processSessionFallbackAndDeinitTeardown() throws {
+        let state = MockPassthroughHALState()
+        let process = AudioProcess(
+            id: 555,
+            pid: 9999,
+            bundleID: "com.example.synth",
+            name: "Synth",
+            isRunning: true,
+            isRunningOutput: true
+        )
+        state.processPIDs[555] = 9999
+        // Force fallback #3 (base output deviceStreamFormat) and fallback tap format.
+        state.aggregateOutputStreamIDs = []
+        state.aggregateDeviceOutputFormat = nil
+        state.baseDeviceOutputFormat = Self.makeFloat32ASBD(sampleRate: 44_100, channels: 2)
+        state.aggregateInputStreamIDs = []
+        state.tapFormat = Self.makeFloat32ASBD(sampleRate: 44_100, channels: 2)
+
+        let backend = CoreAudioPassthroughBackend(hal: state.hal)
+        do {
+            let session = try backend.startSession(for: .process(process))
+            #expect(session.outputDevice.sampleRate == 44_100)
+        }
+        // Dropping session triggers deinit -> teardown().
+        #expect(
+            state.events == [
+                "createTap",
+                "createAggregate",
+                "createIOProc",
+                "startDevice",
+                "stopDevice:300",
+                "destroyIOProc:300",
+                "destroyAggregate:300",
+                "destroyTap:200",
+            ]
+        )
+    }
+
+    @Test("Classifies pre-tap and tap creation failures without leaking resources")
+    func preTapAndTapCreationFailures() {
+        // 1. Output device dead
+        do {
+            let state = MockPassthroughHALState()
+            state.outputDeviceAlive = false
+            let backend = CoreAudioPassthroughBackend(hal: state.hal)
+            #expect(throws: AudioCaptureError.outputDeviceUnavailable(name: "Mock Output")) {
+                _ = try backend.startSession(for: .systemAudio)
+            }
+            #expect(state.events.isEmpty)
+        }
+
+        // 2. Self process not found
+        do {
+            let state = MockPassthroughHALState()
+            state.translateSelfProcessID = nil
+            state.processObjectIDs = []
+            let backend = CoreAudioPassthroughBackend(hal: state.hal)
+            #expect(throws: AudioCaptureError.selfProcessNotFound) {
+                _ = try backend.startSession(for: .systemAudio)
+            }
+        }
+
+        // 3. Target process not found
+        do {
+            let state = MockPassthroughHALState()
+            let missing = AudioProcess(
+                id: 888, pid: 1234, bundleID: nil, name: "Missing", isRunning: false, isRunningOutput: false
+            )
+            let backend = CoreAudioPassthroughBackend(hal: state.hal)
+            #expect(throws: AudioCaptureError.processNotFound(888)) {
+                _ = try backend.startSession(for: .process(missing))
+            }
+        }
+
+        // 4. Tap creation permission denied
+        do {
+            let state = MockPassthroughHALState()
+            state.createTapResult = (OSStatus(kAudioHardwareIllegalOperationError), kAudioObjectUnknown)
+            let backend = CoreAudioPassthroughBackend(hal: state.hal)
+            #expect(
+                throws: AudioCaptureError.permissionDenied(status: OSStatus(kAudioHardwareIllegalOperationError))
+            ) {
+                _ = try backend.startSession(for: .systemAudio)
+            }
+        }
+
+        // 5. Tap creation generic failure
+        do {
+            let state = MockPassthroughHALState()
+            state.createTapResult = (OSStatus(-50), kAudioObjectUnknown)
+            let backend = CoreAudioPassthroughBackend(hal: state.hal)
+            #expect(throws: AudioCaptureError.tapCreationFailed(status: OSStatus(-50))) {
+                _ = try backend.startSession(for: .systemAudio)
+            }
+        }
+    }
+
+    @Test("Rolls back partially acquired HAL and unmanaged resources in reverse order on startup failures")
+    func startupFailureRollbacksInReverseOrder() {
+        // 1. Aggregate creation failure -> destroys tap only
+        do {
+            let state = MockPassthroughHALState()
+            state.createAggregateResult = (OSStatus(-10851), kAudioObjectUnknown)
+            let backend = CoreAudioPassthroughBackend(hal: state.hal)
+            #expect(throws: AudioCaptureError.aggregateDeviceCreationFailed(status: OSStatus(-10851))) {
+                _ = try backend.startSession(for: .systemAudio)
+            }
+            #expect(state.events == ["createTap", "createAggregate", "destroyTap:200"])
+        }
+
+        // 2. Invalid output sample rate -> destroys aggregate + tap
+        do {
+            let state = MockPassthroughHALState()
+            state.streamVirtualFormats[401] = Self.makeFloat32ASBD(sampleRate: 0, channels: 2)
+            let backend = CoreAudioPassthroughBackend(hal: state.hal)
+            #expect(throws: AudioCaptureError.self) {
+                _ = try backend.startSession(for: .systemAudio)
+            }
+            #expect(state.events == ["createTap", "createAggregate", "destroyAggregate:300", "destroyTap:200"])
+        }
+
+        // 3. Invalid tap sample rate -> destroys aggregate + tap
+        do {
+            let state = MockPassthroughHALState()
+            state.tapFormat = Self.makeFloat32ASBD(sampleRate: 0, channels: 2)
+            state.aggregateInputStreamIDs = []
+            let backend = CoreAudioPassthroughBackend(hal: state.hal)
+            #expect(throws: AudioCaptureError.self) {
+                _ = try backend.startSession(for: .systemAudio)
+            }
+            #expect(state.events == ["createTap", "createAggregate", "destroyAggregate:300", "destroyTap:200"])
+        }
+
+        // 4. IOProc creation failure -> releases renderContext + destroys aggregate + tap
+        do {
+            let state = MockPassthroughHALState()
+            state.createIOProcStatus = OSStatus(-50)
+            let backend = CoreAudioPassthroughBackend(hal: state.hal)
+            #expect(throws: AudioCaptureError.ioProcCreationFailed(status: OSStatus(-50))) {
+                _ = try backend.startSession(for: .systemAudio)
+            }
+            #expect(
+                state.events == [
+                    "createTap",
+                    "createAggregate",
+                    "createIOProc",
+                    "destroyAggregate:300",
+                    "destroyTap:200",
+                ]
+            )
+        }
+
+        // 5. AudioDeviceStart failure -> destroys IOProc + aggregate + tap + renderContext
+        do {
+            let state = MockPassthroughHALState()
+            state.startDeviceStatus = OSStatus(-10863)
+            let backend = CoreAudioPassthroughBackend(hal: state.hal)
+            #expect(throws: AudioCaptureError.ioStartFailed(status: OSStatus(-10863))) {
+                _ = try backend.startSession(for: .systemAudio)
+            }
+            #expect(
+                state.events == [
+                    "createTap",
+                    "createAggregate",
+                    "createIOProc",
+                    "startDevice",
+                    "destroyIOProc:300",
+                    "destroyAggregate:300",
+                    "destroyTap:200",
+                ]
+            )
+        }
+    }
+}
+
+// MARK: - Test Doubles
+
+private final class MockPassthroughHALState: @unchecked Sendable {
+    var outputDevice = AudioOutputDevice(
+        id: 100,
+        uid: "MockOutputUID",
+        name: "Mock Output",
+        sampleRate: 48_000
+    )
+    var outputDeviceAlive = true
+    var outputDeviceInputChannelCounts: [Int] = []
+    var aggregateInputChannelCounts: [Int] = [2]
+    var translateSelfProcessID: AudioObjectID? = 900
+    var processObjectIDs: [AudioObjectID] = [900]
+    var processPIDs: [AudioObjectID: pid_t] = [:]
+
+    var createTapResult: (OSStatus, AudioObjectID) = (noErr, 200)
+    var tapUIDValue = "mock-tap-uid"
+    var tapFormat = AudioStreamBasicDescription(
+        mSampleRate: 48_000,
+        mFormatID: kAudioFormatLinearPCM,
+        mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
+        mBytesPerPacket: 8,
+        mFramesPerPacket: 1,
+        mBytesPerFrame: 8,
+        mChannelsPerFrame: 2,
+        mBitsPerChannel: 32,
+        mReserved: 0
+    )
+
+    var createAggregateResult: (OSStatus, AudioDeviceID) = (noErr, 300)
+    var aggregateOutputStreamIDs: [AudioStreamID] = [401]
+    var aggregateInputStreamIDs: [AudioStreamID] = [402]
+    var streamVirtualFormats: [AudioStreamID: AudioStreamBasicDescription] = [
+        401: AudioStreamBasicDescription(
+            mSampleRate: 48_000,
+            mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
+            mBytesPerPacket: 8,
+            mFramesPerPacket: 1,
+            mBytesPerFrame: 8,
+            mChannelsPerFrame: 2,
+            mBitsPerChannel: 32,
+            mReserved: 0
+        ),
+        402: AudioStreamBasicDescription(
+            mSampleRate: 48_000,
+            mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
+            mBytesPerPacket: 8,
+            mFramesPerPacket: 1,
+            mBytesPerFrame: 8,
+            mChannelsPerFrame: 2,
+            mBitsPerChannel: 32,
+            mReserved: 0
+        ),
+    ]
+    var aggregateDeviceOutputFormat: AudioStreamBasicDescription?
+    var baseDeviceOutputFormat: AudioStreamBasicDescription?
+
+    var createIOProcStatus: OSStatus = noErr
+    var startDeviceStatus: OSStatus = noErr
+
+    var lastTapDescription: CATapDescription?
+    var capturedIOProc: AudioDeviceIOProc?
+    var capturedClientData: UnsafeMutableRawPointer?
+    var events: [String] = []
+
+    var hal: CoreAudioPassthroughHAL {
+        CoreAudioPassthroughHAL(
+            defaultOutputDevice: { self.outputDevice },
+            isDeviceAlive: { _ in self.outputDeviceAlive },
+            streamConfigurationChannelCounts: { deviceID, scope in
+                if deviceID == self.outputDevice.id && scope == kAudioDevicePropertyScopeInput {
+                    return self.outputDeviceInputChannelCounts
+                }
+                return self.aggregateInputChannelCounts
+            },
+            translatePIDToProcessObject: { _ in self.translateSelfProcessID },
+            processObjectList: { self.processObjectIDs },
+            processPID: { self.processPIDs[$0] },
+            createProcessTap: { description in
+                self.lastTapDescription = description
+                self.events.append("createTap")
+                return self.createTapResult
+            },
+            destroyProcessTap: { tapID in
+                self.events.append("destroyTap:\(tapID)")
+                return noErr
+            },
+            tapUID: { _ in self.tapUIDValue },
+            tapFormat: { _ in self.tapFormat },
+            createAggregateDevice: { _ in
+                self.events.append("createAggregate")
+                return self.createAggregateResult
+            },
+            destroyAggregateDevice: { deviceID in
+                self.events.append("destroyAggregate:\(deviceID)")
+                return noErr
+            },
+            streamIDs: { _, scope in
+                scope == kAudioDevicePropertyScopeOutput
+                    ? self.aggregateOutputStreamIDs
+                    : self.aggregateInputStreamIDs
+            },
+            streamVirtualFormat: { streamID in
+                if let format = self.streamVirtualFormats[streamID] {
+                    return format
+                }
+                throw AudioCaptureError.devicePropertyUnavailable(property: "streamVirtualFormat", status: -50)
+            },
+            deviceStreamFormat: { deviceID, _ in
+                if deviceID == self.outputDevice.id, let format = self.baseDeviceOutputFormat {
+                    return format
+                }
+                if deviceID != self.outputDevice.id, let format = self.aggregateDeviceOutputFormat {
+                    return format
+                }
+                throw AudioCaptureError.devicePropertyUnavailable(property: "deviceStreamFormat", status: -50)
+            },
+            deviceLatencyInfo: { _, fallbackSampleRate in
+                CoreAudioDeviceLatencyInfo(
+                    sampleRate: fallbackSampleRate,
+                    bufferFrameSize: 256,
+                    outputDeviceLatency: 64,
+                    outputSafetyOffset: 32,
+                    outputStreamLatency: 16
+                )
+            },
+            createIOProcID: { _, ioProc, clientData in
+                self.events.append("createIOProc")
+                guard self.createIOProcStatus == noErr else {
+                    return (self.createIOProcStatus, nil)
+                }
+                self.capturedIOProc = ioProc
+                self.capturedClientData = clientData
+                return (noErr, ioProc)
+            },
+            destroyIOProcID: { deviceID, _ in
+                self.events.append("destroyIOProc:\(deviceID)")
+                return noErr
+            },
+            startDevice: { _, _ in
+                self.events.append("startDevice")
+                return self.startDeviceStatus
+            },
+            stopDevice: { deviceID, _ in
+                self.events.append("stopDevice:\(deviceID)")
+                return noErr
+            }
+        )
+    }
+}
+
+private func withMockAudioBufferList(
+    buffers: [(channels: UInt32, samples: [Float])],
+    body: (UnsafePointer<AudioBufferList>) -> Void
+) {
+    withMockMutableAudioBufferList(buffers: buffers) { mutablePointer, _ in
+        body(UnsafePointer(mutablePointer))
+    }
+}
+
+private func withMockMutableAudioBufferList(
+    buffers: [(channels: UInt32, samples: [Float])],
+    body: (UnsafeMutablePointer<AudioBufferList>, () -> [[Float]]) -> Void
+) {
+    let bufferCount = buffers.count
+    let byteSize =
+        MemoryLayout<AudioBufferList>.size + max(0, bufferCount - 1) * MemoryLayout<AudioBuffer>.stride
+    let rawList = UnsafeMutableRawPointer.allocate(
+        byteCount: byteSize,
+        alignment: MemoryLayout<AudioBufferList>.alignment
+    )
+    defer { rawList.deallocate() }
+
+    var allocated: [(UnsafeMutablePointer<Float>, Int)] = []
+    defer {
+        for (ptr, _) in allocated {
+            ptr.deallocate()
+        }
+    }
+
+    let listPointer = rawList.assumingMemoryBound(to: AudioBufferList.self)
+    listPointer.pointee.mNumberBuffers = UInt32(bufferCount)
+    let audioBuffers = UnsafeMutableAudioBufferListPointer(listPointer)
+    for (index, item) in buffers.enumerated() {
+        let ptr = UnsafeMutablePointer<Float>.allocate(capacity: max(1, item.samples.count))
+        for (i, sample) in item.samples.enumerated() {
+            ptr[i] = sample
+        }
+        allocated.append((ptr, item.samples.count))
+        audioBuffers[index] = AudioBuffer(
+            mNumberChannels: item.channels,
+            mDataByteSize: UInt32(item.samples.count * MemoryLayout<Float>.size),
+            mData: ptr
+        )
+    }
+
+    body(listPointer) {
+        allocated.map { ptr, count in
+            Array(UnsafeBufferPointer(start: ptr, count: count))
+        }
+    }
+}

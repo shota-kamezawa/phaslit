@@ -35,14 +35,14 @@ package enum RealtimePitchShiftError: Error, LocalizedError, Equatable, Sendable
     }
 }
 
-private struct PitchShiftPullContext {
+internal struct PitchShiftPullContext {
     var inputLeft: UnsafePointer<Float>?
     var inputRight: UnsafePointer<Float>?
     var availableFrames: UInt32 = 0
     var consumedFrames: UInt32 = 0
 }
 
-private let pitchShiftRenderInputCallback: AURenderCallback = {
+internal let pitchShiftRenderInputCallback: AURenderCallback = {
     inRefCon, _, _, _, inNumberFrames, ioData in
     let context = inRefCon.assumingMemoryBound(to: PitchShiftPullContext.self)
     guard let ioData else {

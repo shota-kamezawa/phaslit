@@ -606,4 +606,203 @@ struct AudioLatencyMetricsTests {
         #expect(nanMeasured.ioBufferFrameSize == 128)
         #expect(nanMeasured.totalRoundTripLatencySeconds.isFinite)
     }
+
+    @Test("AudioLatencyMetrics enum accessors, fallback calculators, and atomic negative-delta guard")
+    func latencyMetricsAccessorsAndFallbackPaths() {
+        let liveMetrics = AudioLatencyCalculator.liveCaptureMetrics(
+            fftSize: 2048,
+            sampleRate: 0,  // force fallback to halInfo.sampleRate
+            halInfo: CoreAudioDeviceLatencyInfo(
+                sampleRate: 48_000.0,
+                bufferFrameSize: 256,
+                outputDeviceLatency: 48,
+                outputSafetyOffset: 32,
+                outputStreamLatency: 16
+            ),
+            measuredSnapshot: nil
+        )
+        let wrappedLive = AudioLatencyMetrics.liveCapture(liveMetrics)
+        #expect(abs(wrappedLive.dspLatencySeconds - (2048.0 / 48_000.0)) < 1e-9)
+        #expect(wrappedLive.sampleRate == 48_000.0)
+
+        let fileFallback = AudioLatencyCalculator.filePlaybackMetrics(
+            fftSize: 1024,
+            sampleRate: 44_100.0,
+            dspLatencySeconds: 0,
+            timePitchLatencySeconds: 0.01,
+            isTimePitchBypassed: false,
+            outputPresentationLatencySeconds: 0.02
+        )
+        let wrappedFile = AudioLatencyMetrics.filePlayback(fileFallback)
+        #expect(abs(wrappedFile.dspLatencySeconds - (1024.0 / 44_100.0)) < 1e-9)
+        #expect(wrappedFile.sampleRate == 44_100.0)
+
+        let fileZero = AudioLatencyCalculator.filePlaybackMetrics(
+            fftSize: 0,
+            sampleRate: 0,
+            dspLatencySeconds: -1,
+            timePitchLatencySeconds: 0,
+            isTimePitchBypassed: true,
+            outputPresentationLatencySeconds: 0
+        )
+        #expect(fileZero.dspLatencySeconds == 0)
+
+        // Input monitor aggregate bufferFrameSize fallback: aggregate(0) -> output -> input,
+        // and fallbackRates selection when preferred & measured rates are invalid.
+        let aggFromOutput = AudioLatencyCalculator.inputMonitorMetrics(
+            sampleRate: 0,
+            aggregateHALInfo: CoreAudioDeviceLatencyInfo(sampleRate: 0, bufferFrameSize: 0),
+            inputDeviceHALInfo: CoreAudioDeviceLatencyInfo(sampleRate: 44_100.0, bufferFrameSize: 64),
+            outputDeviceHALInfo: CoreAudioDeviceLatencyInfo(sampleRate: 0, bufferFrameSize: 256),
+            measuredSnapshot: nil
+        )
+        #expect(aggFromOutput.ioBufferFrameSize == 256)
+        #expect(aggFromOutput.sampleRate == 44_100.0)
+
+        let aggFromInput = AudioLatencyCalculator.inputMonitorMetrics(
+            sampleRate: 48_000.0,
+            aggregateHALInfo: CoreAudioDeviceLatencyInfo(sampleRate: 48_000.0, bufferFrameSize: 0),
+            inputDeviceHALInfo: CoreAudioDeviceLatencyInfo(sampleRate: 48_000.0, bufferFrameSize: 64),
+            outputDeviceHALInfo: CoreAudioDeviceLatencyInfo(sampleRate: 48_000.0, bufferFrameSize: 0),
+            measuredSnapshot: nil
+        )
+        #expect(aggFromInput.ioBufferFrameSize == 64)
+
+        // AtomicLatencySnapshotBox rejects negative / non-finite deltaFrames even when valid == true.
+        let box = AtomicLatencySnapshotBox()
+        box.store(ioDeltaFrames: -10.0, sampleRate: 48_000.0, ioBufferFrames: 128, valid: true)
+        #expect(box.tryLoad() == nil)
+        box.store(ioDeltaFrames: .nan, sampleRate: 48_000.0, ioBufferFrames: 128, valid: true)
+        #expect(box.tryLoad() == nil)
+    }
+
+    @Test("CoreAudioHAL range clamping, setBufferFrameSize fallbacks, stream latency, and device snapshot helpers")
+    func coreAudioHALPureLogicAndHelperContracts() throws {
+        // Range overflow guards
+        #expect(
+            CoreAudioHAL.normalizedBufferFrameSizeRange(
+                from: AudioValueRange(mMinimum: Double(UInt32.max) + 10.0, mMaximum: Double(UInt32.max) + 100.0)
+            ) == nil
+        )
+        let clampedRange = CoreAudioHAL.normalizedBufferFrameSizeRange(
+            from: AudioValueRange(mMinimum: 64.0, mMaximum: Double(UInt32.max) + 500.0)
+        )
+        #expect(clampedRange == 64...UInt32.max)
+
+        // setBufferFrameSize: direct scope range, Global->Output->Input fallback, non-Global nil,
+        // 0 rejection, write failure, and readback fallback chain (scope -> Global -> target).
+        var writtenTarget: UInt32 = 0
+        let directResult = try CoreAudioHAL.setBufferFrameSize(
+            32,
+            scope: kAudioObjectPropertyScopeGlobal,
+            readRange: { $0 == kAudioObjectPropertyScopeGlobal ? 64...512 : nil },
+            writeFrameSize: { target, _ in
+                writtenTarget = target
+                return noErr
+            },
+            readFrameSize: { $0 == kAudioObjectPropertyScopeGlobal ? 64 : nil }
+        )
+        #expect(writtenTarget == 64)
+        #expect(directResult == 64)
+
+        let inputScopeFallbackResult = try CoreAudioHAL.setBufferFrameSize(
+            1024,
+            scope: kAudioObjectPropertyScopeGlobal,
+            readRange: { $0 == kAudioDevicePropertyScopeInput ? 32...256 : nil },
+            writeFrameSize: { target, _ in
+                writtenTarget = target
+                return noErr
+            },
+            readFrameSize: { _ in nil }
+        )
+        #expect(writtenTarget == 256)
+        #expect(inputScopeFallbackResult == 256)
+
+        let nonGlobalReadback = try CoreAudioHAL.setBufferFrameSize(
+            128,
+            scope: kAudioDevicePropertyScopeOutput,
+            readRange: { _ in nil },
+            writeFrameSize: { _, _ in noErr },
+            readFrameSize: { $0 == kAudioObjectPropertyScopeGlobal ? 256 : nil }
+        )
+        #expect(nonGlobalReadback == 256)
+
+        #expect(throws: AudioCaptureError.self) {
+            _ = try CoreAudioHAL.setBufferFrameSize(
+                0,
+                scope: kAudioDevicePropertyScopeInput,
+                readRange: { _ in nil },
+                writeFrameSize: { _, _ in noErr },
+                readFrameSize: { _ in nil }
+            )
+        }
+        #expect(throws: AudioCaptureError.self) {
+            _ = try CoreAudioHAL.setBufferFrameSize(
+                128,
+                scope: kAudioObjectPropertyScopeGlobal,
+                readRange: { _ in 64...512 },
+                writeFrameSize: { _, _ in OSStatus(kAudioHardwareUnsupportedOperationError) },
+                readFrameSize: { _ in nil }
+            )
+        }
+
+        // maxStreamLatency & buildDeviceLatencyInfo
+        let maxLat = CoreAudioHAL.maxStreamLatency(
+            streamIDs: [1, 2, 3, 4],
+            readLatency: { id in
+                switch id {
+                case 1: return 12
+                case 2: return nil
+                case 3: return 64
+                default: return 32
+                }
+            }
+        )
+        #expect(maxLat == 64)
+
+        let latencyInfo = CoreAudioHAL.buildDeviceLatencyInfo(
+            fallbackSampleRate: 48_000,
+            nominalSampleRate: nil,
+            globalBufferFrameSize: nil,
+            outputBufferFrameSize: 128,
+            inputDeviceLatency: 20,
+            inputSafetyOffset: nil,
+            inputStreamLatency: 8,
+            outputDeviceLatency: nil,
+            outputSafetyOffset: 16,
+            outputStreamLatency: 32
+        )
+        #expect(latencyInfo.sampleRate == 48_000)
+        #expect(latencyInfo.bufferFrameSize == 128)
+        #expect(latencyInfo.inputDeviceLatency == 20)
+        #expect(latencyInfo.inputSafetyOffset == 0)
+        #expect(latencyInfo.outputSafetyOffset == 16)
+        #expect(latencyInfo.outputStreamLatency == 32)
+
+        // buildInputDevice
+        #expect(throws: AudioCaptureError.self) {
+            _ = try CoreAudioHAL.buildInputDevice(
+                id: 10,
+                isDefault: false,
+                inputChannels: 0,
+                uidProvider: { "uid" },
+                name: "Output Only",
+                sampleRate: 48_000,
+                transportType: kAudioDeviceTransportTypeUSB
+            )
+        }
+        let builtDevice = try CoreAudioHAL.buildInputDevice(
+            id: 11,
+            isDefault: true,
+            inputChannels: 2,
+            uidProvider: { "usb-2i2" },
+            name: "USB 2i2",
+            sampleRate: nil,
+            transportType: kAudioDeviceTransportTypeUSB
+        )
+        #expect(builtDevice.id == 11)
+        #expect(builtDevice.isDefault)
+        #expect(builtDevice.sampleRate == 0)
+        #expect(builtDevice.transportType == .usb)
+    }
 }

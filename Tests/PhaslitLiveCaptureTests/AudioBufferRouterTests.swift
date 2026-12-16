@@ -516,6 +516,391 @@ struct AudioBufferRouterTests {
         #expect(phase4MonoLevel > 0.1)
         #expect(phase4MonoDiff < 1e-4)
     }
+
+    @Test("routeWithPipeline handles planar stereo/mono outputs, mono inputs, and invalid buffer guards")
+    func routeWithPipelinePlanarMonoAndBoundaryGuards() throws {
+        let pipeline = try StereoSTFTPipeline(configuration: DSPConfiguration(fftSize: 256, hopSize: 64))
+        let scratch = StereoRenderScratch(capacity: 512)
+        let latency = pipeline.latencySamples
+        let totalFrames = 1024
+
+        // 1. Planar mono input -> planar stereo output (input duplicates to both channels)
+        let monoWave = (0..<totalFrames).map { Float(0.5 * sin(Double($0) * 0.12)) }
+        let planarMonoToPlanarStereo = PassthroughLayout(
+            inputBufferOffset: 0,
+            inputBufferCount: 1,
+            inputIsNonInterleaved: true,
+            inputChannelsPerFrame: 1,
+            outputIsNonInterleaved: true,
+            outputChannelsPerFrame: 2
+        )
+        var planarOutL = [Float](repeating: 0, count: totalFrames)
+        var planarOutR = [Float](repeating: 0, count: totalFrames)
+        withAudioBufferList(buffers: [(channels: 1, samples: monoWave)]) { inList in
+            withMutableAudioBufferList(
+                buffers: [
+                    (channels: 1, samples: planarOutL),
+                    (channels: 1, samples: planarOutR),
+                ]
+            ) { outList, extract in
+                let routed = AudioBufferRouter.routeWithPipeline(
+                    input: inList,
+                    output: outList,
+                    layout: planarMonoToPlanarStereo,
+                    pipeline: pipeline,
+                    scratch: scratch
+                )
+                #expect(routed == totalFrames)
+                let results = extract()
+                planarOutL = results[0]
+                planarOutR = results[1]
+            }
+        }
+        for frame in 0..<(totalFrames - latency) {
+            #expect(abs(planarOutL[frame + latency] - monoWave[frame]) < 1e-5)
+            #expect(abs(planarOutR[frame + latency] - monoWave[frame]) < 1e-5)
+        }
+
+        // 2. Interleaved mono input -> planar mono output (downmixes L/R average)
+        pipeline.reset()
+        let interleavedMonoToPlanarMono = PassthroughLayout(
+            inputBufferOffset: 0,
+            inputBufferCount: 1,
+            inputIsNonInterleaved: false,
+            inputChannelsPerFrame: 1,
+            outputIsNonInterleaved: true,
+            outputChannelsPerFrame: 1
+        )
+        var planarMonoOut = [Float](repeating: 0, count: totalFrames)
+        withAudioBufferList(buffers: [(channels: 1, samples: monoWave)]) { inList in
+            withMutableAudioBufferList(buffers: [(channels: 1, samples: planarMonoOut)]) { outList, extract in
+                let routed = AudioBufferRouter.routeWithPipeline(
+                    input: inList,
+                    output: outList,
+                    layout: interleavedMonoToPlanarMono,
+                    pipeline: pipeline,
+                    scratch: scratch
+                )
+                #expect(routed == totalFrames)
+                planarMonoOut = extract()[0]
+            }
+        }
+        for frame in 0..<(totalFrames - latency) {
+            #expect(abs(planarMonoOut[frame + latency] - monoWave[frame]) < 1e-5)
+        }
+
+        // 3. Interleaved stereo input -> interleaved mono output (downmixes L/R average)
+        pipeline.reset()
+        var interleavedStereo = [Float](repeating: 0, count: totalFrames * 2)
+        for frame in 0..<totalFrames {
+            interleavedStereo[frame * 2] = monoWave[frame]
+            interleavedStereo[frame * 2 + 1] = monoWave[frame] * 0.5
+        }
+        let stereoToInterleavedMono = PassthroughLayout(
+            inputBufferOffset: 0,
+            inputBufferCount: 1,
+            inputIsNonInterleaved: false,
+            inputChannelsPerFrame: 2,
+            outputIsNonInterleaved: false,
+            outputChannelsPerFrame: 1
+        )
+        var interleavedMonoOut = [Float](repeating: 0, count: totalFrames)
+        withAudioBufferList(buffers: [(channels: 2, samples: interleavedStereo)]) { inList in
+            withMutableAudioBufferList(buffers: [(channels: 1, samples: interleavedMonoOut)]) { outList, extract in
+                let routed = AudioBufferRouter.routeWithPipeline(
+                    input: inList,
+                    output: outList,
+                    layout: stereoToInterleavedMono,
+                    pipeline: pipeline,
+                    scratch: scratch
+                )
+                #expect(routed == totalFrames)
+                interleavedMonoOut = extract()[0]
+            }
+        }
+        for frame in 0..<(totalFrames - latency) {
+            let expected = (monoWave[frame] + monoWave[frame] * 0.5) * 0.5
+            #expect(abs(interleavedMonoOut[frame + latency] - expected) < 1e-5)
+        }
+
+        // 4. Boundary guards: nil output, out-of-range offset, empty / nil mData buffers
+        #expect(
+            AudioBufferRouter.routeWithPipeline(
+                input: nil,
+                output: nil,
+                layout: stereoToInterleavedMono,
+                pipeline: pipeline,
+                scratch: scratch
+            ) == 0
+        )
+
+        let outOfRangeLayout = PassthroughLayout(
+            inputBufferOffset: 3,
+            inputBufferCount: 1,
+            inputIsNonInterleaved: false,
+            inputChannelsPerFrame: 2,
+            outputIsNonInterleaved: false,
+            outputChannelsPerFrame: 2
+        )
+        withAudioBufferList(buffers: [(channels: 2, samples: [0.5, -0.5])]) { inList in
+            withMutableAudioBufferList(buffers: [(channels: 2, samples: [9.0, 9.0])]) { outList, extract in
+                let routed = AudioBufferRouter.routeWithPipeline(
+                    input: inList,
+                    output: outList,
+                    layout: outOfRangeLayout,
+                    pipeline: pipeline,
+                    scratch: scratch
+                )
+                #expect(routed == 0)
+                #expect(extract()[0] == [0.0, 0.0])
+            }
+        }
+
+        // Nil mData in input/output returns 0 safely without crashing.
+        var emptyInList = AudioBufferList(
+            mNumberBuffers: 1,
+            mBuffers: AudioBuffer(mNumberChannels: 2, mDataByteSize: 0, mData: nil)
+        )
+        var emptyOutList = AudioBufferList(
+            mNumberBuffers: 1,
+            mBuffers: AudioBuffer(mNumberChannels: 2, mDataByteSize: 0, mData: nil)
+        )
+        withUnsafePointer(to: &emptyInList) { inPtr in
+            withUnsafeMutablePointer(to: &emptyOutList) { outPtr in
+                #expect(
+                    AudioBufferRouter.routeWithPipeline(
+                        input: inPtr,
+                        output: outPtr,
+                        layout: stereoToInterleavedMono,
+                        pipeline: pipeline,
+                        scratch: scratch
+                    ) == 0
+                )
+                #expect(
+                    AudioBufferRouter.routeWithPipeline(
+                        input: inPtr,
+                        output: outPtr,
+                        layout: planarMonoToPlanarStereo,
+                        pipeline: pipeline,
+                        scratch: scratch
+                    ) == 0
+                )
+            }
+        }
+    }
+
+    @Test("PassthroughLayout resolves fallback offsets and rejects non-PCM or zero-channel formats")
+    func layoutFallbackOffsetsAndRejections() throws {
+        let planarStereo = AudioStreamBasicDescription(
+            mSampleRate: 48_000,
+            mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsNonInterleaved,
+            mBytesPerPacket: 4,
+            mFramesPerPacket: 1,
+            mBytesPerFrame: 4,
+            mChannelsPerFrame: 2,
+            mBitsPerChannel: 32,
+            mReserved: 0
+        )
+
+        // Fallback 1: aggregate count < outputDeviceInputBufferCount + tapBufferCount, but >= tapBufferCount
+        let trailingOffsetLayout = try PassthroughLayout.resolve(
+            tapFormat: planarStereo,
+            outputFormat: planarStereo,
+            outputDeviceInputBufferCount: 4,
+            aggregateInputBufferChannelCounts: [1, 1, 1]
+        )
+        #expect(trailingOffsetLayout.inputBufferOffset == 1)
+        #expect(trailingOffsetLayout.inputBufferCount == 2)
+
+        // Fallback 2: aggregate count < tapBufferCount -> offset 0
+        let zeroOffsetLayout = try PassthroughLayout.resolve(
+            tapFormat: planarStereo,
+            outputFormat: planarStereo,
+            outputDeviceInputBufferCount: 4,
+            aggregateInputBufferChannelCounts: [1]
+        )
+        #expect(zeroOffsetLayout.inputBufferOffset == 0)
+
+        var nonPCM = planarStereo
+        nonPCM.mFormatID = kAudioFormatMPEG4AAC
+        #expect(throws: AudioCaptureError.self) {
+            _ = try PassthroughLayout.resolve(
+                tapFormat: nonPCM,
+                outputFormat: planarStereo,
+                outputDeviceInputBufferCount: 0,
+                aggregateInputBufferChannelCounts: [1, 1]
+            )
+        }
+
+        var zeroChannel = planarStereo
+        zeroChannel.mChannelsPerFrame = 0
+        #expect(throws: AudioCaptureError.self) {
+            _ = try PassthroughLayout.resolve(
+                tapFormat: planarStereo,
+                outputFormat: zeroChannel,
+                outputDeviceInputBufferCount: 0,
+                aggregateInputBufferChannelCounts: [1, 1]
+            )
+        }
+    }
+
+    @Test("routePassthrough covers planar/interleaved mono conversions and boundary guards")
+    func routePassthroughMonoAndGuardMatrix() {
+        let baseLayout = PassthroughLayout(
+            inputBufferOffset: 0,
+            inputBufferCount: 1,
+            inputIsNonInterleaved: false,
+            inputChannelsPerFrame: 1,
+            outputIsNonInterleaved: true,
+            outputChannelsPerFrame: 2
+        )
+
+        // Nil output and out-of-range offset are safe no-ops.
+        AudioBufferRouter.routePassthrough(input: nil, output: nil, layout: baseLayout)
+        let badOffset = PassthroughLayout(
+            inputBufferOffset: 5,
+            inputBufferCount: 1,
+            inputIsNonInterleaved: false,
+            inputChannelsPerFrame: 1,
+            outputIsNonInterleaved: false,
+            outputChannelsPerFrame: 1
+        )
+        withAudioBufferList(buffers: [(channels: 1, samples: [0.5])]) { inList in
+            withMutableAudioBufferList(buffers: [(channels: 1, samples: [9.0])]) { outList, extract in
+                AudioBufferRouter.routePassthrough(input: inList, output: outList, layout: badOffset)
+                #expect(extract()[0] == [0.0])
+            }
+        }
+
+        // Interleaved mono -> planar stereo
+        withAudioBufferList(buffers: [(channels: 1, samples: [0.25, -0.75])]) { inList in
+            withMutableAudioBufferList(
+                buffers: [(channels: 1, samples: [0, 0]), (channels: 1, samples: [0, 0])]
+            ) { outList, extract in
+                AudioBufferRouter.routePassthrough(input: inList, output: outList, layout: baseLayout)
+                let res = extract()
+                #expect(res[0] == [0.25, -0.75])
+                #expect(res[1] == [0.25, -0.75])
+            }
+        }
+
+        // Interleaved stereo -> planar mono (downmix) & interleaved mono -> planar mono (direct copy)
+        let interleavedStereoToPlanarMono = PassthroughLayout(
+            inputBufferOffset: 0,
+            inputBufferCount: 1,
+            inputIsNonInterleaved: false,
+            inputChannelsPerFrame: 2,
+            outputIsNonInterleaved: true,
+            outputChannelsPerFrame: 1
+        )
+        withAudioBufferList(buffers: [(channels: 2, samples: [0.2, 0.8, -0.4, 0.4])]) { inList in
+            withMutableAudioBufferList(buffers: [(channels: 1, samples: [0, 0])]) { outList, extract in
+                AudioBufferRouter.routePassthrough(
+                    input: inList, output: outList, layout: interleavedStereoToPlanarMono)
+                #expect(extract()[0] == [0.5, 0.0])
+            }
+        }
+        withAudioBufferList(buffers: [(channels: 1, samples: [0.3, -0.6])]) { inList in
+            withMutableAudioBufferList(buffers: [(channels: 1, samples: [0, 0])]) { outList, extract in
+                AudioBufferRouter.routePassthrough(
+                    input: inList, output: outList, layout: interleavedStereoToPlanarMono)
+                #expect(extract()[0] == [0.3, -0.6])
+            }
+        }
+
+        // Interleaved mono -> interleaved mono
+        let monoToMono = PassthroughLayout(
+            inputBufferOffset: 0,
+            inputBufferCount: 1,
+            inputIsNonInterleaved: false,
+            inputChannelsPerFrame: 1,
+            outputIsNonInterleaved: false,
+            outputChannelsPerFrame: 1
+        )
+        withAudioBufferList(buffers: [(channels: 1, samples: [0.1, -0.2])]) { inList in
+            withMutableAudioBufferList(buffers: [(channels: 1, samples: [0, 0])]) { outList, extract in
+                AudioBufferRouter.routePassthrough(input: inList, output: outList, layout: monoToMono)
+                #expect(extract()[0] == [0.1, -0.2])
+            }
+        }
+
+        // Planar mono -> planar stereo, planar mono, interleaved stereo, interleaved mono
+        let planarMonoToPlanarStereo = PassthroughLayout(
+            inputBufferOffset: 0,
+            inputBufferCount: 1,
+            inputIsNonInterleaved: true,
+            inputChannelsPerFrame: 1,
+            outputIsNonInterleaved: true,
+            outputChannelsPerFrame: 2
+        )
+        withAudioBufferList(buffers: [(channels: 1, samples: [0.4, -0.4])]) { inList in
+            withMutableAudioBufferList(
+                buffers: [(channels: 1, samples: [0, 0]), (channels: 1, samples: [0, 0])]
+            ) { outList, extract in
+                AudioBufferRouter.routePassthrough(input: inList, output: outList, layout: planarMonoToPlanarStereo)
+                let res = extract()
+                #expect(res[0] == [0.4, -0.4])
+                #expect(res[1] == [0.4, -0.4])
+            }
+            withMutableAudioBufferList(buffers: [(channels: 1, samples: [0, 0])]) { outList, extract in
+                AudioBufferRouter.routePassthrough(input: inList, output: outList, layout: planarMonoToPlanarStereo)
+                #expect(extract()[0] == [0.4, -0.4])
+            }
+        }
+
+        let planarStereoToPlanarMono = PassthroughLayout(
+            inputBufferOffset: 0,
+            inputBufferCount: 2,
+            inputIsNonInterleaved: true,
+            inputChannelsPerFrame: 2,
+            outputIsNonInterleaved: true,
+            outputChannelsPerFrame: 1
+        )
+        withAudioBufferList(buffers: [(channels: 1, samples: [0.25, -0.75]), (channels: 1, samples: [0.75, 0.25])]) {
+            inList in
+            withMutableAudioBufferList(buffers: [(channels: 1, samples: [0, 0])]) { outList, extract in
+                AudioBufferRouter.routePassthrough(input: inList, output: outList, layout: planarStereoToPlanarMono)
+                #expect(extract()[0] == [0.5, -0.25])
+            }
+        }
+
+        let planarMonoToInterleaved = PassthroughLayout(
+            inputBufferOffset: 0,
+            inputBufferCount: 1,
+            inputIsNonInterleaved: true,
+            inputChannelsPerFrame: 1,
+            outputIsNonInterleaved: false,
+            outputChannelsPerFrame: 2
+        )
+        withAudioBufferList(buffers: [(channels: 1, samples: [0.7, -0.3])]) { inList in
+            withMutableAudioBufferList(buffers: [(channels: 2, samples: [0, 0, 0, 0])]) { outList, extract in
+                AudioBufferRouter.routePassthrough(input: inList, output: outList, layout: planarMonoToInterleaved)
+                #expect(extract()[0] == [0.7, 0.7, -0.3, -0.3])
+            }
+            withMutableAudioBufferList(buffers: [(channels: 1, samples: [0, 0])]) { outList, extract in
+                AudioBufferRouter.routePassthrough(input: inList, output: outList, layout: planarMonoToInterleaved)
+                #expect(extract()[0] == [0.7, -0.3])
+            }
+        }
+
+        let planarStereoToInterleavedMono = PassthroughLayout(
+            inputBufferOffset: 0,
+            inputBufferCount: 2,
+            inputIsNonInterleaved: true,
+            inputChannelsPerFrame: 2,
+            outputIsNonInterleaved: false,
+            outputChannelsPerFrame: 1
+        )
+        withAudioBufferList(buffers: [(channels: 1, samples: [0.2, 0.4]), (channels: 1, samples: [0.8, -0.4])]) {
+            inList in
+            withMutableAudioBufferList(buffers: [(channels: 1, samples: [0, 0])]) { outList, extract in
+                AudioBufferRouter.routePassthrough(
+                    input: inList, output: outList, layout: planarStereoToInterleavedMono)
+                #expect(extract()[0] == [0.5, 0.0])
+            }
+        }
+    }
 }
 
 private func rms(_ samples: ArraySlice<Float>) -> Float {
