@@ -708,6 +708,198 @@ struct InputMonitorBufferRouterTests {
         #expect(abs((published?.rightPeak ?? 0) - 1.02) < 1e-5)
         #expect(abs((published?.peak ?? 0) - 1.02) < 1e-5)
     }
+
+    @Test("Routes mono input to 1-channel mono output with smoothing, NaN sanitization, and clipping telemetry")
+    func monoInputToSingleChannelMonoOutput() {
+        let inputSamples: [Float] = [0.5, .nan, 1.05, -0.25]
+        let layout = InputMonitorLayout(
+            inputBufferOffset: 0,
+            inputBufferCount: 1,
+            inputIsNonInterleaved: false,
+            inputChannelCount: 1,
+            outputBufferOffset: 0,
+            outputBufferCount: 1,
+            outputIsNonInterleaved: false,
+            outputChannelCount: 1
+        )
+        var smoother = InputMonitorGainSmoother(initialGain: 0.5, sampleRate: 48_000, timeConstantSeconds: 0)
+        var outputSamples = [Float](repeating: 9.0, count: 4)
+        var result = InputMonitorRoutingResult.empty
+
+        withInputBufferList(buffers: [(channels: 1, samples: inputSamples)]) { inList in
+            withMutableOutputBufferList(buffers: [(channels: 1, samples: outputSamples)]) { outList, extract in
+                result = InputMonitorBufferRouter.route(
+                    input: inList,
+                    output: outList,
+                    layout: layout,
+                    parameters: InputMonitorParameters(gain: 0.5, channelRouting: .ch1Mono),
+                    gainSmoother: &smoother
+                )
+                outputSamples = extract()[0]
+            }
+        }
+
+        #expect(result.routedFrames == 4)
+        #expect(result.levelSnapshot.isClipping)
+        #expect(abs(result.levelSnapshot.leftPeak - 1.05) < 1e-5)
+        #expect(abs(outputSamples[0] - 0.25) < 1e-5)
+        #expect(outputSamples[1] == 0.0)
+        #expect(abs(outputSamples[2] - 0.525) < 1e-5)
+        #expect(abs(outputSamples[3] - (-0.125)) < 1e-5)
+    }
+
+    @Test("InputMonitorLayout resolves multi-stream output offsets, fallbacks, and rejects invalid formats")
+    func layoutOutputOffsetsFallbacksAndFormatRejections() throws {
+        let stereoInterleaved = makeFloat32ASBD(channels: 2, nonInterleaved: false)
+        let stereoPlanar = makeFloat32ASBD(channels: 2, nonInterleaved: true)
+
+        // Custom output counts + aggregate output leading offset, trailing fallback, and zero fallback.
+        let leadingOut = try InputMonitorLayout.resolve(
+            inputFormat: stereoPlanar,
+            outputFormat: stereoPlanar,
+            leadingInputBufferCount: 3,
+            inputDeviceBufferChannelCounts: [1, 1],
+            aggregateInputBufferChannelCounts: [1, 1, 1],  // count < 3 + 2, >= 2 -> trailing offset 1
+            leadingOutputBufferCount: 1,
+            outputDeviceBufferChannelCounts: [1, 1],
+            aggregateOutputBufferChannelCounts: [1, 1, 1]
+        )
+        #expect(leadingOut.inputBufferOffset == 1)
+        #expect(leadingOut.outputBufferOffset == 1)
+
+        let trailingOut = try InputMonitorLayout.resolve(
+            inputFormat: stereoPlanar,
+            outputFormat: stereoPlanar,
+            leadingInputBufferCount: 2,
+            inputDeviceBufferChannelCounts: [1, 1],
+            aggregateInputBufferChannelCounts: [1],  // count < 2 -> offset 0
+            leadingOutputBufferCount: 3,
+            outputDeviceBufferChannelCounts: [1, 1],
+            aggregateOutputBufferChannelCounts: [1, 1, 1]  // trailing offset 1
+        )
+        #expect(trailingOut.inputBufferOffset == 0)
+        #expect(trailingOut.outputBufferOffset == 1)
+
+        let zeroFallbackOut = try InputMonitorLayout.resolve(
+            inputFormat: stereoInterleaved,
+            outputFormat: stereoPlanar,
+            aggregateInputBufferChannelCounts: [2],
+            leadingOutputBufferCount: 2,
+            outputDeviceBufferChannelCounts: [1, 1],
+            aggregateOutputBufferChannelCounts: [1]  // count < 2 -> offset 0
+        )
+        #expect(zeroFallbackOut.outputBufferOffset == 0)
+
+        // Zero-channel custom input/output counts rejected.
+        #expect(throws: AudioCaptureError.self) {
+            _ = try InputMonitorLayout.resolve(
+                inputFormat: stereoInterleaved,
+                outputFormat: stereoInterleaved,
+                inputDeviceBufferChannelCounts: [0, 0],
+                aggregateInputBufferChannelCounts: [2]
+            )
+        }
+        #expect(throws: AudioCaptureError.self) {
+            _ = try InputMonitorLayout.resolve(
+                inputFormat: stereoInterleaved,
+                outputFormat: stereoInterleaved,
+                aggregateInputBufferChannelCounts: [2],
+                outputDeviceBufferChannelCounts: [0]
+            )
+        }
+
+        // Non-PCM and 0-channel ASBD rejected.
+        var nonPCM = stereoInterleaved
+        nonPCM.mFormatID = kAudioFormatMPEG4AAC
+        #expect(throws: AudioCaptureError.self) {
+            _ = try InputMonitorLayout.resolve(
+                inputFormat: nonPCM,
+                outputFormat: stereoInterleaved,
+                aggregateInputBufferChannelCounts: [2]
+            )
+        }
+        var zeroCh = stereoInterleaved
+        zeroCh.mChannelsPerFrame = 0
+        #expect(throws: AudioCaptureError.self) {
+            _ = try InputMonitorLayout.resolve(
+                inputFormat: stereoInterleaved,
+                outputFormat: zeroCh,
+                aggregateInputBufferChannelCounts: [2]
+            )
+        }
+    }
+
+    @Test("Handles nil output, out-of-range offsets, and nil mData buffers without crashing")
+    func boundaryGuardReturnsEmptySafely() {
+        let layout = InputMonitorLayout(
+            inputBufferOffset: 0,
+            inputBufferCount: 1,
+            inputIsNonInterleaved: false,
+            inputChannelCount: 2,
+            outputBufferOffset: 0,
+            outputBufferCount: 1,
+            outputIsNonInterleaved: false,
+            outputChannelCount: 2
+        )
+        var smoother = InputMonitorGainSmoother(initialGain: 1.0, sampleRate: 48_000)
+
+        #expect(
+            InputMonitorBufferRouter.route(
+                input: nil,
+                output: nil,
+                layout: layout,
+                parameters: InputMonitorParameters(),
+                gainSmoother: &smoother
+            ) == .empty
+        )
+
+        // Out-of-range output offset zeroes output and returns empty.
+        let badOutputOffset = InputMonitorLayout(
+            inputBufferOffset: 0,
+            inputBufferCount: 1,
+            inputIsNonInterleaved: false,
+            inputChannelCount: 2,
+            outputBufferOffset: 4,
+            outputBufferCount: 1,
+            outputIsNonInterleaved: false,
+            outputChannelCount: 2
+        )
+        withInputBufferList(buffers: [(channels: 2, samples: [0.5, -0.5])]) { inList in
+            withMutableOutputBufferList(buffers: [(channels: 2, samples: [9.0, 9.0])]) { outList, extract in
+                let result = InputMonitorBufferRouter.route(
+                    input: inList,
+                    output: outList,
+                    layout: badOutputOffset,
+                    parameters: InputMonitorParameters(),
+                    gainSmoother: &smoother
+                )
+                #expect(result == .empty)
+                #expect(extract()[0] == [0.0, 0.0])
+            }
+        }
+
+        // Nil mData in input/output returns empty safely.
+        var emptyIn = AudioBufferList(
+            mNumberBuffers: 1,
+            mBuffers: AudioBuffer(mNumberChannels: 2, mDataByteSize: 0, mData: nil)
+        )
+        var emptyOut = AudioBufferList(
+            mNumberBuffers: 1,
+            mBuffers: AudioBuffer(mNumberChannels: 2, mDataByteSize: 0, mData: nil)
+        )
+        withUnsafePointer(to: &emptyIn) { inPtr in
+            withUnsafeMutablePointer(to: &emptyOut) { outPtr in
+                let result = InputMonitorBufferRouter.route(
+                    input: inPtr,
+                    output: outPtr,
+                    layout: layout,
+                    parameters: InputMonitorParameters(),
+                    gainSmoother: &smoother
+                )
+                #expect(result == .empty)
+            }
+        }
+    }
 }
 
 // MARK: - Synthetic Signal & AudioBufferList Test Helpers
