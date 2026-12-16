@@ -44,52 +44,12 @@ package enum CoreAudioHAL {
 
     /// Lists all Core Audio device IDs currently registered with the HAL.
     package static func allDeviceIDs() throws -> [AudioDeviceID] {
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDevices,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
+        try readObjectIDList(
+            objectID: AudioObjectID(kAudioObjectSystemObject),
+            selector: kAudioHardwarePropertyDevices,
+            scope: kAudioObjectPropertyScopeGlobal,
+            propertyName: "kAudioHardwarePropertyDevices"
         )
-        var dataSize: UInt32 = 0
-        let sizeStatus = AudioObjectGetPropertyDataSize(
-            AudioObjectID(kAudioObjectSystemObject),
-            &address,
-            0,
-            nil,
-            &dataSize
-        )
-        guard sizeStatus == noErr else {
-            throw AudioCaptureError.devicePropertyUnavailable(
-                property: "kAudioHardwarePropertyDevices",
-                status: sizeStatus
-            )
-        }
-        let count = Int(dataSize) / MemoryLayout<AudioDeviceID>.size
-        guard count > 0 else {
-            return []
-        }
-
-        var deviceIDs = [AudioDeviceID](repeating: kAudioObjectUnknown, count: count)
-        let status = deviceIDs.withUnsafeMutableBytes { rawBuffer in
-            guard let baseAddress = rawBuffer.baseAddress else {
-                return kAudioHardwareUnspecifiedError
-            }
-            return AudioObjectGetPropertyData(
-                AudioObjectID(kAudioObjectSystemObject),
-                &address,
-                0,
-                nil,
-                &dataSize,
-                baseAddress
-            )
-        }
-        guard status == noErr else {
-            throw AudioCaptureError.devicePropertyUnavailable(
-                property: "kAudioHardwarePropertyDevices",
-                status: status
-            )
-        }
-        let actualCount = Int(dataSize) / MemoryLayout<AudioDeviceID>.size
-        return Array(deviceIDs.prefix(actualCount))
     }
 
     /// Reads the current system default input device ID.
@@ -126,31 +86,42 @@ package enum CoreAudioHAL {
         for deviceID: AudioDeviceID,
         isDefault: Bool = false
     ) throws -> AudioInputDevice {
-        let channels = inputChannelCount(for: deviceID)
-        guard channels > 0 else {
+        try buildInputDevice(
+            id: deviceID,
+            isDefault: isDefault,
+            inputChannels: inputChannelCount(for: deviceID),
+            uidProvider: { try deviceUID(for: deviceID) },
+            name: deviceName(for: deviceID, fallback: "Unknown Input Device"),
+            sampleRate: nominalSampleRate(for: deviceID),
+            transportType: deviceTransportType(for: deviceID)
+        )
+    }
+
+    internal static func buildInputDevice(
+        id: AudioDeviceID,
+        isDefault: Bool,
+        inputChannels: Int,
+        uidProvider: () throws -> String,
+        name: String,
+        sampleRate: Double?,
+        transportType: UInt32?
+    ) throws -> AudioInputDevice {
+        guard inputChannels > 0 else {
             throw AudioCaptureError.devicePropertyUnavailable(
                 property: "kAudioDevicePropertyStreamConfiguration",
                 status: kAudioHardwareBadDeviceError
             )
         }
-        let uid = try deviceUID(for: deviceID)
-        let name = deviceName(for: deviceID, fallback: "Unknown Input Device")
-        let sampleRate = nominalSampleRate(for: deviceID) ?? 0
-        let transportType = AudioDeviceTransportType(rawTransportType: deviceTransportType(for: deviceID))
+        let uid = try uidProvider()
         return AudioInputDevice(
-            id: deviceID,
+            id: id,
             uid: uid,
             name: name,
-            inputChannelCount: channels,
-            sampleRate: sampleRate,
-            transportType: transportType,
+            inputChannelCount: inputChannels,
+            sampleRate: sampleRate ?? 0,
+            transportType: AudioDeviceTransportType(rawTransportType: transportType),
             isDefault: isDefault
         )
-    }
-
-    /// Lists all active audio input devices sorted deterministically with the default input device first.
-    package static func inputDevices() throws -> [AudioInputDevice] {
-        try AudioInputDeviceCatalog.fetchInputDevices()
     }
 
     /// Reads the transport type (`kAudioDevicePropertyTransportType`) of an audio device.
@@ -166,12 +137,6 @@ package enum CoreAudioHAL {
     /// Reads the total number of input channels available on an audio device.
     package static func inputChannelCount(for deviceID: AudioDeviceID) -> Int {
         streamConfigurationChannelCounts(for: deviceID, scope: kAudioDevicePropertyScopeInput)
-            .reduce(0, +)
-    }
-
-    /// Reads the total number of output channels available on an audio device.
-    package static func outputChannelCount(for deviceID: AudioDeviceID) -> Int {
-        streamConfigurationChannelCounts(for: deviceID, scope: kAudioDevicePropertyScopeOutput)
             .reduce(0, +)
     }
 
@@ -231,52 +196,12 @@ package enum CoreAudioHAL {
 
     /// Lists all Core Audio process object IDs registered with the HAL.
     package static func processObjectList() throws -> [AudioObjectID] {
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyProcessObjectList,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
+        try readObjectIDList(
+            objectID: AudioObjectID(kAudioObjectSystemObject),
+            selector: kAudioHardwarePropertyProcessObjectList,
+            scope: kAudioObjectPropertyScopeGlobal,
+            propertyName: "kAudioHardwarePropertyProcessObjectList"
         )
-        var dataSize: UInt32 = 0
-        let sizeStatus = AudioObjectGetPropertyDataSize(
-            AudioObjectID(kAudioObjectSystemObject),
-            &address,
-            0,
-            nil,
-            &dataSize
-        )
-        guard sizeStatus == noErr else {
-            throw AudioCaptureError.devicePropertyUnavailable(
-                property: "kAudioHardwarePropertyProcessObjectList",
-                status: sizeStatus
-            )
-        }
-        let count = Int(dataSize) / MemoryLayout<AudioObjectID>.size
-        guard count > 0 else {
-            return []
-        }
-
-        var objectIDs = [AudioObjectID](repeating: kAudioObjectUnknown, count: count)
-        let status = objectIDs.withUnsafeMutableBytes { rawBuffer in
-            guard let baseAddress = rawBuffer.baseAddress else {
-                return kAudioHardwareUnspecifiedError
-            }
-            return AudioObjectGetPropertyData(
-                AudioObjectID(kAudioObjectSystemObject),
-                &address,
-                0,
-                nil,
-                &dataSize,
-                baseAddress
-            )
-        }
-        guard status == noErr else {
-            throw AudioCaptureError.devicePropertyUnavailable(
-                property: "kAudioHardwarePropertyProcessObjectList",
-                status: status
-            )
-        }
-        let actualCount = Int(dataSize) / MemoryLayout<AudioObjectID>.size
-        return Array(objectIDs.prefix(actualCount))
     }
 
     /// Translates a Unix PID to its Core Audio process `AudioObjectID`, if registered.
@@ -367,21 +292,12 @@ package enum CoreAudioHAL {
 
     /// Reads the audio stream basic description of a Process Tap object.
     package static func tapFormat(for tapID: AudioObjectID) throws -> AudioStreamBasicDescription {
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioTapPropertyFormat,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
+        try readStreamBasicDescription(
+            objectID: tapID,
+            selector: kAudioTapPropertyFormat,
+            scope: kAudioObjectPropertyScopeGlobal,
+            propertyName: "kAudioTapPropertyFormat"
         )
-        var format = AudioStreamBasicDescription()
-        var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
-        let status = AudioObjectGetPropertyData(tapID, &address, 0, nil, &size, &format)
-        guard status == noErr else {
-            throw AudioCaptureError.devicePropertyUnavailable(
-                property: "kAudioTapPropertyFormat",
-                status: status
-            )
-        }
-        return format
     }
 
     /// Reads the channel count of each `AudioBuffer` in a device's stream configuration for a given scope.
@@ -428,21 +344,12 @@ package enum CoreAudioHAL {
         for deviceID: AudioDeviceID,
         scope: AudioObjectPropertyScope
     ) throws -> AudioStreamBasicDescription {
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyStreamFormat,
-            mScope: scope,
-            mElement: kAudioObjectPropertyElementMain
+        try readStreamBasicDescription(
+            objectID: deviceID,
+            selector: kAudioDevicePropertyStreamFormat,
+            scope: scope,
+            propertyName: "kAudioDevicePropertyStreamFormat"
         )
-        var format = AudioStreamBasicDescription()
-        var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
-        let status = AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, &format)
-        guard status == noErr else {
-            throw AudioCaptureError.devicePropertyUnavailable(
-                property: "kAudioDevicePropertyStreamFormat",
-                status: status
-            )
-        }
-        return format
     }
 
     /// Reads all stream object IDs belonging to a device in the specified scope.
@@ -450,51 +357,22 @@ package enum CoreAudioHAL {
         for deviceID: AudioDeviceID,
         scope: AudioObjectPropertyScope
     ) -> [AudioStreamID] {
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyStreams,
-            mScope: scope,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        var dataSize: UInt32 = 0
-        let sizeStatus = AudioObjectGetPropertyDataSize(deviceID, &address, 0, nil, &dataSize)
-        guard sizeStatus == noErr, dataSize > 0 else {
-            return []
-        }
-        let count = Int(dataSize) / MemoryLayout<AudioStreamID>.size
-        guard count > 0 else {
-            return []
-        }
-        var ids = [AudioStreamID](repeating: kAudioObjectUnknown, count: count)
-        let status = ids.withUnsafeMutableBytes { rawBuffer in
-            guard let baseAddress = rawBuffer.baseAddress else {
-                return kAudioHardwareUnspecifiedError
-            }
-            return AudioObjectGetPropertyData(deviceID, &address, 0, nil, &dataSize, baseAddress)
-        }
-        guard status == noErr else {
-            return []
-        }
-        let actualCount = Int(dataSize) / MemoryLayout<AudioStreamID>.size
-        return Array(ids.prefix(actualCount))
+        (try? readObjectIDList(
+            objectID: deviceID,
+            selector: kAudioDevicePropertyStreams,
+            scope: scope,
+            propertyName: "kAudioDevicePropertyStreams"
+        )) ?? []
     }
 
     /// Reads the virtual `AudioStreamBasicDescription` of a specific stream.
     package static func streamVirtualFormat(for streamID: AudioStreamID) throws -> AudioStreamBasicDescription {
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioStreamPropertyVirtualFormat,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
+        try readStreamBasicDescription(
+            objectID: streamID,
+            selector: kAudioStreamPropertyVirtualFormat,
+            scope: kAudioObjectPropertyScopeGlobal,
+            propertyName: "kAudioStreamPropertyVirtualFormat"
         )
-        var format = AudioStreamBasicDescription()
-        var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
-        let status = AudioObjectGetPropertyData(streamID, &address, 0, nil, &size, &format)
-        guard status == noErr else {
-            throw AudioCaptureError.devicePropertyUnavailable(
-                property: "kAudioStreamPropertyVirtualFormat",
-                status: status
-            )
-        }
-        return format
     }
 
     // MARK: - Latency Properties
@@ -592,13 +470,38 @@ package enum CoreAudioHAL {
         for deviceID: AudioDeviceID,
         scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal
     ) throws -> UInt32 {
+        try setBufferFrameSize(
+            requestedFrameSize,
+            scope: scope,
+            readRange: { bufferFrameSizeRange(for: deviceID, scope: $0) },
+            writeFrameSize: { target, writeScope in
+                var mutableTarget = target
+                var address = AudioObjectPropertyAddress(
+                    mSelector: kAudioDevicePropertyBufferFrameSize,
+                    mScope: writeScope,
+                    mElement: kAudioObjectPropertyElementMain
+                )
+                let size = UInt32(MemoryLayout<UInt32>.size)
+                return AudioObjectSetPropertyData(deviceID, &address, 0, nil, size, &mutableTarget)
+            },
+            readFrameSize: { bufferFrameSize(for: deviceID, scope: $0) }
+        )
+    }
+
+    internal static func setBufferFrameSize(
+        _ requestedFrameSize: UInt32,
+        scope: AudioObjectPropertyScope,
+        readRange: (AudioObjectPropertyScope) -> ClosedRange<UInt32>?,
+        writeFrameSize: (UInt32, AudioObjectPropertyScope) -> OSStatus,
+        readFrameSize: (AudioObjectPropertyScope) -> UInt32?
+    ) throws -> UInt32 {
         let supportedRange: ClosedRange<UInt32>?
-        if let directRange = bufferFrameSizeRange(for: deviceID, scope: scope) {
+        if let directRange = readRange(scope) {
             supportedRange = directRange
         } else if scope == kAudioObjectPropertyScopeGlobal {
             supportedRange =
-                bufferFrameSizeRange(for: deviceID, scope: kAudioDevicePropertyScopeOutput)
-                ?? bufferFrameSizeRange(for: deviceID, scope: kAudioDevicePropertyScopeInput)
+                readRange(kAudioDevicePropertyScopeOutput)
+                ?? readRange(kAudioDevicePropertyScopeInput)
         } else {
             supportedRange = nil
         }
@@ -610,14 +513,8 @@ package enum CoreAudioHAL {
             )
         }
 
-        var targetFrameSize = clampedBufferFrameSize(requestedFrameSize, within: supportedRange)
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyBufferFrameSize,
-            mScope: scope,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        let size = UInt32(MemoryLayout<UInt32>.size)
-        let status = AudioObjectSetPropertyData(deviceID, &address, 0, nil, size, &targetFrameSize)
+        let targetFrameSize = clampedBufferFrameSize(requestedFrameSize, within: supportedRange)
+        let status = writeFrameSize(targetFrameSize, scope)
         guard status == noErr else {
             throw AudioCaptureError.devicePropertyUnavailable(
                 property: "kAudioDevicePropertyBufferFrameSize",
@@ -625,8 +522,8 @@ package enum CoreAudioHAL {
             )
         }
 
-        return bufferFrameSize(for: deviceID, scope: scope)
-            ?? bufferFrameSize(for: deviceID, scope: kAudioObjectPropertyScopeGlobal)
+        return readFrameSize(scope)
+            ?? readFrameSize(kAudioObjectPropertyScopeGlobal)
             ?? targetFrameSize
     }
 
@@ -671,10 +568,19 @@ package enum CoreAudioHAL {
         for deviceID: AudioDeviceID,
         scope: AudioObjectPropertyScope
     ) -> UInt32 {
-        let streams = streamIDs(for: deviceID, scope: scope)
+        maxStreamLatency(
+            streamIDs: streamIDs(for: deviceID, scope: scope),
+            readLatency: { streamLatency(for: $0) }
+        )
+    }
+
+    internal static func maxStreamLatency(
+        streamIDs: [AudioStreamID],
+        readLatency: (AudioStreamID) -> UInt32?
+    ) -> UInt32 {
         var maximum: UInt32 = 0
-        for streamID in streams {
-            if let latency = streamLatency(for: streamID), latency > maximum {
+        for streamID in streamIDs {
+            if let latency = readLatency(streamID), latency > maximum {
                 maximum = latency
             }
         }
@@ -686,30 +592,100 @@ package enum CoreAudioHAL {
         for deviceID: AudioDeviceID,
         fallbackSampleRate: Double = 0
     ) -> CoreAudioDeviceLatencyInfo {
-        let rate = nominalSampleRate(for: deviceID) ?? fallbackSampleRate
-        let bufferFrames =
-            bufferFrameSize(for: deviceID, scope: kAudioObjectPropertyScopeGlobal)
-            ?? bufferFrameSize(for: deviceID, scope: kAudioDevicePropertyScopeOutput)
-            ?? 0
-        let inDeviceLat = deviceLatency(for: deviceID, scope: kAudioDevicePropertyScopeInput) ?? 0
-        let inSafety = safetyOffset(for: deviceID, scope: kAudioDevicePropertyScopeInput) ?? 0
-        let inStreamLat = maxStreamLatency(for: deviceID, scope: kAudioDevicePropertyScopeInput)
-        let outDeviceLat = deviceLatency(for: deviceID, scope: kAudioDevicePropertyScopeOutput) ?? 0
-        let outSafety = safetyOffset(for: deviceID, scope: kAudioDevicePropertyScopeOutput) ?? 0
-        let outStreamLat = maxStreamLatency(for: deviceID, scope: kAudioDevicePropertyScopeOutput)
-        return CoreAudioDeviceLatencyInfo(
-            sampleRate: rate,
-            bufferFrameSize: bufferFrames,
-            inputDeviceLatency: inDeviceLat,
-            inputSafetyOffset: inSafety,
-            inputStreamLatency: inStreamLat,
-            outputDeviceLatency: outDeviceLat,
-            outputSafetyOffset: outSafety,
-            outputStreamLatency: outStreamLat
+        buildDeviceLatencyInfo(
+            fallbackSampleRate: fallbackSampleRate,
+            nominalSampleRate: nominalSampleRate(for: deviceID),
+            globalBufferFrameSize: bufferFrameSize(for: deviceID, scope: kAudioObjectPropertyScopeGlobal),
+            outputBufferFrameSize: bufferFrameSize(for: deviceID, scope: kAudioDevicePropertyScopeOutput),
+            inputDeviceLatency: deviceLatency(for: deviceID, scope: kAudioDevicePropertyScopeInput),
+            inputSafetyOffset: safetyOffset(for: deviceID, scope: kAudioDevicePropertyScopeInput),
+            inputStreamLatency: maxStreamLatency(for: deviceID, scope: kAudioDevicePropertyScopeInput),
+            outputDeviceLatency: deviceLatency(for: deviceID, scope: kAudioDevicePropertyScopeOutput),
+            outputSafetyOffset: safetyOffset(for: deviceID, scope: kAudioDevicePropertyScopeOutput),
+            outputStreamLatency: maxStreamLatency(for: deviceID, scope: kAudioDevicePropertyScopeOutput)
+        )
+    }
+
+    internal static func buildDeviceLatencyInfo(
+        fallbackSampleRate: Double,
+        nominalSampleRate: Double?,
+        globalBufferFrameSize: UInt32?,
+        outputBufferFrameSize: UInt32?,
+        inputDeviceLatency: UInt32?,
+        inputSafetyOffset: UInt32?,
+        inputStreamLatency: UInt32,
+        outputDeviceLatency: UInt32?,
+        outputSafetyOffset: UInt32?,
+        outputStreamLatency: UInt32
+    ) -> CoreAudioDeviceLatencyInfo {
+        CoreAudioDeviceLatencyInfo(
+            sampleRate: nominalSampleRate ?? fallbackSampleRate,
+            bufferFrameSize: globalBufferFrameSize ?? outputBufferFrameSize ?? 0,
+            inputDeviceLatency: inputDeviceLatency ?? 0,
+            inputSafetyOffset: inputSafetyOffset ?? 0,
+            inputStreamLatency: inputStreamLatency,
+            outputDeviceLatency: outputDeviceLatency ?? 0,
+            outputSafetyOffset: outputSafetyOffset ?? 0,
+            outputStreamLatency: outputStreamLatency
         )
     }
 
     // MARK: - Private Helpers
+
+    private static func readObjectIDList<T>(
+        objectID: AudioObjectID,
+        selector: AudioObjectPropertySelector,
+        scope: AudioObjectPropertyScope,
+        propertyName: String
+    ) throws -> [T] where T: FixedWidthInteger {
+        var address = AudioObjectPropertyAddress(
+            mSelector: selector,
+            mScope: scope,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var dataSize: UInt32 = 0
+        let sizeStatus = AudioObjectGetPropertyDataSize(objectID, &address, 0, nil, &dataSize)
+        guard sizeStatus == noErr else {
+            throw AudioCaptureError.devicePropertyUnavailable(property: propertyName, status: sizeStatus)
+        }
+        let count = Int(dataSize) / MemoryLayout<T>.size
+        guard count > 0 else {
+            return []
+        }
+
+        var items = [T](repeating: 0, count: count)
+        let status = items.withUnsafeMutableBytes { rawBuffer in
+            guard let baseAddress = rawBuffer.baseAddress else {
+                return kAudioHardwareUnspecifiedError
+            }
+            return AudioObjectGetPropertyData(objectID, &address, 0, nil, &dataSize, baseAddress)
+        }
+        guard status == noErr else {
+            throw AudioCaptureError.devicePropertyUnavailable(property: propertyName, status: status)
+        }
+        let actualCount = Int(dataSize) / MemoryLayout<T>.size
+        return Array(items.prefix(actualCount))
+    }
+
+    private static func readStreamBasicDescription(
+        objectID: AudioObjectID,
+        selector: AudioObjectPropertySelector,
+        scope: AudioObjectPropertyScope,
+        propertyName: String
+    ) throws -> AudioStreamBasicDescription {
+        var address = AudioObjectPropertyAddress(
+            mSelector: selector,
+            mScope: scope,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var format = AudioStreamBasicDescription()
+        var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+        let status = AudioObjectGetPropertyData(objectID, &address, 0, nil, &size, &format)
+        guard status == noErr else {
+            throw AudioCaptureError.devicePropertyUnavailable(property: propertyName, status: status)
+        }
+        return format
+    }
 
     private static func readCFStringProperty(
         objectID: AudioObjectID,

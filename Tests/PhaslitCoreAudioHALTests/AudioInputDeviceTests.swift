@@ -15,6 +15,7 @@ private final class MockHALPropertyListenerBackend: HALPropertyListenerBackend, 
     private var activeEntries: [UUID: Entry] = [:]
     private(set) var addedAddresses: [AudioObjectPropertyAddress] = []
     private(set) var removedTokens: [HALPropertyListenerToken] = []
+    var onAddListener: (@Sendable (Int) -> Void)?
 
     init(failingSelectors: Set<AudioObjectPropertySelector> = []) {
         self.failingSelectors = failingSelectors
@@ -27,9 +28,11 @@ private final class MockHALPropertyListenerBackend: HALPropertyListenerBackend, 
         handler: @escaping @Sendable () -> Void
     ) -> HALPropertyListenerToken? {
         lock.lock()
-        defer { lock.unlock() }
         addedAddresses.append(address)
+        let currentCount = addedAddresses.count
+        let callback = onAddListener
         guard !failingSelectors.contains(address.mSelector) else {
+            lock.unlock()
             return nil
         }
         let token = HALPropertyListenerToken(
@@ -40,7 +43,15 @@ private final class MockHALPropertyListenerBackend: HALPropertyListenerBackend, 
             block: nil
         )
         activeEntries[token.id] = Entry(token: token, handler: handler)
+        lock.unlock()
+        callback?(currentCount)
         return token
+    }
+
+    func capturedHandler(selector: AudioObjectPropertySelector) -> (@Sendable () -> Void)? {
+        lock.lock()
+        defer { lock.unlock() }
+        return activeEntries.values.first { $0.token.address.mSelector == selector }?.handler
     }
 
     func removeListener(_ token: HALPropertyListenerToken) {
@@ -121,6 +132,12 @@ struct AudioInputDeviceTests {
         )
         #expect(AudioDeviceTransportType(rawTransportType: nil) == .other)
         #expect(AudioDeviceTransportType(rawTransportType: kAudioDeviceTransportTypeUnknown) == .other)
+        #expect(AudioDeviceTransportType(rawTransportType: kAudioDeviceTransportTypeFireWire) == .fireWire)
+        #expect(AudioDeviceTransportType(rawTransportType: kAudioDeviceTransportTypePCI) == .pci)
+        #expect(AudioDeviceTransportType(rawTransportType: kAudioDeviceTransportTypeHDMI) == .hdmi)
+        #expect(AudioDeviceTransportType(rawTransportType: kAudioDeviceTransportTypeDisplayPort) == .displayPort)
+        #expect(AudioDeviceTransportType(rawTransportType: kAudioDeviceTransportTypeAirPlay) == .airPlay)
+        #expect(AudioDeviceTransportType(rawTransportType: kAudioDeviceTransportTypeAVB) == .avb)
     }
 
     @Test("Filters out output-only, dead, missing-UID, and internal Phaslit aggregate devices")
@@ -387,5 +404,88 @@ struct AudioInputDeviceTests {
         )
         #expect(usbOutput.transportType == .usb)
         #expect(!usbOutput.transportType.isBuiltIn)
+    }
+
+    @Test("Sorts identical name and UID entries deterministically by AudioDeviceID")
+    func sortsIdenticalNameAndUIDByID() {
+        let descriptors: [RawAudioInputDeviceDescriptor] = [
+            RawAudioInputDeviceDescriptor(
+                id: 50,
+                uid: "same-uid",
+                name: "Duplicate Mic",
+                inputChannelCount: 1,
+                sampleRate: 48_000,
+                transportType: .usb
+            ),
+            RawAudioInputDeviceDescriptor(
+                id: 25,
+                uid: "same-uid",
+                name: "Duplicate Mic",
+                inputChannelCount: 1,
+                sampleRate: 48_000,
+                transportType: .usb
+            ),
+        ]
+
+        let devices = AudioInputDeviceCatalog.buildDeviceList(from: descriptors, defaultDeviceID: nil)
+        #expect(devices.map(\.id) == [25, 50])
+    }
+
+    @Test("fetchDefaultInputDevice maps noDefaultInputDevice to nil and rethrows other errors")
+    func fetchDefaultInputDeviceErrorContract() throws {
+        let expected = AudioInputDevice(
+            id: 77,
+            uid: "usb-mic",
+            name: "USB Mic",
+            inputChannelCount: 2,
+            sampleRate: 48_000,
+            transportType: .usb,
+            isDefault: true
+        )
+        let resolved = try AudioInputDeviceCatalog.fetchDefaultInputDevice(provider: { expected })
+        #expect(resolved == expected)
+
+        let missing = try AudioInputDeviceCatalog.fetchDefaultInputDevice(provider: {
+            throw AudioCaptureError.noDefaultInputDevice
+        })
+        #expect(missing == nil)
+
+        #expect(throws: AudioCaptureError.noDefaultOutputDevice) {
+            _ = try AudioInputDeviceCatalog.fetchDefaultInputDevice(provider: {
+                throw AudioCaptureError.noDefaultOutputDevice
+            })
+        }
+    }
+
+    @Test("Observer rolls back listeners when stop races with start and suppresses late callbacks")
+    func observerStopRaceRollbackAndLateCallbackSuppression() {
+        let backend = MockHALPropertyListenerBackend()
+        let recorder = EventRecorder()
+        let observer = CoreAudioInputDeviceObserver(backend: backend) { event in
+            recorder.append(event)
+        }
+
+        // Trigger stop() while start() is mid-way through registering listeners.
+        backend.onAddListener = { count in
+            if count == 1 {
+                observer.stop()
+            }
+        }
+        observer.start()
+
+        #expect(backend.activeCount == 0)
+        #expect(backend.removedSelectors.count == 2)
+
+        // Verify late callback suppression after normal start -> stop.
+        let lateBackend = MockHALPropertyListenerBackend()
+        let lateRecorder = EventRecorder()
+        let lateObserver = CoreAudioInputDeviceObserver(backend: lateBackend) { event in
+            lateRecorder.append(event)
+        }
+        lateObserver.start()
+        let captured = lateBackend.capturedHandler(selector: kAudioHardwarePropertyDevices)
+        lateObserver.stop()
+        captured?()
+        #expect(lateRecorder.events.isEmpty)
     }
 }
