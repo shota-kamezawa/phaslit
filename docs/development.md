@@ -32,7 +32,7 @@ mise x -- lefthook install
 
 - **ビルド確認**: `mise run build`
 - **単体テスト（`mise run test`）**: Xcode 未インストール（Command Line Tools のみ）＋ Swift 6.4 系環境では Swift Build のツールチェーン選択が非決定的に揺れ、素の `swift test` が `plugin for module 'TestingMacros' not found` で断続的に失敗することがあります。テスト実行時は解決パスを明示する `mise run test` を使用してください。
-- **カバレッジ計測・閾値検証**: `mise run coverage` で `Sources/` 配下の全体・ターゲット別・ファイル別カバレッジを集計出力し、最低ラインカバレッジ閾値（全体およびターゲット別）を検証します（計測のみ行う場合は `--no-threshold`、`--filter` / `--skip` 指定時は閾値検証を自動スキップ）。
+- **カバレッジ計測・閾値検証**: `mise run coverage` で `Sources/` 配下の全体・ターゲット別・ファイル別カバレッジを、`mise run coverage:scripts` で `scripts/*.py` のラインカバレッジを集計出力し、最低ラインカバレッジ閾値を検証します（計測のみ行う場合は `--no-threshold`、Swift の `--filter` / `--skip` や Python の `-p` / `-k` 指定時は閾値検証を自動スキップ、Python の未カバー行表示は `--show-missing`）。
 - **自動フォーマット**: 検査（`mise run lint:swift`）で指摘が出た場合は `mise run format:swift` で整形します。
 - **厳密なアーキテクチャ検証**: 通常は静的パーサで高速に検証する `mise run check:arch` を使用し、`Package.swift` 変更時など SwiftPM マニフェストを実解決して照合したい場合は `mise run check:arch --dump-package` を実行します。
 - **タスク一覧**: 利用可能なタスクの一覧は `mise tasks ls` で確認できます。
@@ -87,7 +87,7 @@ mise run screenshots --output-dir /tmp/phaslit-screenshots
 - **ツール自動更新ワークフローの承認**: [`.github/workflows/update-mise.yml`](../.github/workflows/update-mise.yml) が作成する PR は `GITHUB_TOKEN` 起因のため、CI が自動実行されません。内容を確認のうえ、PR 画面の **Approve and run** を承認して CI を実行してください。
 - **Git フック（[`lefthook.yml`](../lefthook.yml)）**:
   - `pre-commit`: ステージ済み差分に対する高速な静的検査・規約チェック・スクリプト単体テストを並列実行し、コミット時点で不備を検出します。
-  - `pre-push`: 全体ビルド、`.app` バンドル生成のスモーク確認、およびカバレッジ計測・閾値検証付き Swift 単体テストを順に実行し、実行可能成果物・テスト・カバレッジに問題がないことを push 前に確認します。
+  - `pre-push`: Python スクリプトのカバレッジ計測・閾値検証、全体ビルド、`.app` バンドル生成のスモーク確認、およびカバレッジ計測・閾値検証付き Swift 単体テストを順に実行し、実行可能成果物・テスト・カバレッジに問題がないことを push 前に確認します。
   - 具体的なフック定義・対象ファイルフィルタは [`lefthook.yml`](../lefthook.yml) を参照してください。
 
 ## バックログ・Issue 運用
