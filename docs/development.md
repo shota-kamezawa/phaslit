@@ -39,6 +39,8 @@ mise x -- lefthook install
 
 ## `.app` バンドルの生成と起動
 
+`mise run build:app` は `Resources/Info.plist` とアプリアイコンを組み込んでアドホック署名済み `build/Phaslit.app` を生成します。Xcode（`actool`）導入済み環境では `Resources/AppIcon.icon` から Liquid Glass 対応の `Assets.car` をコンパイルしつつ互換 `Resources/AppIcon.icns` を同梱し、Command Line Tools のみの環境では互換 `Resources/AppIcon.icns` へフォールバックします。
+
 ```bash
 # Release 構成で build/Phaslit.app を生成（アドホック署名付き）
 mise run build:app
@@ -78,6 +80,22 @@ mise run screenshots --output-dir /tmp/phaslit-screenshots
 ```
 
 通常の `mise run test` 実行時（`PHASLIT_SCREENSHOT_OUTPUT_DIR` 未指定時）はメモリ上で PNG 生成・ピクセル検証のみを行い、`docs/images/` は書き換えません。
+
+## アプリアイコン派生アセットの自動生成
+
+`Resources/AppIcon.icon` を更新した際は、`mise run icons` で Xcode 同梱の Icon Composer（`ictool`）と `iconutil` を用いて派生アセットを一括再生成できます。
+
+```bash
+# README 用 Light/Dark PNG（docs/images/phaslit-app-icon-{light,dark}.png）と
+# 互換 Resources/AppIcon.icns をまとめて再生成
+mise run icons
+
+# README 用 PNG のみ / 互換 .icns のみ再生成する場合
+mise run icons --readme-only
+mise run icons --icns-only
+```
+
+`ictool` は `xcode-select -p` 配下の `Icon Composer.app` から自動検出し、必要に応じて `--ictool <path>` または環境変数 `ICTOOL_PATH` で明示指定できます。
 
 ## 依存ロック・自動更新・Git フック運用
 

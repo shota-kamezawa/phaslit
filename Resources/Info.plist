@@ -8,6 +8,10 @@
     <string>Phaslit</string>
     <key>CFBundleExecutable</key>
     <string>Phaslit</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
+    <key>CFBundleIconName</key>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>io.github.shota-kamezawa.phaslit</string>
     <key>CFBundleInfoDictionaryVersion</key>

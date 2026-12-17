@@ -67,6 +67,10 @@ run = "python3 scripts/run-coverage.py"
 description = "Python 開発スクリプトのカバレッジ計測・集計および閾値検証"
 run = "PYTHONDONTWRITEBYTECODE=1 python3 scripts/run-script-coverage.py"
 
+[tasks.icons]
+description = "AppIcon.icon から README 用 PNG と互換 AppIcon.icns を再生成"
+run = "python3 scripts/generate-icons.py"
+
 [tasks.screenshots]
 description = "README 用スクリーンショットを再生成"
 run = "python3 scripts/generate-screenshots.py"

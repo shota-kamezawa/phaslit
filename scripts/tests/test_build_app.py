@@ -1,17 +1,44 @@
 from __future__ import annotations
 
 import io
+import json
 import os
+import plistlib
 import stat
 import subprocess
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 from _loader import load_script_module
 
 build_app = load_script_module("build_app", "build-app.py")
+
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+
+
+def _populate_resources(root: Path, *, include_plist: bool = True, include_icon_bundle: bool = True, include_icns: bool = True) -> None:
+    resources = root / "Resources"
+    resources.mkdir(parents=True, exist_ok=True)
+    if include_plist:
+        (resources / "Info.plist").write_text("<plist/>", encoding="utf-8")
+    if include_icon_bundle:
+        icon_bundle = resources / "AppIcon.icon"
+        (icon_bundle / "Assets").mkdir(parents=True, exist_ok=True)
+        (icon_bundle / "icon.json").write_text('{"groups":[]}', encoding="utf-8")
+    if include_icns:
+        (resources / "AppIcon.icns").write_bytes(b"icnsCUSTOM_FALLBACK")
+
+
+def _create_fake_executable(root: Path, config: str = "debug") -> tuple[Path, Path]:
+    bin_dir = root / ".build" / config
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    exe = bin_dir / "PhaslitApp"
+    exe.write_bytes(b"#!/bin/sh\n")
+    exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
+    return bin_dir, exe
 
 
 class ParseArgsTests(unittest.TestCase):
@@ -40,6 +67,64 @@ class ParseArgsTests(unittest.TestCase):
                 self.assertEqual(ctx.exception.code, 1)
 
 
+class IconHelpersTests(unittest.TestCase):
+    def test_is_actool_available_true_when_xcrun_succeeds(self) -> None:
+        def fake_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            self.assertEqual(cmd, ["xcrun", "--find", "actool"])
+            return subprocess.CompletedProcess(cmd, 0, stdout="/usr/bin/actool\n", stderr="")
+
+        self.assertTrue(build_app.is_actool_available(runner=fake_runner))
+
+    def test_is_actool_available_false_when_missing_or_oserror(self) -> None:
+        def fail_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="not found")
+
+        def raise_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            raise FileNotFoundError("xcrun")
+
+        self.assertFalse(build_app.is_actool_available(runner=fail_runner))
+        self.assertFalse(build_app.is_actool_available(runner=raise_runner))
+
+    def test_compile_app_icon_with_actool_errors_when_assets_car_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            icon_src = root / "AppIcon.icon"
+            icon_src.mkdir()
+            resources_dir = root / "Resources"
+            resources_dir.mkdir()
+
+            def fake_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            err = io.StringIO()
+            with redirect_stderr(err):
+                code = build_app.compile_app_icon_with_actool(
+                    icon_src,
+                    resources_dir,
+                    runner=fake_runner,
+                )
+            self.assertEqual(code, 1)
+            self.assertIn("Assets.car was not generated", err.getvalue())
+
+    def test_compile_app_icon_with_actool_propagates_nonzero_exit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            icon_src = root / "AppIcon.icon"
+            icon_src.mkdir()
+            resources_dir = root / "Resources"
+            resources_dir.mkdir()
+
+            def fake_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+                return subprocess.CompletedProcess(cmd, 2, stdout="", stderr="failed")
+
+            code = build_app.compile_app_icon_with_actool(
+                icon_src,
+                resources_dir,
+                runner=fake_runner,
+            )
+            self.assertEqual(code, 2)
+
+
 class MainTests(unittest.TestCase):
     def test_missing_info_plist_fails_before_running_swift(self) -> None:
         called = False
@@ -57,30 +142,77 @@ class MainTests(unittest.TestCase):
             self.assertFalse(called)
             self.assertIn("Info.plist not found", err.getvalue())
 
-    def test_assembles_bundle_and_runs_codesign_in_order(self) -> None:
+    def test_missing_icon_bundle_fails_before_running_swift(self) -> None:
+        called = False
+
+        def fake_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            nonlocal called
+            called = True
+            return subprocess.CompletedProcess(cmd, 0)
+
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            plist = root / "Resources" / "Info.plist"
-            plist.parent.mkdir(parents=True)
-            plist.write_text("<plist/>", encoding="utf-8")
+            _populate_resources(root, include_icon_bundle=False)
+            err = io.StringIO()
+            with redirect_stderr(err):
+                code = build_app.main(["debug"], root_dir=root, runner=fake_runner)
+            self.assertEqual(code, 1)
+            self.assertFalse(called)
+            self.assertIn("Icon Composer bundle not found", err.getvalue())
 
-            bin_dir = root / ".build" / "debug"
-            bin_dir.mkdir(parents=True)
-            exe = bin_dir / "PhaslitApp"
-            exe.write_bytes(b"#!/bin/sh\n")
-            exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
+    def test_missing_icns_fails_before_running_swift(self) -> None:
+        called = False
+
+        def fake_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            nonlocal called
+            called = True
+            return subprocess.CompletedProcess(cmd, 0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _populate_resources(root, include_icns=False)
+            err = io.StringIO()
+            with redirect_stderr(err):
+                code = build_app.main(["debug"], root_dir=root, runner=fake_runner)
+            self.assertEqual(code, 1)
+            self.assertFalse(called)
+            self.assertIn("Compatibility icon not found", err.getvalue())
+
+    def test_assembles_bundle_with_actool_and_runs_codesign_after_icons(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _populate_resources(root)
+            bin_dir, _ = _create_fake_executable(root, "debug")
 
             # Create stale file to confirm clean reassembly
             stale = root / "build" / "Phaslit.app" / "Contents" / "stale.txt"
             stale.parent.mkdir(parents=True)
             stale.write_text("stale", encoding="utf-8")
 
+            app_bundle = root / "build" / "Phaslit.app"
+            resources_dir = app_bundle / "Contents" / "Resources"
             commands: list[list[str]] = []
+            icons_present_before_sign = False
 
-            def fake_runner(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            def fake_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+                nonlocal icons_present_before_sign
                 commands.append(cmd)
                 if "--show-bin-path" in cmd:
                     return subprocess.CompletedProcess(cmd, 0, stdout=f"{bin_dir}\n", stderr="")
+                if cmd[:2] == ["xcrun", "--find"]:
+                    return subprocess.CompletedProcess(cmd, 0, stdout="/usr/bin/actool\n", stderr="")
+                if cmd[:2] == ["xcrun", "actool"]:
+                    compile_dir = Path(cmd[cmd.index("--compile") + 1])
+                    (compile_dir / "Assets.car").write_bytes(b"CAR_DATA")
+                    # Simulate actool emitting a generic .icns that should be overwritten by compatibility .icns
+                    (compile_dir / "AppIcon.icns").write_bytes(b"icnsGENERIC")
+                    return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+                if cmd[0] == "codesign" and "--force" in cmd:
+                    icons_present_before_sign = (
+                        (resources_dir / "Assets.car").is_file()
+                        and (resources_dir / "AppIcon.icns").is_file()
+                        and (app_bundle / "Contents" / "Info.plist").is_file()
+                    )
                 return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
             out = io.StringIO()
@@ -89,31 +221,105 @@ class MainTests(unittest.TestCase):
                 code = build_app.main(["debug"], root_dir=root, runner=fake_runner)
 
             self.assertEqual(code, 0, msg=err.getvalue())
-            app_bundle = root / "build" / "Phaslit.app"
             self.assertFalse(stale.exists())
-            self.assertTrue((app_bundle / "Contents" / "Resources").is_dir())
+            self.assertTrue(icons_present_before_sign)
             self.assertEqual((app_bundle / "Contents" / "Info.plist").read_text(encoding="utf-8"), "<plist/>")
             self.assertEqual((app_bundle / "Contents" / "PkgInfo").read_bytes(), b"APPL????")
+            self.assertEqual((resources_dir / "Assets.car").read_bytes(), b"CAR_DATA")
+            self.assertEqual((resources_dir / "AppIcon.icns").read_bytes(), b"icnsCUSTOM_FALLBACK")
+            # Partial plist must stay outside the assembled bundle
+            self.assertFalse((resources_dir / "assetcatalog_generated_info.plist").exists())
+
             bundled_exe = app_bundle / "Contents" / "MacOS" / "Phaslit"
             self.assertTrue(bundled_exe.is_file())
             self.assertTrue(os.access(bundled_exe, os.X_OK))
 
+            self.assertEqual(len(commands), 6)
+            self.assertEqual(
+                commands[0],
+                ["swift", "build", "--package-path", str(root), "-c", "debug", "--product", "PhaslitApp"],
+            )
+            self.assertEqual(
+                commands[1],
+                ["swift", "build", "--package-path", str(root), "-c", "debug", "--show-bin-path"],
+            )
+            self.assertEqual(commands[2], ["xcrun", "--find", "actool"])
+            actool_cmd = commands[3]
+            self.assertEqual(actool_cmd[:3], ["xcrun", "actool", str(root / "Resources" / "AppIcon.icon")])
+            self.assertIn("--platform", actool_cmd)
+            self.assertEqual(actool_cmd[actool_cmd.index("--platform") + 1], "macosx")
+            self.assertEqual(actool_cmd[actool_cmd.index("--target-device") + 1], "mac")
+            self.assertEqual(actool_cmd[actool_cmd.index("--minimum-deployment-target") + 1], "14.2")
+            self.assertEqual(actool_cmd[actool_cmd.index("--app-icon") + 1], "AppIcon")
+            self.assertEqual(commands[4], ["codesign", "--force", "--deep", "--sign", "-", str(app_bundle)])
+            self.assertEqual(commands[5], ["codesign", "--verify", "--strict", "--verbose=2", str(app_bundle)])
+
+    def test_assembles_bundle_with_icns_fallback_when_actool_unavailable(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _populate_resources(root)
+            bin_dir, _ = _create_fake_executable(root, "release")
+
+            commands: list[list[str]] = []
+
+            def fake_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+                commands.append(cmd)
+                if "--show-bin-path" in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, stdout=f"{bin_dir}\n", stderr="")
+                if cmd[:2] == ["xcrun", "--find"]:
+                    return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="unable to find utility actool")
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            out = io.StringIO()
+            err = io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                code = build_app.main(["release"], root_dir=root, runner=fake_runner)
+
+            self.assertEqual(code, 0, msg=err.getvalue())
+            app_bundle = root / "build" / "Phaslit.app"
+            resources_dir = app_bundle / "Contents" / "Resources"
+            self.assertFalse((resources_dir / "Assets.car").exists())
+            self.assertEqual((resources_dir / "AppIcon.icns").read_bytes(), b"icnsCUSTOM_FALLBACK")
+            self.assertIn("fallback", out.getvalue())
             self.assertEqual(
                 commands,
                 [
-                    ["swift", "build", "--package-path", str(root), "-c", "debug", "--product", "PhaslitApp"],
-                    ["swift", "build", "--package-path", str(root), "-c", "debug", "--show-bin-path"],
+                    ["swift", "build", "--package-path", str(root), "-c", "release", "--product", "PhaslitApp"],
+                    ["swift", "build", "--package-path", str(root), "-c", "release", "--show-bin-path"],
+                    ["xcrun", "--find", "actool"],
                     ["codesign", "--force", "--deep", "--sign", "-", str(app_bundle)],
                     ["codesign", "--verify", "--strict", "--verbose=2", str(app_bundle)],
                 ],
             )
 
+    def test_propagates_actool_failure_before_codesign(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _populate_resources(root)
+            bin_dir, _ = _create_fake_executable(root, "debug")
+
+            commands: list[list[str]] = []
+
+            def fake_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+                commands.append(cmd)
+                if "--show-bin-path" in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, stdout=f"{bin_dir}\n", stderr="")
+                if cmd[:2] == ["xcrun", "--find"]:
+                    return subprocess.CompletedProcess(cmd, 0, stdout="/usr/bin/actool\n", stderr="")
+                if cmd[:2] == ["xcrun", "actool"]:
+                    return subprocess.CompletedProcess(cmd, 42, stdout="", stderr="actool error")
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                code = build_app.main(["debug"], root_dir=root, runner=fake_runner)
+
+            self.assertEqual(code, 42)
+            self.assertFalse(any(cmd[0] == "codesign" for cmd in commands))
+
     def test_missing_built_executable_returns_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            plist = root / "Resources" / "Info.plist"
-            plist.parent.mkdir(parents=True)
-            plist.write_text("<plist/>", encoding="utf-8")
+            _populate_resources(root)
 
             def fake_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
                 if "--show-bin-path" in cmd:
@@ -126,18 +332,122 @@ class MainTests(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertIn("Built executable not found", err.getvalue())
 
-    def test_propagates_swift_build_and_codesign_failures(self) -> None:
+    def test_propagates_swift_build_bin_path_and_codesign_failures(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            plist = root / "Resources" / "Info.plist"
-            plist.parent.mkdir(parents=True)
-            plist.write_text("<plist/>", encoding="utf-8")
+            _populate_resources(root)
+            bin_dir, _ = _create_fake_executable(root, "debug")
 
-            def fail_build(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
-                return subprocess.CompletedProcess(cmd, 7)
+            # 1. swift build failure
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(
+                    build_app.main(
+                        ["debug"],
+                        root_dir=root,
+                        runner=lambda cmd, **_kw: subprocess.CompletedProcess(cmd, 7),
+                    ),
+                    7,
+                )
+
+            # 2. --show-bin-path failure
+            def fail_bin_path(cmd: list[str], **_kw: object) -> subprocess.CompletedProcess[str]:
+                if "--show-bin-path" in cmd:
+                    return subprocess.CompletedProcess(cmd, 8, stdout="", stderr="bin path error\n")
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            err = io.StringIO()
+            with redirect_stdout(io.StringIO()), redirect_stderr(err):
+                self.assertEqual(build_app.main(["debug"], root_dir=root, runner=fail_bin_path), 8)
+            self.assertIn("bin path error", err.getvalue())
+
+            # 3. codesign sign failure
+            def fail_sign(cmd: list[str], **_kw: object) -> subprocess.CompletedProcess[str]:
+                if "--show-bin-path" in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, stdout=f"{bin_dir}\n", stderr="")
+                if cmd[:2] == ["xcrun", "--find"]:
+                    return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
+                if cmd[0] == "codesign" and "--force" in cmd:
+                    return subprocess.CompletedProcess(cmd, 9, stdout="", stderr="")
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
             with redirect_stdout(io.StringIO()):
-                self.assertEqual(build_app.main(["debug"], root_dir=root, runner=fail_build), 7)
+                self.assertEqual(build_app.main(["debug"], root_dir=root, runner=fail_sign), 9)
+
+            # 4. codesign verify failure
+            def fail_verify(cmd: list[str], **_kw: object) -> subprocess.CompletedProcess[str]:
+                if "--show-bin-path" in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, stdout=f"{bin_dir}\n", stderr="")
+                if cmd[:2] == ["xcrun", "--find"]:
+                    return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
+                if cmd[0] == "codesign" and "--verify" in cmd:
+                    return subprocess.CompletedProcess(cmd, 10, stdout="", stderr="")
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(build_app.main(["debug"], root_dir=root, runner=fail_verify), 10)
+
+
+class RepositoryIconAssetsTests(unittest.TestCase):
+    def test_info_plist_defines_icon_keys(self) -> None:
+        plist_path = REPO_ROOT / "Resources" / "Info.plist"
+        with plist_path.open("rb") as fh:
+            info = plistlib.load(fh)
+        self.assertEqual(info.get("CFBundleIconName"), "AppIcon")
+        self.assertEqual(info.get("CFBundleIconFile"), "AppIcon")
+
+    def test_icon_composer_bundle_and_svgs_satisfy_constraints(self) -> None:
+        icon_bundle = REPO_ROOT / "Resources" / "AppIcon.icon"
+        manifest = json.loads((icon_bundle / "icon.json").read_text(encoding="utf-8"))
+
+        # Default sRGB omits color-space-for-untagged-svg-colors; actool/ictool only accepts "display-p3" when specified.
+        self.assertIn(manifest.get("color-space-for-untagged-svg-colors"), (None, "display-p3"))
+        # Omit Xcode 27+ feature gates (e.g. "specular-location") so Xcode 26 actool can also compile the bundle.
+        self.assertNotIn("features", manifest)
+        self.assertEqual(manifest.get("supported-platforms"), {"squares": ["macOS"]})
+
+        groups = manifest.get("groups", [])
+        self.assertGreaterEqual(len(groups), 1)
+        self.assertLessEqual(len(groups), 4)
+
+        seen_appearances: set[str] = set()
+        referenced_assets: set[str] = set()
+        for group in groups:
+            if "specular" in group:
+                self.assertIsInstance(group["specular"], bool)
+            for spec_key in ("shadow-specializations", "translucency-specializations"):
+                for entry in group.get(spec_key, []):
+                    seen_appearances.add(entry.get("appearance", "default"))
+            for layer in group.get("layers", []):
+                image_names: list[str] = []
+                if "image-name" in layer:
+                    image_names.append(layer["image-name"])
+                for entry in layer.get("image-name-specializations", []):
+                    seen_appearances.add(entry.get("appearance", "default"))
+                    image_names.append(entry["value"])
+                self.assertGreaterEqual(len(image_names), 1)
+                for image_name in image_names:
+                    referenced_assets.add(image_name)
+                    svg_path = icon_bundle / "Assets" / image_name
+                    self.assertTrue(svg_path.is_file(), f"Missing asset {svg_path}")
+                    root = ET.fromstring(svg_path.read_text(encoding="utf-8"))
+                    self.assertEqual(root.attrib.get("viewBox"), "0 0 1024 1024")
+                    self.assertEqual(root.attrib.get("width"), "1024")
+                    self.assertEqual(root.attrib.get("height"), "1024")
+                    forbidden = {"filter", "text", "foreignObject", "image", "style", "script"}
+                    for elem in root.iter():
+                        tag = elem.tag.split("}")[-1]
+                        self.assertNotIn(tag, forbidden)
+
+        self.assertTrue({"default", "dark", "tinted"}.issubset(seen_appearances))
+        actual_assets = {
+            p.name for p in (icon_bundle / "Assets").iterdir() if not p.name.startswith(".")
+        }
+        self.assertEqual(referenced_assets, actual_assets)
+
+    def test_compatibility_icns_exists_with_valid_header(self) -> None:
+        icns_path = REPO_ROOT / "Resources" / "AppIcon.icns"
+        self.assertTrue(icns_path.is_file())
+        self.assertEqual(icns_path.read_bytes()[:4], b"icns")
 
 
 if __name__ == "__main__":
