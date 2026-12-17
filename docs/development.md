@@ -39,6 +39,8 @@ mise x -- lefthook install
 
 ## `.app` バンドルの生成と起動
 
+`mise run build:app` は `Resources/Info.plist` とアプリアイコンを組み込んでアドホック署名済み `build/Phaslit.app` を生成します。Xcode（`actool`）導入済み環境では `Resources/AppIcon.icon` から Liquid Glass 対応の `Assets.car` をコンパイルしつつ互換 `Resources/AppIcon.icns` を同梱し、Command Line Tools のみの環境では互換 `Resources/AppIcon.icns` へフォールバックします。
+
 ```bash
 # Release 構成で build/Phaslit.app を生成（アドホック署名付き）
 mise run build:app
