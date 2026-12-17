@@ -401,6 +401,8 @@ class RepositoryIconAssetsTests(unittest.TestCase):
 
         # Default sRGB omits color-space-for-untagged-svg-colors; actool/ictool only accepts "display-p3" when specified.
         self.assertIn(manifest.get("color-space-for-untagged-svg-colors"), (None, "display-p3"))
+        # Omit Xcode 27+ feature gates (e.g. "specular-location") so Xcode 26 actool can also compile the bundle.
+        self.assertNotIn("features", manifest)
         self.assertEqual(manifest.get("supported-platforms"), {"squares": ["macOS"]})
 
         groups = manifest.get("groups", [])
@@ -410,6 +412,8 @@ class RepositoryIconAssetsTests(unittest.TestCase):
         seen_appearances: set[str] = set()
         referenced_assets: set[str] = set()
         for group in groups:
+            if "specular" in group:
+                self.assertIsInstance(group["specular"], bool)
             for spec_key in ("shadow-specializations", "translucency-specializations"):
                 for entry in group.get(spec_key, []):
                     seen_appearances.add(entry.get("appearance", "default"))
