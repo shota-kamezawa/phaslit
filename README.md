@@ -1,6 +1,16 @@
-# Phaslit
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/phaslit-app-icon-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/phaslit-app-icon-light.png">
+    <img alt="Phaslit アプリアイコン" src="docs/images/phaslit-app-icon-light.png" width="128" height="128">
+  </picture>
+</p>
 
-**機械学習モデル不要。純粋な音声信号処理（DSP）でステレオ定位をリアルタイムに抽出・除去する macOS アプリ。**
+<h1 align="center">Phaslit</h1>
+
+<p align="center">
+  <strong>機械学習モデル不要。純粋な音声信号処理（DSP）でステレオ定位をリアルタイムに抽出・除去する macOS アプリ。</strong>
+</p>
 
 **Phaslit**（/ˈfeɪzlɪt/、フェイズリット）は、**Phase**（位相）と **Slit**（スリット）を組み合わせた造語に由来し、STFT とステレオ位相・共分散解析によって再生中の音声やローカルファイルから特定のパン位置と周波数帯域の成分を抽出・除去します。外部通信やモデルのダウンロードは不要でローカル完結で動作し、ライブ入力音声の録音やファイル書き出しは行わないリアルタイム聴取・モニタリングに特化しています。
 
