@@ -11,14 +11,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Sequence
 
-PRIVATE_API_PATTERN_STR = (
-    r"PrivateFrameworks|(^|[^A-Za-z0-9_])(dlopen|dlsym)([^A-Za-z0-9_]|$)"
-)
+PRIVATE_API_PATTERN_STR = r"PrivateFrameworks|(^|[^A-Za-z0-9_])(dlopen|dlsym)([^A-Za-z0-9_]|$)"
 PRIVATE_API_PATTERN = re.compile(PRIVATE_API_PATTERN_STR, re.ASCII)
 
-AUDIO_EXTENSIONS: frozenset[str] = frozenset(
-    {".mp3", ".wav", ".m4a", ".flac", ".aiff", ".aac"}
-)
+AUDIO_EXTENSIONS: frozenset[str] = frozenset({".mp3", ".wav", ".m4a", ".flac", ".aiff", ".aac"})
 
 SCAN_DIRS: tuple[str, ...] = ("Sources", "Resources")
 
@@ -150,11 +146,7 @@ def find_audio_assets(root_dir: Path, mode: str) -> list[str]:
         err = proc.stderr.decode("utf-8", errors="replace").strip()
         raise ComplianceError(f"git file listing failed (exit={proc.returncode}): {err}")
 
-    files = [
-        item.decode("utf-8", errors="surrogateescape")
-        for item in proc.stdout.split(b"\x00")
-        if item
-    ]
+    files = [item.decode("utf-8", errors="surrogateescape") for item in proc.stdout.split(b"\x00") if item]
     return [f for f in files if is_audio_asset(f)]
 
 
@@ -168,9 +160,7 @@ def main(
     except SystemExit as exc:
         return int(exc.code) if isinstance(exc.code, int) else 1
 
-    resolved_root = (
-        Path(__file__).resolve().parent.parent if root_dir is None else root_dir
-    )
+    resolved_root = Path(__file__).resolve().parent.parent if root_dir is None else root_dir
 
     if not is_git_work_tree(resolved_root):
         print(f"Error: {resolved_root} is not inside a git repository.", file=sys.stderr)

@@ -11,6 +11,7 @@ from _loader import load_script_module
 
 lint_shell = load_script_module("lint_shell", "lint-shell.py")
 lint_swift = load_script_module("lint_swift", "lint-swift.py")
+format_swift = load_script_module("format_swift", "format-swift.py")
 
 
 class LintShellTests(unittest.TestCase):
@@ -112,6 +113,48 @@ class LintSwiftTests(unittest.TestCase):
         self.assertEqual(
             recorded,
             [["swift", "format", "lint", "--strict", "Sources/Foo.swift", "Tests/Bar.swift"]],
+        )
+
+
+class FormatSwiftTests(unittest.TestCase):
+    def test_runs_default_targets_when_no_args(self) -> None:
+        recorded: list[list[str]] = []
+
+        def fake_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            recorded.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0)
+
+        root = Path("/tmp/phaslit")
+        code = format_swift.main([], root_dir=root, runner=fake_runner)
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            recorded,
+            [
+                [
+                    "swift",
+                    "format",
+                    "format",
+                    "--in-place",
+                    "-r",
+                    str(root / "Sources"),
+                    str(root / "Tests"),
+                    str(root / "Package.swift"),
+                ]
+            ],
+        )
+
+    def test_formats_only_explicit_files_and_propagates_exit_code(self) -> None:
+        recorded: list[list[str]] = []
+
+        def fake_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            recorded.append(cmd)
+            return subprocess.CompletedProcess(cmd, 3)
+
+        code = format_swift.main(["Sources/Foo.swift", "Tests/Bar.swift"], runner=fake_runner)
+        self.assertEqual(code, 3)
+        self.assertEqual(
+            recorded,
+            [["swift", "format", "format", "--in-place", "Sources/Foo.swift", "Tests/Bar.swift"]],
         )
 
 

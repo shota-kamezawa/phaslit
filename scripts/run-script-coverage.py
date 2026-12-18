@@ -93,14 +93,8 @@ class ThresholdViolation:
 
     def format_message(self) -> str:
         if self.actual_pct is None or self.covered is None or self.count is None:
-            return (
-                f"{self.scope}: missing from coverage data "
-                f"(minimum {self.minimum_pct:.1f}%)"
-            )
-        return (
-            f"{self.scope}: {self.actual_pct:.2f}% "
-            f"({self.covered}/{self.count}) < minimum {self.minimum_pct:.1f}%"
-        )
+            return f"{self.scope}: missing from coverage data (minimum {self.minimum_pct:.1f}%)"
+        return f"{self.scope}: {self.actual_pct:.2f}% ({self.covered}/{self.count}) < minimum {self.minimum_pct:.1f}%"
 
 
 def pct(covered: int, count: int) -> float:
@@ -187,10 +181,7 @@ def parse_args(argv: Sequence[str] | None = None) -> ScriptCoverageOptions:
 
 
 def is_partial_test_run(options: ScriptCoverageOptions) -> bool:
-    return (
-        options.pattern != DEFAULT_TEST_PATTERN
-        or options.test_name_pattern is not None
-    )
+    return options.pattern != DEFAULT_TEST_PATTERN or options.test_name_pattern is not None
 
 
 def discover_script_files(scripts_dir: Path) -> list[Path]:
@@ -495,9 +486,7 @@ def evaluate_thresholds(
     min_files: Mapping[str, float] | None = None,
 ) -> list[ThresholdViolation]:
     """Evaluate minimum line coverage thresholds for Total and each script file."""
-    overrides = (
-        MIN_FILE_LINE_COVERAGE_OVERRIDES if min_files is None else min_files
-    )
+    overrides = MIN_FILE_LINE_COVERAGE_OVERRIDES if min_files is None else min_files
     violations: list[ThresholdViolation] = []
 
     if min_total is not None:
@@ -558,9 +547,7 @@ def format_plain_report(
     min_files: Mapping[str, float] | None = None,
     show_missing: bool = False,
 ) -> str:
-    show_thresholds = (
-        min_total is not None or min_file is not None or bool(min_files)
-    )
+    show_thresholds = min_total is not None or min_file is not None or bool(min_files)
     file_col_width = max(len("File"), len("Total"), *(len(f.rel_path) for f in files))
     metric_col_width = 20  # e.g. "100.0% (1817/2105)"
     threshold_col_width = 15  # e.g. ">=100.0% [PASS]"
@@ -573,10 +560,7 @@ def format_plain_report(
     header = "  ".join(header_parts).rstrip()
     sep_len = max(
         len(header),
-        file_col_width
-        + 2
-        + metric_col_width
-        + (2 + threshold_col_width if show_thresholds else 0),
+        file_col_width + 2 + metric_col_width + (2 + threshold_col_width if show_thresholds else 0),
     )
 
     lines: list[str] = [
@@ -609,9 +593,7 @@ def format_plain_report(
         f"{fmt_metric_plain(total_covered, total_count):<{metric_col_width}}",
     ]
     if show_thresholds:
-        total_min_str = fmt_threshold_plain(
-            pct(total_covered, total_count), min_total
-        )
+        total_min_str = fmt_threshold_plain(pct(total_covered, total_count), min_total)
         total_parts.append(f"{total_min_str:<{threshold_col_width}}")
     if show_missing:
         total_parts.append("-")
@@ -626,10 +608,7 @@ def format_github_notice(
     total_count: int,
 ) -> str:
     file_parts = [f"{Path(f.rel_path).name}: {f.percentage:.1f}%" for f in files]
-    notice_msg = (
-        f"Total: {fmt_metric_md(total_covered, total_count)} lines | "
-        + " | ".join(file_parts)
-    )
+    notice_msg = f"Total: {fmt_metric_md(total_covered, total_count)} lines | " + " | ".join(file_parts)
     return f"::notice title=Python Script Coverage::{notice_msg}"
 
 
@@ -648,9 +627,7 @@ def format_github_step_summary(
     min_files: Mapping[str, float] | None = None,
     violations: Sequence[ThresholdViolation] | None = None,
 ) -> str:
-    show_thresholds = (
-        min_total is not None or min_file is not None or bool(min_files)
-    )
+    show_thresholds = min_total is not None or min_file is not None or bool(min_files)
     lines_out = ["## Python Script Coverage", ""]
 
     if show_thresholds:
@@ -667,13 +644,9 @@ def format_github_step_summary(
                 min_files=min_files,
             )
             min_md = fmt_threshold_md(f.percentage, file_min)
-            lines_out.append(
-                f"| `{f.rel_path}` | {fmt_metric_md(f.covered, f.count)} | {min_md} |"
-            )
+            lines_out.append(f"| `{f.rel_path}` | {fmt_metric_md(f.covered, f.count)} | {min_md} |")
         total_min_md = fmt_threshold_md(pct(total_covered, total_count), min_total)
-        lines_out.append(
-            f"| **Total** | **{fmt_metric_md(total_covered, total_count)}** | **{total_min_md}** |"
-        )
+        lines_out.append(f"| **Total** | **{fmt_metric_md(total_covered, total_count)}** | **{total_min_md}** |")
     else:
         lines_out.extend(
             [
@@ -682,12 +655,8 @@ def format_github_step_summary(
             ]
         )
         for f in files:
-            lines_out.append(
-                f"| `{f.rel_path}` | {fmt_metric_md(f.covered, f.count)} |"
-            )
-        lines_out.append(
-            f"| **Total** | **{fmt_metric_md(total_covered, total_count)}** |"
-        )
+            lines_out.append(f"| `{f.rel_path}` | {fmt_metric_md(f.covered, f.count)} |")
+        lines_out.append(f"| **Total** | **{fmt_metric_md(total_covered, total_count)}** |")
 
     if violations:
         lines_out.extend(
@@ -715,9 +684,7 @@ def main(
 ) -> int:
     options = parse_args(argv)
     env = os.environ if environ is None else environ
-    resolved_root = (
-        Path(__file__).resolve().parent.parent if root_dir is None else root_dir
-    )
+    resolved_root = Path(__file__).resolve().parent.parent if root_dir is None else root_dir
     scripts_dir = resolved_root / "scripts"
     tests_dir = scripts_dir / "tests"
 
@@ -751,9 +718,7 @@ def main(
         return 1
 
     try:
-        file_reports, total_covered, total_count = build_coverage_report(
-            script_files, hits_by_realpath, resolved_root
-        )
+        file_reports, total_covered, total_count = build_coverage_report(script_files, hits_by_realpath, resolved_root)
     except CoverageError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
@@ -764,9 +729,7 @@ def main(
         check_thresholds = False
         skipped_due_to_partial = True
 
-    resolved_overrides = (
-        MIN_FILE_LINE_COVERAGE_OVERRIDES if min_files is None else min_files
-    )
+    resolved_overrides = MIN_FILE_LINE_COVERAGE_OVERRIDES if min_files is None else min_files
 
     violations: list[ThresholdViolation] = []
     report_min_total: float | None = None

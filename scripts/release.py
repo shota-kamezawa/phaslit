@@ -94,9 +94,7 @@ def verify_release_version(
             f"Info.plist の CFBundleShortVersionString が 3 桁 SemVer (X.Y.Z) ではありません (got: '{plist_version}')."
         )
     if not POSITIVE_INT_PATTERN.match(plist_build):
-        raise ReleaseError(
-            f"Info.plist の CFBundleVersion が正の整数ではありません (got: '{plist_build}')."
-        )
+        raise ReleaseError(f"Info.plist の CFBundleVersion が正の整数ではありません (got: '{plist_build}').")
     if plist_version != expected_version:
         raise ReleaseError(
             "バージョンが一致しません "
@@ -121,15 +119,9 @@ def compute_sha256(file_path: Path) -> str:
 def parse_checksum_file(checksum_path: Path) -> tuple[str, str]:
     if not checksum_path.is_file():
         raise ReleaseError(f"チェックサムファイルが見つかりません: {checksum_path}")
-    lines = [
-        line.strip()
-        for line in checksum_path.read_text(encoding="utf-8").splitlines()
-        if line.strip()
-    ]
+    lines = [line.strip() for line in checksum_path.read_text(encoding="utf-8").splitlines() if line.strip()]
     if len(lines) != 1:
-        raise ReleaseError(
-            f"チェックサムファイルの行数が不正です (expected: 1, got: {len(lines)}): {checksum_path}"
-        )
+        raise ReleaseError(f"チェックサムファイルの行数が不正です (expected: 1, got: {len(lines)}): {checksum_path}")
     match = CHECKSUM_LINE_PATTERN.match(lines[0])
     if not match:
         raise ReleaseError(f"チェックサムファイルの形式が不正です: {lines[0]}")
@@ -219,9 +211,7 @@ def cmd_verify_version(args: Sequence[str], root_dir: Path) -> int:
         )
         return 1
     expected_version = args[0]
-    info_plist_path = (
-        Path(args[1]) if len(args) == 2 else root_dir / "Resources" / "Info.plist"
-    )
+    info_plist_path = Path(args[1]) if len(args) == 2 else root_dir / "Resources" / "Info.plist"
     verified = verify_release_version(expected_version, info_plist_path)
     print(f"OK: version={verified.version}, build={verified.build_number} ({verified.info_plist_path})")
     return 0
@@ -277,9 +267,7 @@ def cmd_package(
 
     arch = machine_fn()
     if arch != "arm64":
-        raise ReleaseError(
-            f"想定外のアーキテクチャです ({arch})。Apple Silicon (arm64) ランナーで実行してください。"
-        )
+        raise ReleaseError(f"想定外のアーキテクチャです ({arch})。Apple Silicon (arm64) ランナーで実行してください。")
 
     tag = _require_env(env, "TAG")
     app_bundle = root_dir / "build" / "Phaslit.app"
@@ -314,9 +302,7 @@ def cmd_package(
 
     archive_sha256 = compute_sha256(archive_path)
     if not SHA256_HEX_PATTERN.match(archive_sha256):
-        raise ReleaseError(
-            f"算出した SHA-256 ダイジェストの形式が不正です ({archive_sha256})。"
-        )
+        raise ReleaseError(f"算出した SHA-256 ダイジェストの形式が不正です ({archive_sha256})。")
 
     checksum_path = dist_dir / checksum_name
     checksum_path.write_text(f"{archive_sha256}  {archive_name}\n", encoding="utf-8")
@@ -360,9 +346,7 @@ def cmd_verify_checksum(
     checksum_name = _require_env(env, "CHECKSUM_NAME")
     expected_sha256 = _require_env(env, "EXPECTED_SHA256")
 
-    actual = verify_checksum_and_digest(
-        dist_dir, archive_name, checksum_name, expected_sha256
-    )
+    actual = verify_checksum_and_digest(dist_dir, archive_name, checksum_name, expected_sha256)
     print(f"OK: verified {archive_name} ({actual})")
     return 0
 
@@ -441,9 +425,7 @@ def main(
 
     subcommand = args[0]
     rest = args[1:]
-    resolved_root = (
-        Path(__file__).resolve().parent.parent if root_dir is None else root_dir
-    )
+    resolved_root = Path(__file__).resolve().parent.parent if root_dir is None else root_dir
     env = os.environ if environ is None else environ
 
     try:

@@ -144,9 +144,7 @@ def assemble_app_bundle(
 
     app_executable = macos_dir / APP_NAME
     shutil.copy2(executable_src, app_executable)
-    app_executable.chmod(
-        app_executable.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
-    )
+    app_executable.chmod(app_executable.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     shutil.copy2(info_plist_src, contents_dir / "Info.plist")
     (contents_dir / "PkgInfo").write_bytes(b"APPL????")
     return app_bundle
@@ -163,9 +161,7 @@ def main(
     except SystemExit as exc:
         return int(exc.code) if isinstance(exc.code, int) else 1
 
-    resolved_root = (
-        Path(__file__).resolve().parent.parent if root_dir is None else root_dir
-    )
+    resolved_root = Path(__file__).resolve().parent.parent if root_dir is None else root_dir
     resources_src_dir = resolved_root / "Resources"
     info_plist_src = resources_src_dir / "Info.plist"
     app_icon_bundle_src = resources_src_dir / f"{APP_ICON_NAME}.icon"
@@ -245,9 +241,7 @@ def main(
     if sign_res.returncode != 0:
         return int(sign_res.returncode)
 
-    verify_res = runner(
-        ["codesign", "--verify", "--strict", "--verbose=2", str(app_bundle)]
-    )
+    verify_res = runner(["codesign", "--verify", "--strict", "--verbose=2", str(app_bundle)])
     if verify_res.returncode != 0:
         return int(verify_res.returncode)
 

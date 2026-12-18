@@ -47,9 +47,7 @@ def build_swift_test_command(
     # instead of org.swift.CommandLineTools, omitting the TestingMacros plugin path.
     if swiftc_path is not None:
         toolchain_usr = swiftc_path.parent.parent.resolve()
-        testing_plugin_dir = (
-            toolchain_usr / "lib" / "swift" / "host" / "plugins" / "testing"
-        )
+        testing_plugin_dir = toolchain_usr / "lib" / "swift" / "host" / "plugins" / "testing"
         plugin_server = toolchain_usr / "bin" / "swift-plugin-server"
 
         if testing_plugin_dir.is_dir():
@@ -84,13 +82,9 @@ def main(
     runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
 ) -> int:
     extra_args = list(sys.argv[1:] if argv is None else argv)
-    resolved_root = (
-        Path(__file__).resolve().parent.parent if root_dir is None else root_dir
-    )
+    resolved_root = Path(__file__).resolve().parent.parent if root_dir is None else root_dir
     swiftc_path = find_swiftc(which=which, runner=runner)
-    cmd = build_swift_test_command(
-        resolved_root, extra_args, swiftc_path=swiftc_path
-    )
+    cmd = build_swift_test_command(resolved_root, extra_args, swiftc_path=swiftc_path)
     result = runner(cmd)
     return int(result.returncode)
 

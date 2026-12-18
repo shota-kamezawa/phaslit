@@ -57,9 +57,7 @@ def verify_generated_files(output_dir: Path) -> list[tuple[Path, int]]:
     for filename in EXPECTED_FILES:
         target = output_dir / filename
         if not target.is_file():
-            raise FileNotFoundError(
-                f"Expected screenshot was not created: {target}"
-            )
+            raise FileNotFoundError(f"Expected screenshot was not created: {target}")
         results.append((target, target.stat().st_size))
     return results
 
@@ -71,9 +69,7 @@ def main(
     environ: Mapping[str, str] | None = None,
     runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
 ) -> int:
-    resolved_root = (
-        Path(__file__).resolve().parent.parent if root_dir is None else root_dir
-    )
+    resolved_root = Path(__file__).resolve().parent.parent if root_dir is None else root_dir
     try:
         output_dir = parse_args(
             sys.argv[1:] if argv is None else argv,

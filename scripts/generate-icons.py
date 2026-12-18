@@ -24,9 +24,7 @@ ICNS_SOURCE_SCALE = 2
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 ICNS_SIGNATURE = b"icns"
 
-ICON_COMPOSER_RELATIVE_ICTOOL = Path(
-    "Applications/Icon Composer.app/Contents/Executables/ictool"
-)
+ICON_COMPOSER_RELATIVE_ICTOOL = Path("Applications/Icon Composer.app/Contents/Executables/ictool")
 FALLBACK_ICTOOL_PATHS: tuple[Path, ...] = (
     Path("/Applications/Icon Composer.app/Contents/Executables/ictool"),
     Path("/Applications/Xcode.app/Contents") / ICON_COMPOSER_RELATIVE_ICTOOL,
@@ -260,9 +258,7 @@ def find_ictool(
     if res is not None and res.returncode == 0:
         dev_dir_text = res.stdout.strip()
         if dev_dir_text:
-            candidates.append(
-                Path(dev_dir_text).parent / ICON_COMPOSER_RELATIVE_ICTOOL
-            )
+            candidates.append(Path(dev_dir_text).parent / ICON_COMPOSER_RELATIVE_ICTOOL)
 
     candidates.extend(fallback_paths)
     for candidate in candidates:
@@ -270,8 +266,7 @@ def find_ictool(
             return candidate
 
     raise FileNotFoundError(
-        "Icon Composer ictool not found. Install Xcode (with Icon Composer) or "
-        "pass --ictool / set ICTOOL_PATH."
+        "Icon Composer ictool not found. Install Xcode (with Icon Composer) or pass --ictool / set ICTOOL_PATH."
     )
 
 
@@ -350,15 +345,11 @@ def build_compatibility_icns(
         iconset_dir = tmp_path / "AppIcon.iconset"
         iconset_dir.mkdir()
 
-        swift_res = runner(
-            ["swift", str(render_script), str(master_png), str(iconset_dir)]
-        )
+        swift_res = runner(["swift", str(render_script), str(master_png), str(iconset_dir)])
         if swift_res.returncode != 0:
             return int(swift_res.returncode)
 
-        iconutil_res = runner(
-            ["iconutil", "-c", "icns", str(iconset_dir), "-o", str(icns_output)]
-        )
+        iconutil_res = runner(["iconutil", "-c", "icns", str(iconset_dir), "-o", str(icns_output)])
         if iconutil_res.returncode != 0:
             return int(iconutil_res.returncode)
     return 0
@@ -381,9 +372,7 @@ def main(
     runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
     fallback_ictool_paths: Sequence[Path] = FALLBACK_ICTOOL_PATHS,
 ) -> int:
-    resolved_root = (
-        Path(__file__).resolve().parent.parent if root_dir is None else root_dir
-    )
+    resolved_root = Path(__file__).resolve().parent.parent if root_dir is None else root_dir
     try:
         options = parse_args(
             sys.argv[1:] if argv is None else argv,

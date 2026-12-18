@@ -32,9 +32,7 @@ def main(
     if args:
         return int(runner(["shellcheck", *args]).returncode)
 
-    resolved_root = (
-        Path(__file__).resolve().parent.parent if root_dir is None else root_dir
-    )
+    resolved_root = Path(__file__).resolve().parent.parent if root_dir is None else root_dir
     sh_files = discover_shell_scripts(resolved_root)
     if not sh_files:
         print("No shell scripts found; skipping shellcheck.")

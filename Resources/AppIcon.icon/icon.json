@@ -1,262 +1,262 @@
 {
-  "fill-specializations" : [
+  "fill-specializations": [
     {
-      "value" : {
-        "linear-gradient" : [
+      "value": {
+        "linear-gradient": [
           "srgb:1.00000,1.00000,1.00000,1.00000",
           "srgb:0.93333,0.94510,0.96863,1.00000"
         ]
       }
     },
     {
-      "appearance" : "dark",
-      "value" : {
-        "linear-gradient" : [
+      "appearance": "dark",
+      "value": {
+        "linear-gradient": [
           "srgb:0.14118,0.16078,0.21176,1.00000",
           "srgb:0.09804,0.11373,0.14902,1.00000"
         ]
       }
     }
   ],
-  "groups" : [
+  "groups": [
     {
-      "blur-material" : 0.2,
-      "hidden" : false,
-      "layers" : [
+      "blur-material": 0.2,
+      "hidden": false,
+      "layers": [
         {
-          "glass" : true,
-          "hidden" : false,
-          "image-name-specializations" : [
+          "glass": true,
+          "hidden": false,
+          "image-name-specializations": [
             {
-              "value" : "fg-wave.svg"
+              "value": "fg-wave.svg"
             },
             {
-              "appearance" : "dark",
-              "value" : "fg-wave-dark.svg"
+              "appearance": "dark",
+              "value": "fg-wave-dark.svg"
             }
           ],
-          "name" : "fg-wave",
-          "position" : {
-            "scale" : 1,
-            "translation-in-points" : [
+          "name": "fg-wave",
+          "position": {
+            "scale": 1,
+            "translation-in-points": [
               0,
               0
             ]
           }
         }
       ],
-      "lighting" : "individual",
-      "name" : "Waveform",
-      "shadow-specializations" : [
+      "lighting": "individual",
+      "name": "Waveform",
+      "shadow-specializations": [
         {
-          "value" : {
-            "kind" : "neutral",
-            "opacity" : 0.85
+          "value": {
+            "kind": "neutral",
+            "opacity": 0.85
           }
         },
         {
-          "appearance" : "dark",
-          "value" : {
-            "kind" : "neutral",
-            "opacity" : 0.9
+          "appearance": "dark",
+          "value": {
+            "kind": "neutral",
+            "opacity": 0.9
           }
         },
         {
-          "appearance" : "tinted",
-          "value" : {
-            "kind" : "neutral",
-            "opacity" : 0.7
+          "appearance": "tinted",
+          "value": {
+            "kind": "neutral",
+            "opacity": 0.7
           }
         }
       ],
-      "specular" : true,
-      "translucency-specializations" : [
+      "specular": true,
+      "translucency-specializations": [
         {
-          "value" : {
-            "enabled" : true,
-            "value" : 0.18
+          "value": {
+            "enabled": true,
+            "value": 0.18
           }
         },
         {
-          "appearance" : "dark",
-          "value" : {
-            "enabled" : true,
-            "value" : 0.18
+          "appearance": "dark",
+          "value": {
+            "enabled": true,
+            "value": 0.18
           }
         },
         {
-          "appearance" : "tinted",
-          "value" : {
-            "enabled" : true,
-            "value" : 0.35
+          "appearance": "tinted",
+          "value": {
+            "enabled": true,
+            "value": 0.35
           }
         }
       ]
     },
     {
-      "blur-material" : 0.25,
-      "hidden" : false,
-      "layers" : [
+      "blur-material": 0.25,
+      "hidden": false,
+      "layers": [
         {
-          "glass" : true,
-          "hidden" : false,
-          "image-name-specializations" : [
+          "glass": true,
+          "hidden": false,
+          "image-name-specializations": [
             {
-              "value" : "fg-slit.svg"
+              "value": "fg-slit.svg"
             },
             {
-              "appearance" : "dark",
-              "value" : "fg-slit-dark.svg"
+              "appearance": "dark",
+              "value": "fg-slit-dark.svg"
             }
           ],
-          "name" : "fg-slit",
-          "position" : {
-            "scale" : 1,
-            "translation-in-points" : [
+          "name": "fg-slit",
+          "position": {
+            "scale": 1,
+            "translation-in-points": [
               0,
               0
             ]
           }
         }
       ],
-      "lighting" : "individual",
-      "name" : "Slit",
-      "shadow-specializations" : [
+      "lighting": "individual",
+      "name": "Slit",
+      "shadow-specializations": [
         {
-          "value" : {
-            "kind" : "neutral",
-            "opacity" : 0.6
+          "value": {
+            "kind": "neutral",
+            "opacity": 0.6
           }
         },
         {
-          "appearance" : "dark",
-          "value" : {
-            "kind" : "neutral",
-            "opacity" : 0.85
+          "appearance": "dark",
+          "value": {
+            "kind": "neutral",
+            "opacity": 0.85
           }
         },
         {
-          "appearance" : "tinted",
-          "value" : {
-            "kind" : "neutral",
-            "opacity" : 0.6
+          "appearance": "tinted",
+          "value": {
+            "kind": "neutral",
+            "opacity": 0.6
           }
         }
       ],
-      "specular" : true,
-      "translucency-specializations" : [
+      "specular": true,
+      "translucency-specializations": [
         {
-          "value" : {
-            "enabled" : true,
-            "value" : 0.15
+          "value": {
+            "enabled": true,
+            "value": 0.15
           }
         },
         {
-          "appearance" : "dark",
-          "value" : {
-            "enabled" : true,
-            "value" : 0.15
+          "appearance": "dark",
+          "value": {
+            "enabled": true,
+            "value": 0.15
           }
         },
         {
-          "appearance" : "tinted",
-          "value" : {
-            "enabled" : true,
-            "value" : 0.3
+          "appearance": "tinted",
+          "value": {
+            "enabled": true,
+            "value": 0.3
           }
         }
       ]
     },
     {
-      "blur-material" : 0.2,
-      "hidden" : false,
-      "layers" : [
+      "blur-material": 0.2,
+      "hidden": false,
+      "layers": [
         {
-          "glass" : true,
-          "hidden" : false,
-          "image-name-specializations" : [
+          "glass": true,
+          "hidden": false,
+          "image-name-specializations": [
             {
-              "value" : "fg-field.svg"
+              "value": "fg-field.svg"
             },
             {
-              "appearance" : "dark",
-              "value" : "fg-field-dark.svg"
+              "appearance": "dark",
+              "value": "fg-field-dark.svg"
             }
           ],
-          "name" : "fg-field",
-          "opacity-specializations" : [
+          "name": "fg-field",
+          "opacity-specializations": [
             {
-              "value" : 1
+              "value": 1
             },
             {
-              "appearance" : "dark",
-              "value" : 1
+              "appearance": "dark",
+              "value": 1
             },
             {
-              "appearance" : "tinted",
-              "value" : 0.85
+              "appearance": "tinted",
+              "value": 0.85
             }
           ],
-          "position" : {
-            "scale" : 1,
-            "translation-in-points" : [
+          "position": {
+            "scale": 1,
+            "translation-in-points": [
               0,
               0
             ]
           }
         }
       ],
-      "lighting" : "individual",
-      "name" : "Stereo Field",
-      "shadow-specializations" : [
+      "lighting": "individual",
+      "name": "Stereo Field",
+      "shadow-specializations": [
         {
-          "value" : {
-            "kind" : "neutral",
-            "opacity" : 0.55
+          "value": {
+            "kind": "neutral",
+            "opacity": 0.55
           }
         },
         {
-          "appearance" : "dark",
-          "value" : {
-            "kind" : "neutral",
-            "opacity" : 0.8
+          "appearance": "dark",
+          "value": {
+            "kind": "neutral",
+            "opacity": 0.8
           }
         },
         {
-          "appearance" : "tinted",
-          "value" : {
-            "kind" : "neutral",
-            "opacity" : 0.55
+          "appearance": "tinted",
+          "value": {
+            "kind": "neutral",
+            "opacity": 0.55
           }
         }
       ],
-      "specular" : true,
-      "translucency-specializations" : [
+      "specular": true,
+      "translucency-specializations": [
         {
-          "value" : {
-            "enabled" : true,
-            "value" : 0.18
+          "value": {
+            "enabled": true,
+            "value": 0.18
           }
         },
         {
-          "appearance" : "dark",
-          "value" : {
-            "enabled" : true,
-            "value" : 0.18
+          "appearance": "dark",
+          "value": {
+            "enabled": true,
+            "value": 0.18
           }
         },
         {
-          "appearance" : "tinted",
-          "value" : {
-            "enabled" : true,
-            "value" : 0.4
+          "appearance": "tinted",
+          "value": {
+            "enabled": true,
+            "value": 0.4
           }
         }
       ]
     }
   ],
-  "supported-platforms" : {
-    "squares" : [
+  "supported-platforms": {
+    "squares": [
       "macOS"
     ]
   }

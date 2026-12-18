@@ -1,14 +1,34 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+<svg
+  xmlns="http://www.w3.org/2000/svg"
+  width="1024"
+  height="1024"
+  viewBox="0 0 1024 1024"
+>
   <!-- Deepest Black Optical Slit Backplate -->
-  <polygon fill="#0A0C12" points="434,168 590,168 678,204 678,820 590,856 434,856 346,820 346,204"/>
+  <polygon
+    fill="#0A0C12"
+    points="434,168 590,168 678,204 678,820 590,856 434,856 346,820 346,204"
+  />
 
   <!-- Cool Slate-Gray Vertical Slit Pillars -->
-  <polygon fill="#58627A" points="434,168 382,190 382,834 434,856"/>
-  <polygon fill="#58627A" points="590,168 642,190 642,834 590,856"/>
+  <polygon fill="#58627A" points="434,168 382,190 382,834 434,856" />
+  <polygon fill="#58627A" points="590,168 642,190 642,834 590,856" />
 
   <!-- Bright Silver Outer Slit Brackets -->
-  <polygon fill="#F2F5FA" points="434,138 340,178 340,330 382,312 382,190 434,168"/>
-  <polygon fill="#F2F5FA" points="434,886 340,846 340,694 382,712 382,834 434,856"/>
-  <polygon fill="#F2F5FA" points="590,138 684,178 684,330 642,312 642,190 590,168"/>
-  <polygon fill="#F2F5FA" points="590,886 684,846 684,694 642,712 642,834 590,856"/>
+  <polygon
+    fill="#F2F5FA"
+    points="434,138 340,178 340,330 382,312 382,190 434,168"
+  />
+  <polygon
+    fill="#F2F5FA"
+    points="434,886 340,846 340,694 382,712 382,834 434,856"
+  />
+  <polygon
+    fill="#F2F5FA"
+    points="590,138 684,178 684,330 642,312 642,190 590,168"
+  />
+  <polygon
+    fill="#F2F5FA"
+    points="590,886 684,846 684,694 642,712 642,834 590,856"
+  />
 </svg>

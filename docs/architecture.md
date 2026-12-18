@@ -70,16 +70,16 @@ flowchart TB
 
 ## 機能スライス索引
 
-| 機能領域 | 主ターゲット | エントリ型 | 対応テスト |
-| --- | --- | --- | --- |
-| ライブキャプチャ | `PhaslitLiveCapture` | `ProcessTapAudioEngine`, `CoreAudioPassthroughBackend`, `RealtimePitchShiftStage`, `AudioProcessCatalog`（調整: `LiveCaptureController`） | `PhaslitLiveCaptureTests` |
-| ファイル再生 | `PhaslitFilePlayback` | `AudioFilePlaybackEngine`, `AVAudioFilePlaybackBackend`, `SpatialIsolationAudioUnit`（調整: `FilePlaybackController`） | `PhaslitFilePlaybackTests` |
-| 入力モニター | `PhaslitInputMonitor` | `InputMonitorAudioEngine`, `CoreAudioInputMonitorBackend`, `InputMonitorControlStore`（調整: `InputMonitorViewModel`） | `PhaslitInputMonitorTests`, `PhaslitApplicationTests` |
-| 共通 HAL | `PhaslitCoreAudioHAL` | `CoreAudioHAL`, `AggregateDeviceConfiguration`, `AudioLatencyMetrics` | `PhaslitCoreAudioHALTests` |
-| DSP・2D スペクトル解析 | `PhaslitDSP`, `CPhaslitAtomics` | `StereoSTFTPipeline`, `SpatialIsolationProcessor`, `SpatialSpectrumAnalyzer`, `SpatialParameterStore`, `SpatialSpectrumBuffer` | `PhaslitDSPTests` |
-| プリセット・設定永続化 | `PhaslitApplication` | `PhaslitViewModel`, `AudioInputCoordinator`, `SpatialPresetController`, `UserDefaultsSettingsStore`, `PersistedAppSettings` | `PhaslitApplicationTests` |
-| UI・メニューバー | `PhaslitApp` | `PhaslitApp`, `AppDelegate`, `ContentView`, `MenuBarMenuContentView`（常駐制御: `AppLifecycleController`） | `PhaslitAppTests`, `PhaslitApplicationTests` |
-| オフライン解析 CLI | `PhaslitBenchmark` | `PhaslitAnalyzeCommand`, `OfflineDSPAnalyzer`, `CLIOptions`（製品名: `phaslit-analyze`） | `PhaslitBenchmarkTests` |
+| 機能領域               | 主ターゲット                    | エントリ型                                                                                                                                | 対応テスト                                            |
+| ---------------------- | ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| ライブキャプチャ       | `PhaslitLiveCapture`            | `ProcessTapAudioEngine`, `CoreAudioPassthroughBackend`, `RealtimePitchShiftStage`, `AudioProcessCatalog`（調整: `LiveCaptureController`） | `PhaslitLiveCaptureTests`                             |
+| ファイル再生           | `PhaslitFilePlayback`           | `AudioFilePlaybackEngine`, `AVAudioFilePlaybackBackend`, `SpatialIsolationAudioUnit`（調整: `FilePlaybackController`）                    | `PhaslitFilePlaybackTests`                            |
+| 入力モニター           | `PhaslitInputMonitor`           | `InputMonitorAudioEngine`, `CoreAudioInputMonitorBackend`, `InputMonitorControlStore`（調整: `InputMonitorViewModel`）                    | `PhaslitInputMonitorTests`, `PhaslitApplicationTests` |
+| 共通 HAL               | `PhaslitCoreAudioHAL`           | `CoreAudioHAL`, `AggregateDeviceConfiguration`, `AudioLatencyMetrics`                                                                     | `PhaslitCoreAudioHALTests`                            |
+| DSP・2D スペクトル解析 | `PhaslitDSP`, `CPhaslitAtomics` | `StereoSTFTPipeline`, `SpatialIsolationProcessor`, `SpatialSpectrumAnalyzer`, `SpatialParameterStore`, `SpatialSpectrumBuffer`            | `PhaslitDSPTests`                                     |
+| プリセット・設定永続化 | `PhaslitApplication`            | `PhaslitViewModel`, `AudioInputCoordinator`, `SpatialPresetController`, `UserDefaultsSettingsStore`, `PersistedAppSettings`               | `PhaslitApplicationTests`                             |
+| UI・メニューバー       | `PhaslitApp`                    | `PhaslitApp`, `AppDelegate`, `ContentView`, `MenuBarMenuContentView`（常駐制御: `AppLifecycleController`）                                | `PhaslitAppTests`, `PhaslitApplicationTests`          |
+| オフライン解析 CLI     | `PhaslitBenchmark`              | `PhaslitAnalyzeCommand`, `OfflineDSPAnalyzer`, `CLIOptions`（製品名: `phaslit-analyze`）                                                  | `PhaslitBenchmarkTests`                               |
 
 ## 重要不変条件（Invariants）
 

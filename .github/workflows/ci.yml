@@ -58,6 +58,17 @@ jobs:
       - name: Lint shell scripts with shellcheck
         run: mise run lint:shell
 
+      - name: Cache dprint plugins
+        uses: actions/cache@v6.1.0
+        with:
+          path: ~/.cache/dprint
+          key: ${{ runner.os }}-${{ runner.arch }}-dprint-${{ hashFiles('dprint.json', 'mise.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-dprint-
+
+      - name: Check formatting with dprint
+        run: mise run lint:dprint
+
       - name: Run Python script unit tests with coverage
         run: mise run coverage:scripts
 
