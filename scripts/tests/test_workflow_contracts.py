@@ -23,10 +23,18 @@ ALLOWED_LONG_WORKFLOW_RUN_STEPS: frozenset[tuple[str, str, str]] = frozenset(
     }
 )
 
-MISE_RUN_PATTERN = re.compile(
-    r"\bmise\s+run(?:\s+--[a-zA-Z0-9-]+)*\s+([A-Za-z0-9:_-]+)"
-)
+MISE_RUN_PATTERN = re.compile(r"\bmise\s+run(?:\s+--[a-zA-Z0-9-]+)*\s+([A-Za-z0-9:_-]+)")
 SCRIPT_REF_PATTERN = re.compile(r"(?:\./)?(scripts/[A-Za-z0-9_.-]+)")
+
+DPRINT_PLUGIN_PATTERN = re.compile(
+    r"^(?:npm:(?:@[a-z0-9._-]+/)?[a-z0-9._-]+@[0-9]+\.[0-9]+\.[0-9]+"
+    r"|https://\S+-v?[0-9]+\.[0-9]+\.[0-9]+\.wasm)@[0-9a-f]{64}$"
+)
+
+
+def is_pinned_dprint_plugin(spec: object) -> bool:
+    """Return True when a dprint plugin spec has a fixed SemVer version and a sha256 checksum."""
+    return isinstance(spec, str) and DPRINT_PLUGIN_PATTERN.match(spec) is not None
 
 
 @dataclass(frozen=True)
@@ -221,6 +229,68 @@ class MiseTomlContractTests(unittest.TestCase):
             visit(name)
 
 
+class DprintConfigContractTests(unittest.TestCase):
+    def _load_config(self) -> dict[str, object]:
+        # 標準 JSON（コメント・末尾カンマなし）であることは json.loads の成功で保証する
+        data = json.loads((REPO_ROOT / "dprint.json").read_text(encoding="utf-8"))
+        self.assertIsInstance(data, dict)
+        return data
+
+    def test_dprint_json_is_standard_json_without_trailing_commas(self) -> None:
+        config = self._load_config()
+        json_section = config.get("json")
+        self.assertIsInstance(json_section, dict)
+        assert isinstance(json_section, dict)
+        self.assertEqual(json_section.get("trailingCommas"), "never")
+
+    def test_dprint_json_excludes_lock_files(self) -> None:
+        excludes = self._load_config().get("excludes")
+        self.assertIsInstance(excludes, list)
+        assert isinstance(excludes, list)
+        for expected in (".github/workflows/actions.lock", "mise.lock"):
+            self.assertIn(expected, excludes)
+
+    def test_all_dprint_plugins_are_pinned_with_sha256_checksum(self) -> None:
+        plugins = self._load_config().get("plugins")
+        self.assertIsInstance(plugins, list)
+        assert isinstance(plugins, list)
+        self.assertGreater(len(plugins), 0)
+        for spec in plugins:
+            with self.subTest(plugin=spec):
+                self.assertTrue(
+                    is_pinned_dprint_plugin(spec),
+                    msg=f"dprint.json plugin must be '<name>@<X.Y.Z>@<sha256>': {spec!r}",
+                )
+
+    def test_pinned_plugin_validator_accepts_npm_and_wasm_url_specs(self) -> None:
+        checksum = "a" * 64
+        for spec in (
+            f"npm:@dprint/json@0.28.3@{checksum}",
+            f"npm:dprint-plugin-yaml@0.6.0@{checksum}",
+            f"https://plugins.dprint.dev/json-0.21.0.wasm@{checksum}",
+            f"https://plugins.dprint.dev/g-plane/markup_fmt-v0.28.0.wasm@{checksum}",
+        ):
+            with self.subTest(spec=spec):
+                self.assertTrue(is_pinned_dprint_plugin(spec))
+
+    def test_pinned_plugin_validator_rejects_unpinned_specs(self) -> None:
+        checksum = "a" * 64
+        invalid_specs: list[tuple[str, object]] = [
+            ("missing_checksum_npm", "npm:@dprint/json@0.28.3"),
+            ("missing_checksum_url", "https://plugins.dprint.dev/json-0.21.0.wasm"),
+            ("short_checksum", f"npm:@dprint/json@0.28.3@{'a' * 63}"),
+            ("uppercase_checksum", f"npm:@dprint/json@0.28.3@{'A' * 64}"),
+            ("latest_tag", f"npm:@dprint/json@latest@{checksum}"),
+            ("missing_version_npm", f"npm:@dprint/json@{checksum}"),
+            ("missing_version_url", f"https://plugins.dprint.dev/json.wasm@{checksum}"),
+            ("insecure_url", f"http://plugins.dprint.dev/json-0.21.0.wasm@{checksum}"),
+            ("non_string", 123),
+        ]
+        for label, spec in invalid_specs:
+            with self.subTest(case=label):
+                self.assertFalse(is_pinned_dprint_plugin(spec))
+
+
 class LefthookContractTests(unittest.TestCase):
     def test_all_lefthook_mise_tasks_exist_and_test_scripts_globs_cover_configs(self) -> None:
         with (REPO_ROOT / "mise.toml").open("rb") as fh:
@@ -281,10 +351,7 @@ class ScriptsHygieneContractTests(unittest.TestCase):
         ]
         combined_configs = "\n".join(config_blobs)
 
-        test_blobs = "\n".join(
-            p.read_text(encoding="utf-8")
-            for p in sorted((SCRIPTS_DIR / "tests").glob("test_*.py"))
-        )
+        test_blobs = "\n".join(p.read_text(encoding="utf-8") for p in sorted((SCRIPTS_DIR / "tests").glob("test_*.py")))
 
         for script_name in top_level_scripts:
             with self.subTest(script=script_name):
@@ -325,9 +392,7 @@ class WorkflowContractTests(unittest.TestCase):
                             msg=f"{step.workflow_file} ({step.step_name}) references missing script '{ref}'",
                         )
 
-                    non_empty_lines = [
-                        line for line in step.run_script.splitlines() if line.strip()
-                    ]
+                    non_empty_lines = [line for line in step.run_script.splitlines() if line.strip()]
                     key = (step.workflow_file, step.job_id, step.step_name)
                     if key not in ALLOWED_LONG_WORKFLOW_RUN_STEPS:
                         self.assertLessEqual(
@@ -347,8 +412,7 @@ class CIResultExtractedStepTests(unittest.TestCase):
         matches = [
             s.run_script
             for s in steps
-            if s.job_id == "ci-result"
-            and s.step_name == "Verify all CI jobs succeeded or were skipped"
+            if s.job_id == "ci-result" and s.step_name == "Verify all CI jobs succeeded or were skipped"
         ]
         self.assertEqual(len(matches), 1, msg="Could not uniquely locate ci-result step in ci.yml")
         return matches[0]
@@ -366,14 +430,10 @@ class CIResultExtractedStepTests(unittest.TestCase):
         )
 
     def test_succeeds_when_all_jobs_succeeded_or_skipped(self) -> None:
-        res_all_ok = self._run_ci_result(
-            {"lint": {"result": "success"}, "build-and-test": {"result": "success"}}
-        )
+        res_all_ok = self._run_ci_result({"lint": {"result": "success"}, "build-and-test": {"result": "success"}})
         self.assertEqual(res_all_ok.returncode, 0, msg=res_all_ok.stderr)
 
-        res_with_skip = self._run_ci_result(
-            {"lint": {"result": "success"}, "build-and-test": {"result": "skipped"}}
-        )
+        res_with_skip = self._run_ci_result({"lint": {"result": "success"}, "build-and-test": {"result": "skipped"}})
         self.assertEqual(res_with_skip.returncode, 0, msg=res_with_skip.stderr)
 
     def test_fails_when_any_job_failed_cancelled_or_needs_empty(self) -> None:

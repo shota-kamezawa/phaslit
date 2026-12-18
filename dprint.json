@@ -1,0 +1,55 @@
+{
+  "excludes": [
+    ".github/workflows/actions.lock",
+    "mise.lock"
+  ],
+  "json": {
+    "associations": [
+      "**/.swift-format"
+    ],
+    "trailingCommas": "never"
+  },
+  "markdown": {
+    "codeBlock.skipFormat": true,
+    "html.skipFormat": true,
+    "textWrap": "maintain"
+  },
+  "ruff": {
+    "indentWidth": 4,
+    "lineLength": 120
+  },
+  "markup": {
+    "associations": [
+      "**/*.plist"
+    ],
+    "extensions": {
+      "plist": "xml"
+    },
+    "indentWidth": 2
+  },
+  "clangFormat": {
+    "AlignAfterOpenBracket": "BlockIndent",
+    "AllowAllArgumentsOnNextLine": false,
+    "AllowAllParametersOfDeclarationOnNextLine": false,
+    "AllowShortFunctionsOnASingleLine": "None",
+    "BasedOnStyle": "LLVM",
+    "BinPackArguments": false,
+    "BinPackParameters": false,
+    "ColumnLimit": 120,
+    "IndentWidth": 4
+  },
+  "shfmt": {
+    "indentWidth": 2,
+    "useTabs": false
+  },
+  "plugins": [
+    "npm:@dprint/json@0.28.3@85421bfb013d2cc571e8c8025d614d5655783c5864c2f57d451cec3ed51fb402",
+    "npm:@dprint/markdown@0.31.1@a7b9aa60d1bfbe0e565c4db70b896cb769a0bd4814969c4b762570e1c2a0bd5c",
+    "npm:@dprint/ruff@0.12.7@6f3d4232277e163cd4644d6c23f9ca2d21b18417637fb16daccfb15698ab54b4",
+    "npm:dprint-plugin-yaml@0.6.0@aee3873f443c9f749521ea171cd38ed381491123aa4530684dd0d6e3deb6727b",
+    "npm:@dprint/toml@0.11.3@0b2a3a138bd23728e338c759e1c0e0b11f8920579eedd9883ea433e9376103ac",
+    "npm:dprint-plugin-markup@0.28.0@e011a6bdf3e84ca8870748478499f971d819022f62b48c6806aecdb3434a796c",
+    "npm:@dprint/clang-format@0.4.0@2b4c275acb7bc865a93c0cea9948d4d792bf19a191f3d4f717d1995c807af725",
+    "npm:@dprint/shfmt@0.4.0@3c4220605c660af490d89ca5b822d79e21c04b5c47294ddd5ab9e262232b3dae"
+  ]
+}
