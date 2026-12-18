@@ -311,6 +311,7 @@ class LefthookContractTests(unittest.TestCase):
             '"scripts/**"',
             '"mise.toml"',
             '"lefthook.yml"',
+            '"dprint.json"',
             '".github/workflows/*.yml"',
         ):
             self.assertIn(expected_glob, lefthook_text)

@@ -30,3 +30,9 @@ ignores:
     step: Create Pull Request
     uses: peter-evans/create-pull-request
     reason: "main の required_signatures 要件（Verified 署名付きコミット）と既存 PR の冪等更新のため継続利用する"
+  - rule: superfluous-actions
+    file: .github/workflows/update-dprint.yml
+    job: update-dprint
+    step: Create Pull Request
+    uses: peter-evans/create-pull-request
+    reason: "main の required_signatures 要件（Verified 署名付きコミット）と既存 PR の冪等更新のため継続利用する"

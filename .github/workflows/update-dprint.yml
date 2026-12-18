@@ -1,0 +1,59 @@
+name: Update dprint plugins
+
+on:
+  schedule:
+    # 毎月1日 09:00 JST (00:00 UTC)
+    - cron: "0 0 1 * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  update-dprint:
+    name: Update dprint plugins
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # 更新ブランチへのコミット作成・プッシュのため
+      pull-requests: write # 更新 PR の作成・更新のため
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup mise
+        uses: jdx/mise-action@v5.3.0
+        with:
+          minimum_release_age: "3d"
+
+      - name: Update dprint plugins
+        run: dprint config update --yes --minimum-dependency-age P3D
+
+      - name: Verify dprint.json formatting
+        run: |
+          dprint fmt dprint.json
+          dprint check dprint.json
+
+      - name: Prepare pull request body
+        run: python3 scripts/ci-helpers.py prepare-dprint-update-pr
+
+      - name: Create Pull Request
+        uses: peter-evans/create-pull-request@v8.1.3
+        with:
+          token: ${{ github.token }}
+          sign-commits: true
+          add-paths: dprint.json
+          branch: chore/update-dprint-plugins
+          delete-branch: true
+          commit-message: "chore: dprint プラグインのバージョンを更新"
+          title: "chore: dprint プラグインのバージョンを更新"
+          body-path: ${{ runner.temp }}/pr-body.md
