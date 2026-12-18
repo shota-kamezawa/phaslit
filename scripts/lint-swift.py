@@ -31,9 +31,7 @@ def main(
     runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
 ) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
-    resolved_root = (
-        Path(__file__).resolve().parent.parent if root_dir is None else root_dir
-    )
+    resolved_root = Path(__file__).resolve().parent.parent if root_dir is None else root_dir
     cmd = build_lint_command(args, resolved_root)
     return int(runner(cmd).returncode)
 

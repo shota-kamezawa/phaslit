@@ -65,7 +65,7 @@ class PrepareMiseUpdatePRTests(unittest.TestCase):
             )
             self.assertEqual(code, 0)
             body = (runner_temp / "pr-body.md").read_text(encoding="utf-8")
-            self.assertIn("```diff\n-shellcheck = \"0.10.0\"\n+shellcheck = \"0.11.0\"\n```", body)
+            self.assertIn('```diff\n-shellcheck = "0.10.0"\n+shellcheck = "0.11.0"\n```', body)
             self.assertIn("Approve and run", body)
 
     def test_writes_fallback_message_when_only_lockfile_changed(self) -> None:

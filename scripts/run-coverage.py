@@ -45,9 +45,7 @@ CLANG_COVERAGE_FLAGS: tuple[str, ...] = (
     "-fcoverage-mapping",
 )
 
-KNOWN_LAYER_DIRS: frozenset[str] = frozenset(
-    {"Core", "Audio", "Application", "Presentation"}
-)
+KNOWN_LAYER_DIRS: frozenset[str] = frozenset({"Core", "Audio", "Application", "Presentation"})
 
 USAGE_TEXT = """\
 Usage: python3 scripts/run-coverage.py [--skip-tests] [--no-threshold] [swift-test-args...]
@@ -92,14 +90,8 @@ class ThresholdViolation:
 
     def format_message(self) -> str:
         if self.actual_pct is None or self.covered is None or self.count is None:
-            return (
-                f"{self.scope}: missing from coverage data "
-                f"(minimum {self.minimum_pct:.1f}%)"
-            )
-        return (
-            f"{self.scope}: {self.actual_pct:.2f}% "
-            f"({self.covered}/{self.count}) < minimum {self.minimum_pct:.1f}%"
-        )
+            return f"{self.scope}: missing from coverage data (minimum {self.minimum_pct:.1f}%)"
+        return f"{self.scope}: {self.actual_pct:.2f}% ({self.covered}/{self.count}) < minimum {self.minimum_pct:.1f}%"
 
 
 def parse_args(argv: list[str] | None = None) -> CoverageOptions:
@@ -162,16 +154,10 @@ def find_llvm_cov() -> str | None:
 def discover_test_binaries(products_dir: Path) -> list[Path]:
     if not products_dir.is_dir():
         return []
-    return sorted(
-        path
-        for path in products_dir.glob("*.xctest/Contents/MacOS/*")
-        if path.is_file()
-    )
+    return sorted(path for path in products_dir.glob("*.xctest/Contents/MacOS/*") if path.is_file())
 
 
-def remove_stale_coverage_artifacts(
-    codecov_dir: Path, profdata_path: Path, codecov_json: Path
-) -> None:
+def remove_stale_coverage_artifacts(codecov_dir: Path, profdata_path: Path, codecov_json: Path) -> None:
     """Remove stale coverage artifacts so old .profraw files are never merged."""
     if not codecov_dir.is_dir():
         return
@@ -227,9 +213,7 @@ def load_coverage_payload(
         with codecov_json.open("r", encoding="utf-8") as fh:
             return json.load(fh)
     except ValueError as exc:
-        raise CoverageError(
-            f"Invalid coverage JSON at {codecov_json}: {exc}"
-        ) from exc
+        raise CoverageError(f"Invalid coverage JSON at {codecov_json}: {exc}") from exc
 
 
 def load_package_target_paths(package_root: str) -> list[tuple[str, str]]:
@@ -352,24 +336,18 @@ def aggregate_coverage(
             parts = rel_from_sources.split(os.sep)
             if not parts:
                 continue
-            display_path = os.path.join("Sources", rel_from_sources).replace(
-                os.sep, "/"
-            )
+            display_path = os.path.join("Sources", rel_from_sources).replace(os.sep, "/")
 
             summary = file_item.get("summary", {})
             if display_path not in file_buckets:
                 file_buckets[display_path] = {
-                    "target": resolve_target_name(
-                        file_real, parts, package_target_paths
-                    ),
+                    "target": resolve_target_name(file_real, parts, package_target_paths),
                     "metrics": new_bucket(),
                 }
             add_to_bucket(file_buckets[display_path]["metrics"], summary)
 
     if not file_buckets:
-        raise CoverageError(
-            "No production files under Sources/ were found in coverage data."
-        )
+        raise CoverageError("No production files under Sources/ were found in coverage data.")
 
     targets: dict[str, dict[str, int]] = {}
     total = new_bucket()
@@ -394,9 +372,7 @@ def evaluate_thresholds(
     min_targets: Mapping[str, float] | None = None,
 ) -> list[ThresholdViolation]:
     """Evaluate minimum line coverage thresholds for Total and each configured target."""
-    resolved_target_mins = (
-        MIN_TARGET_LINE_COVERAGE if min_targets is None else min_targets
-    )
+    resolved_target_mins = MIN_TARGET_LINE_COVERAGE if min_targets is None else min_targets
     violations: list[ThresholdViolation] = []
 
     if min_total is not None:
@@ -489,15 +465,10 @@ def format_plain_report(
             f"{'Functions':<{metric_col_width}}  "
             "Regions"
         )
-        sep_len = (
-            target_col_width + 2 + metric_col_width * 3 + threshold_col_width + 6
-        )
+        sep_len = target_col_width + 2 + metric_col_width * 3 + threshold_col_width + 6
     else:
         header = (
-            f"{'Target':<{target_col_width}}  "
-            f"{'Lines':<{metric_col_width}}  "
-            f"{'Functions':<{metric_col_width}}  "
-            "Regions"
+            f"{'Target':<{target_col_width}}  {'Lines':<{metric_col_width}}  {'Functions':<{metric_col_width}}  Regions"
         )
         sep_len = target_col_width + 2 + metric_col_width * 3 + 4
 
@@ -511,9 +482,7 @@ def format_plain_report(
     for t in ordered_targets:
         m = targets[t]
         if show_thresholds:
-            min_str = fmt_threshold_plain(
-                pct(m["lines_covered"], m["lines_count"]), target_mins.get(t)
-            )
+            min_str = fmt_threshold_plain(pct(m["lines_covered"], m["lines_count"]), target_mins.get(t))
             lines.append(
                 f"{t:<{target_col_width}}  "
                 f"{fmt_metric_plain(m['lines_covered'], m['lines_count']):<{metric_col_width}}  "
@@ -530,9 +499,7 @@ def format_plain_report(
             )
 
     if show_thresholds:
-        total_min_str = fmt_threshold_plain(
-            pct(total["lines_covered"], total["lines_count"]), min_total
-        )
+        total_min_str = fmt_threshold_plain(pct(total["lines_covered"], total["lines_count"]), min_total)
         total_row = (
             f"{'Total':<{target_col_width}}  "
             f"{fmt_metric_plain(total['lines_covered'], total['lines_count']):<{metric_col_width}}  "
@@ -557,12 +524,7 @@ def format_plain_report(
             "",
             f"--- File-by-file Coverage ({len(ordered_files)} files) ---",
             "",
-            (
-                f"{'File':<{file_col_width}}  "
-                f"{'Lines':<{metric_col_width}}  "
-                f"{'Functions':<{metric_col_width}}  "
-                "Regions"
-            ),
+            (f"{'File':<{file_col_width}}  {'Lines':<{metric_col_width}}  {'Functions':<{metric_col_width}}  Regions"),
             "-" * file_sep_len,
         ]
     )
@@ -583,15 +545,11 @@ def format_github_notice(
     total: dict[str, int],
 ) -> str:
     ordered_targets = sorted(targets.keys(), key=target_sort_key)
-    target_parts = [
-        f"{t}: {pct(targets[t]['lines_covered'], targets[t]['lines_count']):.1f}%"
-        for t in ordered_targets
-    ]
+    target_parts = [f"{t}: {pct(targets[t]['lines_covered'], targets[t]['lines_count']):.1f}%" for t in ordered_targets]
     notice_msg = (
         f"Total: {fmt_metric_md(total['lines_covered'], total['lines_count'])} lines, "
         f"{fmt_metric_md(total['functions_covered'], total['functions_count'])} functions, "
-        f"{fmt_metric_md(total['regions_covered'], total['regions_count'])} regions | "
-        + " | ".join(target_parts)
+        f"{fmt_metric_md(total['regions_covered'], total['regions_count'])} regions | " + " | ".join(target_parts)
     )
     return f"::notice title=Code Coverage::{notice_msg}"
 
@@ -629,18 +587,14 @@ def format_github_step_summary(
         )
         for t in ordered_targets:
             m = targets[t]
-            min_md = fmt_threshold_md(
-                pct(m["lines_covered"], m["lines_count"]), target_mins.get(t)
-            )
+            min_md = fmt_threshold_md(pct(m["lines_covered"], m["lines_count"]), target_mins.get(t))
             lines_out.append(
                 f"| `{t}` | {fmt_metric_md(m['lines_covered'], m['lines_count'])} "
                 f"| {min_md} "
                 f"| {fmt_metric_md(m['functions_covered'], m['functions_count'])} "
                 f"| {fmt_metric_md(m['regions_covered'], m['regions_count'])} |"
             )
-        total_min_md = fmt_threshold_md(
-            pct(total["lines_covered"], total["lines_count"]), min_total
-        )
+        total_min_md = fmt_threshold_md(pct(total["lines_covered"], total["lines_count"]), min_total)
         lines_out.append(
             f"| **Total** | **{fmt_metric_md(total['lines_covered'], total['lines_count'])}** "
             f"| **{total_min_md}** "
@@ -708,13 +662,9 @@ def main(
 ) -> int:
     options = parse_args(argv)
     env = os.environ if environ is None else environ
-    resolved_target_mins = (
-        MIN_TARGET_LINE_COVERAGE if min_targets is None else min_targets
-    )
+    resolved_target_mins = MIN_TARGET_LINE_COVERAGE if min_targets is None else min_targets
 
-    resolved_root = (
-        Path(__file__).resolve().parent.parent if root_dir is None else root_dir
-    )
+    resolved_root = Path(__file__).resolve().parent.parent if root_dir is None else root_dir
     run_tests_script = resolved_root / "scripts" / "run-tests.py"
 
     try:
@@ -752,13 +702,9 @@ def main(
     test_binaries = discover_test_binaries(products_dir)
 
     try:
-        payload = load_coverage_payload(
-            llvm_cov_path, profdata_path, test_binaries, codecov_json
-        )
+        payload = load_coverage_payload(llvm_cov_path, profdata_path, test_binaries, codecov_json)
         package_target_paths = load_package_target_paths(str(resolved_root))
-        targets, file_buckets, total = aggregate_coverage(
-            payload, str(resolved_root), package_target_paths
-        )
+        targets, file_buckets, total = aggregate_coverage(payload, str(resolved_root), package_target_paths)
     except CoverageError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1

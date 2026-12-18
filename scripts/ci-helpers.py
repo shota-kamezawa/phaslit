@@ -127,9 +127,7 @@ def main(
 
     subcommand = args[0]
     rest = args[1:]
-    resolved_root = (
-        Path(__file__).resolve().parent.parent if root_dir is None else root_dir
-    )
+    resolved_root = Path(__file__).resolve().parent.parent if root_dir is None else root_dir
     env = os.environ if environ is None else environ
 
     try:

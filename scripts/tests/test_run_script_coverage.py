@@ -70,9 +70,7 @@ class ParseArgsTests(unittest.TestCase):
         self.assertTrue(scov.is_partial_test_run(opts))
 
     def test_equals_option_forms(self) -> None:
-        opts = scov.parse_args(
-            ["--pattern=test_release.py", "--test-name-pattern=Main*"]
-        )
+        opts = scov.parse_args(["--pattern=test_release.py", "--test-name-pattern=Main*"])
         self.assertEqual(opts.pattern, "test_release.py")
         self.assertEqual(opts.test_name_pattern, "Main*")
         self.assertTrue(scov.is_partial_test_run(opts))
@@ -193,9 +191,7 @@ class LineTracingTests(unittest.TestCase):
             )
             self.assertEqual(val, 10)
             target_real = os.path.realpath(target)
-            exec_lines = scov.collect_executable_lines(
-                target.read_text(encoding="utf-8"), target_real
-            )
+            exec_lines = scov.collect_executable_lines(target.read_text(encoding="utf-8"), target_real)
             return hits[target_real], exec_lines
 
     def test_sys_monitoring_records_executed_lines_accurately(self) -> None:
@@ -216,9 +212,7 @@ class LineTracingTests(unittest.TestCase):
 
     def test_falls_back_to_trace_when_no_monitoring_tool_id_available(self) -> None:
         with mock.patch.object(scov, "_acquire_monitoring_tool_id", return_value=None):
-            with mock.patch.object(
-                scov, "_run_with_trace", return_value=("ok", {})
-            ) as trace_mock:
+            with mock.patch.object(scov, "_run_with_trace", return_value=("ok", {})) as trace_mock:
                 result, hits = scov.run_with_line_tracing(set(), lambda: "ok")
         self.assertEqual(result, "ok")
         self.assertEqual(hits, {})
@@ -320,9 +314,7 @@ class FormattingTests(unittest.TestCase):
         self.assertIn("::notice title=Python Script Coverage::", notice)
         self.assertIn("alpha.py: 75.0%", notice)
 
-        violations = [
-            scov.ThresholdViolation("scripts/alpha.py", 75.0, 3, 4, 80.0)
-        ]
+        violations = [scov.ThresholdViolation("scripts/alpha.py", 75.0, 3, 4, 80.0)]
         err = scov.format_github_threshold_error(violations)
         self.assertIn("::error title=Python Script Coverage Threshold::", err)
 
@@ -405,9 +397,7 @@ class MainIntegrationTests(unittest.TestCase):
                     "        self.assertEqual(mod.run(False), 3)",
                 ]
             )
-        (tests_dir / f"test_mini_{tag}.py").write_text(
-            "\n".join(test_lines) + "\n", encoding="utf-8"
-        )
+        (tests_dir / f"test_mini_{tag}.py").write_text("\n".join(test_lines) + "\n", encoding="utf-8")
 
     def _cleanup_mini_modules(self, tag: str) -> None:
         for key in (f"mini_tool_{tag}", f"test_mini_{tag}"):

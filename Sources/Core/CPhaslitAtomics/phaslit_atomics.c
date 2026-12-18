@@ -184,11 +184,7 @@ void phaslit_atomic_latency_store(
         phaslit_double_to_bits(io_delta_frames),
         memory_order_relaxed
     );
-    atomic_store_explicit(
-        &snapshot->sample_rate_bits,
-        phaslit_double_to_bits(sample_rate),
-        memory_order_relaxed
-    );
+    atomic_store_explicit(&snapshot->sample_rate_bits, phaslit_double_to_bits(sample_rate), memory_order_relaxed);
     atomic_store_explicit(&snapshot->io_buffer_frames, io_buffer_frames, memory_order_relaxed);
     atomic_store_explicit(&snapshot->valid, valid ? 1U : 0U, memory_order_relaxed);
 
@@ -439,11 +435,7 @@ void phaslit_atomic_pipeline_slot_init(
     atomic_init(&slot->acknowledged_generation, initial_generation);
 }
 
-void phaslit_atomic_pipeline_slot_publish(
-    PhaslitAtomicPipelineSlot *slot,
-    uintptr_t pointer,
-    uint64_t generation
-) {
+void phaslit_atomic_pipeline_slot_publish(PhaslitAtomicPipelineSlot *slot, uintptr_t pointer, uint64_t generation) {
     uint64_t seq = atomic_load_explicit(&slot->sequence, memory_order_relaxed);
     // Mark write in progress (odd sequence number).
     atomic_store_explicit(&slot->sequence, seq + 1ULL, memory_order_relaxed);
@@ -480,15 +472,10 @@ bool phaslit_atomic_pipeline_slot_try_load(
     return true;
 }
 
-void phaslit_atomic_pipeline_slot_acknowledge(
-    PhaslitAtomicPipelineSlot *slot,
-    uint64_t generation
-) {
+void phaslit_atomic_pipeline_slot_acknowledge(PhaslitAtomicPipelineSlot *slot, uint64_t generation) {
     atomic_store_explicit(&slot->acknowledged_generation, generation, memory_order_release);
 }
 
-uint64_t phaslit_atomic_pipeline_slot_acknowledged_generation(
-    const PhaslitAtomicPipelineSlot *slot
-) {
+uint64_t phaslit_atomic_pipeline_slot_acknowledged_generation(const PhaslitAtomicPipelineSlot *slot) {
     return atomic_load_explicit(&slot->acknowledged_generation, memory_order_acquire);
 }

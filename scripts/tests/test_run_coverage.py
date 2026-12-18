@@ -374,10 +374,12 @@ class MainIntegrationTests(unittest.TestCase):
             summary_file = root / "step-summary.md"
             stdout_buf = io.StringIO()
             stderr_buf = io.StringIO()
-            with mock.patch.object(cov, "find_llvm_cov", return_value=None), \
-                mock.patch.object(cov, "load_package_target_paths", return_value=[]), \
-                redirect_stdout(stdout_buf), \
-                redirect_stderr(stderr_buf):
+            with (
+                mock.patch.object(cov, "find_llvm_cov", return_value=None),
+                mock.patch.object(cov, "load_package_target_paths", return_value=[]),
+                redirect_stdout(stdout_buf),
+                redirect_stderr(stderr_buf),
+            ):
                 code = cov.main(
                     ["--skip-tests"],
                     root_dir=root,
@@ -407,10 +409,12 @@ class MainIntegrationTests(unittest.TestCase):
             summary_file = root / "step-summary.md"
             stdout_buf = io.StringIO()
             stderr_buf = io.StringIO()
-            with mock.patch.object(cov, "find_llvm_cov", return_value=None), \
-                mock.patch.object(cov, "load_package_target_paths", return_value=[]), \
-                redirect_stdout(stdout_buf), \
-                redirect_stderr(stderr_buf):
+            with (
+                mock.patch.object(cov, "find_llvm_cov", return_value=None),
+                mock.patch.object(cov, "load_package_target_paths", return_value=[]),
+                redirect_stdout(stdout_buf),
+                redirect_stderr(stderr_buf),
+            ):
                 code = cov.main(
                     ["--skip-tests"],
                     root_dir=root,
@@ -442,10 +446,12 @@ class MainIntegrationTests(unittest.TestCase):
 
             stdout_buf = io.StringIO()
             stderr_buf = io.StringIO()
-            with mock.patch.object(cov, "find_llvm_cov", return_value=None), \
-                mock.patch.object(cov, "load_package_target_paths", return_value=[]), \
-                redirect_stdout(stdout_buf), \
-                redirect_stderr(stderr_buf):
+            with (
+                mock.patch.object(cov, "find_llvm_cov", return_value=None),
+                mock.patch.object(cov, "load_package_target_paths", return_value=[]),
+                redirect_stdout(stdout_buf),
+                redirect_stderr(stderr_buf),
+            ):
                 code = cov.main(
                     ["--skip-tests", "--no-threshold"],
                     root_dir=root,
@@ -465,10 +471,12 @@ class MainIntegrationTests(unittest.TestCase):
 
             stdout_buf = io.StringIO()
             stderr_buf = io.StringIO()
-            with mock.patch.object(cov, "find_llvm_cov", return_value=None), \
-                mock.patch.object(cov, "load_package_target_paths", return_value=[]), \
-                redirect_stdout(stdout_buf), \
-                redirect_stderr(stderr_buf):
+            with (
+                mock.patch.object(cov, "find_llvm_cov", return_value=None),
+                mock.patch.object(cov, "load_package_target_paths", return_value=[]),
+                redirect_stdout(stdout_buf),
+                redirect_stderr(stderr_buf),
+            ):
                 code = cov.main(
                     ["--skip-tests", "--filter", "PhaslitDSPTests"],
                     root_dir=root,
@@ -505,10 +513,12 @@ class MainIntegrationTests(unittest.TestCase):
 
             stdout_buf = io.StringIO()
             stderr_buf = io.StringIO()
-            with mock.patch.object(cov, "find_llvm_cov", return_value=None), \
-                mock.patch.object(cov, "load_package_target_paths", return_value=[]), \
-                redirect_stdout(stdout_buf), \
-                redirect_stderr(stderr_buf):
+            with (
+                mock.patch.object(cov, "find_llvm_cov", return_value=None),
+                mock.patch.object(cov, "load_package_target_paths", return_value=[]),
+                redirect_stdout(stdout_buf),
+                redirect_stderr(stderr_buf),
+            ):
                 code = cov.main(
                     ["--parallel"],
                     root_dir=root,

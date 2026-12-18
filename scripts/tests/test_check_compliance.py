@@ -54,9 +54,7 @@ class ParseArgsTests(unittest.TestCase):
 
 class PatternAndExtensionTests(unittest.TestCase):
     def test_private_api_pattern_respects_identifier_boundaries(self) -> None:
-        self.assertIsNotNone(
-            compliance.PRIVATE_API_PATTERN.search("/System/Library/PrivateFrameworks/Foo")
-        )
+        self.assertIsNotNone(compliance.PRIVATE_API_PATTERN.search("/System/Library/PrivateFrameworks/Foo"))
         self.assertIsNotNone(compliance.PRIVATE_API_PATTERN.search("let h = dlopen(path, 0)"))
         self.assertIsNotNone(compliance.PRIVATE_API_PATTERN.search("dlsym(h, name)"))
         self.assertIsNone(compliance.PRIVATE_API_PATTERN.search("let my_dlopen_wrapper = 1"))
@@ -95,7 +93,7 @@ class RepositoryComplianceIntegrationTests(unittest.TestCase):
             _init_git_repo(repo)
             (repo / "Sources").mkdir()
             (repo / "Sources/Clean.swift").write_text(
-                "import Foundation\nlet safe_dlopen_name = \"ok\"\n",
+                'import Foundation\nlet safe_dlopen_name = "ok"\n',
                 encoding="utf-8",
             )
             (repo / "Sources/Binary.dat").write_bytes(b"\x00PrivateFrameworks\x00dlopen")
@@ -138,7 +136,7 @@ class RepositoryComplianceIntegrationTests(unittest.TestCase):
             _git(repo, "commit", "-m", "initial")
 
             # Unstaged private API and audio file should NOT fail --staged
-            (repo / "Sources/App.swift").write_text("let h = dlsym(nil, \"x\")\n", encoding="utf-8")
+            (repo / "Sources/App.swift").write_text('let h = dlsym(nil, "x")\n', encoding="utf-8")
             (repo / "untracked.mp3").write_bytes(b"ID3")
 
             out = io.StringIO()

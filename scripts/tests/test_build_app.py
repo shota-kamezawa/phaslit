@@ -19,7 +19,9 @@ build_app = load_script_module("build_app", "build-app.py")
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
 
-def _populate_resources(root: Path, *, include_plist: bool = True, include_icon_bundle: bool = True, include_icns: bool = True) -> None:
+def _populate_resources(
+    root: Path, *, include_plist: bool = True, include_icon_bundle: bool = True, include_icns: bool = True
+) -> None:
     resources = root / "Resources"
     resources.mkdir(parents=True, exist_ok=True)
     if include_plist:
@@ -439,9 +441,7 @@ class RepositoryIconAssetsTests(unittest.TestCase):
                         self.assertNotIn(tag, forbidden)
 
         self.assertTrue({"default", "dark", "tinted"}.issubset(seen_appearances))
-        actual_assets = {
-            p.name for p in (icon_bundle / "Assets").iterdir() if not p.name.startswith(".")
-        }
+        actual_assets = {p.name for p in (icon_bundle / "Assets").iterdir() if not p.name.startswith(".")}
         self.assertEqual(referenced_assets, actual_assets)
 
     def test_compatibility_icns_exists_with_valid_header(self) -> None:

@@ -265,11 +265,7 @@ void phaslit_atomic_pipeline_slot_init(
     uint64_t initial_generation
 );
 
-void phaslit_atomic_pipeline_slot_publish(
-    PhaslitAtomicPipelineSlot *slot,
-    uintptr_t pointer,
-    uint64_t generation
-);
+void phaslit_atomic_pipeline_slot_publish(PhaslitAtomicPipelineSlot *slot, uintptr_t pointer, uint64_t generation);
 
 bool phaslit_atomic_pipeline_slot_try_load(
     const PhaslitAtomicPipelineSlot *slot,
@@ -277,14 +273,9 @@ bool phaslit_atomic_pipeline_slot_try_load(
     uint64_t *out_generation
 );
 
-void phaslit_atomic_pipeline_slot_acknowledge(
-    PhaslitAtomicPipelineSlot *slot,
-    uint64_t generation
-);
+void phaslit_atomic_pipeline_slot_acknowledge(PhaslitAtomicPipelineSlot *slot, uint64_t generation);
 
-uint64_t phaslit_atomic_pipeline_slot_acknowledged_generation(
-    const PhaslitAtomicPipelineSlot *slot
-);
+uint64_t phaslit_atomic_pipeline_slot_acknowledged_generation(const PhaslitAtomicPipelineSlot *slot);
 
 #ifdef __cplusplus
 }

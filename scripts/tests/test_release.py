@@ -196,9 +196,7 @@ class PackageAndChecksumTests(unittest.TestCase):
             self.assertEqual(checksum_content, f"{expected_digest}  {archive_name}\n")
             self.assertEqual(
                 gh_output.read_text(encoding="utf-8"),
-                f"archive_name={archive_name}\n"
-                f"checksum_name={checksum_name}\n"
-                f"archive_sha256={expected_digest}\n",
+                f"archive_name={archive_name}\nchecksum_name={checksum_name}\narchive_sha256={expected_digest}\n",
             )
 
             # Verify checksum subcommand passes with matching values
@@ -277,7 +275,10 @@ class PublishTests(unittest.TestCase):
 
             def fake_gh(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
                 commands.append(cmd)
-                if cmd[:3] in (["gh", "release", "view"], ["gh", "api", "repos/shota-kamezawa/phaslit/git/ref/tags/v1.2.3"]):
+                if cmd[:3] in (
+                    ["gh", "release", "view"],
+                    ["gh", "api", "repos/shota-kamezawa/phaslit/git/ref/tags/v1.2.3"],
+                ):
                     return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="not found")
                 return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 

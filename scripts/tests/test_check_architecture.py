@@ -75,12 +75,15 @@ let package = Package(
             Path(tmp, "Package.swift").write_text(manifest, encoding="utf-8")
             targets = arch.parse_targets_static(tmp)
 
-        self.assertEqual([t.name for t in targets], [
-            "CPhaslitAtomics",
-            "PhaslitDSP",
-            "PhaslitBenchmark",
-            "PhaslitDSPTests",
-        ])
+        self.assertEqual(
+            [t.name for t in targets],
+            [
+                "CPhaslitAtomics",
+                "PhaslitDSP",
+                "PhaslitBenchmark",
+                "PhaslitDSPTests",
+            ],
+        )
         self.assertEqual(
             targets[1].dependencies,
             ("CPhaslitAtomics", "ExtraTarget", "ByNameTarget", "product:Pkg/Prod"),

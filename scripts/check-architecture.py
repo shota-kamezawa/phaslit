@@ -126,9 +126,7 @@ IMPORT_RULES: tuple[ImportRule, ...] = (
     ),
     ImportRule(
         rel_dir="Sources/Core/PhaslitDSP",
-        forbidden_frameworks=frozenset(
-            {"CoreAudio", "AVFAudio", "AudioToolbox", "AVFoundation"}
-        ),
+        forbidden_frameworks=frozenset({"CoreAudio", "AVFAudio", "AudioToolbox", "AVFoundation"}),
         reason="PhaslitDSP ではプラットフォーム音声フレームワークの import を禁止しています",
     ),
 )
@@ -237,8 +235,7 @@ def tokenize_swift(source: str) -> list[Token]:
                 closed = False
                 while j < n:
                     if source[j] == "\\" and (
-                        hash_count == 0
-                        or source[j + 1 : j + 1 + hash_count] == "#" * hash_count
+                        hash_count == 0 or source[j + 1 : j + 1 + hash_count] == "#" * hash_count
                     ):
                         esc_idx = j + 1 + hash_count
                         if esc_idx < n:
@@ -250,8 +247,7 @@ def tokenize_swift(source: str) -> list[Token]:
                             continue
                     if (
                         source[j : j + quote_len] == '"' * quote_len
-                        and source[j + quote_len : j + quote_len + hash_count]
-                        == "#" * hash_count
+                        and source[j + quote_len : j + quote_len + hash_count] == "#" * hash_count
                     ):
                         j += quote_len + hash_count
                         closed = True
@@ -261,9 +257,7 @@ def tokenize_swift(source: str) -> list[Token]:
                     chars.append(source[j])
                     j += 1
                 if not closed:
-                    raise PackageParseError(
-                        f"Unclosed string literal at line {start_line} in Package.swift"
-                    )
+                    raise PackageParseError(f"Unclosed string literal at line {start_line} in Package.swift")
                 tokens.append(Token("STRING", "".join(chars), start_line))
                 i = j
                 continue
@@ -288,9 +282,7 @@ def tokenize_swift(source: str) -> list[Token]:
     return tokens
 
 
-def find_matching_delim(
-    tokens: list[Token], start_idx: int, open_ch: str, close_ch: str
-) -> int:
+def find_matching_delim(tokens: list[Token], start_idx: int, open_ch: str, close_ch: str) -> int:
     depth = 0
     for idx in range(start_idx, len(tokens)):
         tok = tokens[idx]
@@ -301,9 +293,7 @@ def find_matching_delim(
                 depth -= 1
                 if depth == 0:
                     return idx
-    raise PackageParseError(
-        f"Unmatched '{open_ch}' starting at line {tokens[start_idx].line} in Package.swift"
-    )
+    raise PackageParseError(f"Unmatched '{open_ch}' starting at line {tokens[start_idx].line} in Package.swift")
 
 
 def split_top_level_commas(tokens: list[Token]) -> list[list[Token]]:
@@ -330,12 +320,7 @@ def split_top_level_commas(tokens: list[Token]) -> list[list[Token]]:
 def parse_labeled_args(tokens: list[Token]) -> dict[str, list[Token]]:
     args: dict[str, list[Token]] = {}
     for item in split_top_level_commas(tokens):
-        if (
-            len(item) >= 3
-            and item[0].kind == "IDENT"
-            and item[1].kind == "PUNCT"
-            and item[1].value == ":"
-        ):
+        if len(item) >= 3 and item[0].kind == "IDENT" and item[1].kind == "PUNCT" and item[1].value == ":":
             args[item[0].value] = item[2:]
     return args
 
@@ -376,9 +361,7 @@ def parse_dependency_entry(entry: list[Token]) -> str:
 
     rendered = " ".join(tok.value for tok in entry)
     line = entry[0].line if entry else 0
-    raise PackageParseError(
-        f"Unsupported target dependency expression at Package.swift:{line}: {rendered}"
-    )
+    raise PackageParseError(f"Unsupported target dependency expression at Package.swift:{line}: {rendered}")
 
 
 def parse_targets_static(root_dir: str) -> list[ParsedTarget]:
@@ -403,9 +386,7 @@ def parse_targets_static(root_dir: str) -> list[ParsedTarget]:
             pkg_open_idx = idx + 1
             break
     if pkg_open_idx == -1:
-        raise PackageParseError(
-            "Could not find `Package(...)` declaration in Package.swift"
-        )
+        raise PackageParseError("Could not find `Package(...)` declaration in Package.swift")
 
     pkg_close_idx = find_matching_delim(tokens, pkg_open_idx, "(", ")")
     pkg_args = parse_labeled_args(tokens[pkg_open_idx + 1 : pkg_close_idx])
@@ -418,9 +399,7 @@ def parse_targets_static(root_dir: str) -> list[ParsedTarget]:
         or targets_toks[-1].kind != "PUNCT"
         or targets_toks[-1].value != "]"
     ):
-        raise PackageParseError(
-            "Could not parse `targets: [...]` array in Package.swift"
-        )
+        raise PackageParseError("Could not parse `targets: [...]` array in Package.swift")
 
     parsed: list[ParsedTarget] = []
     for entry in split_top_level_commas(targets_toks[1:-1]):
@@ -436,9 +415,7 @@ def parse_targets_static(root_dir: str) -> list[ParsedTarget]:
         ):
             rendered = " ".join(tok.value for tok in entry)
             line = entry[0].line if entry else 0
-            raise PackageParseError(
-                f"Unsupported target entry at Package.swift:{line}: {rendered}"
-            )
+            raise PackageParseError(f"Unsupported target entry at Package.swift:{line}: {rendered}")
 
         target_kind = entry[1].value
         target_args = parse_labeled_args(entry[3:-1])
@@ -446,8 +423,7 @@ def parse_targets_static(root_dir: str) -> list[ParsedTarget]:
         name_toks = target_args.get("name")
         if not name_toks or len(name_toks) != 1 or name_toks[0].kind != "STRING":
             raise PackageParseError(
-                f"Target `.{target_kind}` at Package.swift:{entry[0].line} "
-                "is missing a string literal `name`"
+                f"Target `.{target_kind}` at Package.swift:{entry[0].line} is missing a string literal `name`"
             )
         target_name = name_toks[0].value
 
@@ -458,9 +434,7 @@ def parse_targets_static(root_dir: str) -> list[ParsedTarget]:
         elif len(path_toks) == 1 and path_toks[0].kind == "STRING":
             target_path = os.path.normpath(path_toks[0].value).replace("\\", "/")
         else:
-            raise PackageParseError(
-                f"Target `{target_name}` has a non-literal `path` in Package.swift"
-            )
+            raise PackageParseError(f"Target `{target_name}` has a non-literal `path` in Package.swift")
 
         deps_toks = target_args.get("dependencies")
         deps: list[str] = []
@@ -472,9 +446,7 @@ def parse_targets_static(root_dir: str) -> list[ParsedTarget]:
                 or deps_toks[-1].kind != "PUNCT"
                 or deps_toks[-1].value != "]"
             ):
-                raise PackageParseError(
-                    f"Target `{target_name}` has a non-array `dependencies` in Package.swift"
-                )
+                raise PackageParseError(f"Target `{target_name}` has a non-array `dependencies` in Package.swift")
             for dep_entry in split_top_level_commas(deps_toks[1:-1]):
                 deps.append(parse_dependency_entry(dep_entry))
 
@@ -499,21 +471,15 @@ def parse_targets_dump_package(root_dir: str) -> list[ParsedTarget]:
             text=True,
         )
     except OSError as exc:
-        raise PackageParseError(
-            f"Failed to invoke `swift package dump-package`: {exc}"
-        ) from exc
+        raise PackageParseError(f"Failed to invoke `swift package dump-package`: {exc}") from exc
     except subprocess.CalledProcessError as exc:
         stderr = (exc.stderr or "").strip()
-        raise PackageParseError(
-            f"`swift package dump-package` failed (exit={exc.returncode}): {stderr}"
-        ) from exc
+        raise PackageParseError(f"`swift package dump-package` failed (exit={exc.returncode}): {stderr}") from exc
 
     try:
         manifest = json.loads(proc.stdout)
     except ValueError as exc:
-        raise PackageParseError(
-            f"Invalid JSON from `swift package dump-package`: {exc}"
-        ) from exc
+        raise PackageParseError(f"Invalid JSON from `swift package dump-package`: {exc}") from exc
 
     kind_map = {
         "regular": "target",
@@ -530,9 +496,7 @@ def parse_targets_dump_package(root_dir: str) -> list[ParsedTarget]:
         name = item.get("name")
         raw_type = item.get("type", "regular")
         if not name:
-            raise PackageParseError(
-                "Encountered target without `name` in dump-package JSON"
-            )
+            raise PackageParseError("Encountered target without `name` in dump-package JSON")
 
         kind = kind_map.get(raw_type, raw_type)
         raw_path = item.get("path")
@@ -545,9 +509,7 @@ def parse_targets_dump_package(root_dir: str) -> list[ParsedTarget]:
         deps: list[str] = []
         for dep in item.get("dependencies", []):
             if not isinstance(dep, dict):
-                raise PackageParseError(
-                    f"Unsupported dependency entry in dump-package JSON for `{name}`: {dep!r}"
-                )
+                raise PackageParseError(f"Unsupported dependency entry in dump-package JSON for `{name}`: {dep!r}")
             if "byName" in dep and dep["byName"]:
                 deps.append(str(dep["byName"][0]))
             elif "target" in dep and dep["target"]:
@@ -555,9 +517,7 @@ def parse_targets_dump_package(root_dir: str) -> list[ParsedTarget]:
             elif "product" in dep and len(dep["product"]) >= 2:
                 deps.append(f"product:{dep['product'][1]}/{dep['product'][0]}")
             else:
-                raise PackageParseError(
-                    f"Unsupported dependency format in dump-package JSON for `{name}`: {dep!r}"
-                )
+                raise PackageParseError(f"Unsupported dependency format in dump-package JSON for `{name}`: {dep!r}")
 
         parsed.append(
             ParsedTarget(
@@ -584,35 +544,26 @@ def classify_dependency_violation(src: str, dst: str) -> str:
     dst_rank = LAYER_RANK[dst_spec.layer]
 
     if src_rank < dst_rank:
-        return (
-            f"下位レイヤーから上位レイヤーへの逆依存 "
-            f"({src_spec.layer} -> {dst_spec.layer})"
-        )
+        return f"下位レイヤーから上位レイヤーへの逆依存 ({src_spec.layer} -> {dst_spec.layer})"
     if src_spec.role == "audio_slice" and dst_spec.role == "audio_slice":
         return "Audio 機能スライス間の横参照は禁止されています"
     if src_spec.role == "audio_hal" and dst_spec.role == "audio_slice":
         return "Audio 共通 HAL から Audio 機能スライスへの逆依存は禁止されています"
-    if src_spec.layer == "Presentation" and (
-        dst_spec.layer == "Audio" or dst == "CPhaslitAtomics"
-    ):
+    if src_spec.layer == "Presentation" and (dst_spec.layer == "Audio" or dst == "CPhaslitAtomics"):
         return "Presentation 層から Audio 層 / CPhaslitAtomics への直依存は禁止されています"
     if src_spec.layer == "Application" and dst == "CPhaslitAtomics":
         return "Application 層から CPhaslitAtomics への直依存は禁止されています"
     return "許可マトリクス外の依存"
 
 
-def check_target_dependencies(
-    root_dir: str, parsed_targets: list[ParsedTarget]
-) -> tuple[list[str], int]:
+def check_target_dependencies(root_dir: str, parsed_targets: list[ParsedTarget]) -> tuple[list[str], int]:
     violations: list[str] = []
     seen_names: set[str] = set()
     non_test_targets: dict[str, ParsedTarget] = {}
 
     for target in parsed_targets:
         if target.name in seen_names:
-            violations.append(
-                f"[dependency] Package.swift に重複ターゲット `{target.name}` が定義されています"
-            )
+            violations.append(f"[dependency] Package.swift に重複ターゲット `{target.name}` が定義されています")
             continue
         seen_names.add(target.name)
 
@@ -641,18 +592,13 @@ def check_target_dependencies(
 
         abs_target_dir = os.path.join(root_dir, target.path)
         if not os.path.isdir(abs_target_dir):
-            violations.append(
-                f"[dependency] ターゲット `{name}` のソースディレクトリが存在しません: `{target.path}`"
-            )
+            violations.append(f"[dependency] ターゲット `{name}` のソースディレクトリが存在しません: `{target.path}`")
 
         for dep in target.dependencies:
             if dep not in spec.allowed_deps:
                 reason = classify_dependency_violation(name, dep)
                 allowed_list = ", ".join(sorted(spec.allowed_deps)) or "(none)"
-                violations.append(
-                    f"[dependency] `{name}` -> `{dep}`: {reason} "
-                    f"(許可依存: {allowed_list})"
-                )
+                violations.append(f"[dependency] `{name}` -> `{dep}`: {reason} (許可依存: {allowed_list})")
 
     # Verify filesystem layout under Sources/ matches Sources/<Layer>/<Target>
     sources_dir = os.path.join(root_dir, "Sources")
@@ -680,9 +626,7 @@ def check_target_dependencies(
                 rel_target_path = f"Sources/{layer_entry}/{target_entry}"
                 abs_entry = os.path.join(layer_path, target_entry)
                 if not os.path.isdir(abs_entry):
-                    violations.append(
-                        f"[dependency] レイヤー直下に不正なファイルがあります: `{rel_target_path}`"
-                    )
+                    violations.append(f"[dependency] レイヤー直下に不正なファイルがあります: `{rel_target_path}`")
                     continue
                 if rel_target_path not in registered_paths:
                     violations.append(
@@ -706,9 +650,7 @@ SWIFT_IMPORT_RE = re.compile(
     r"([A-Za-z_][A-Za-z0-9_]*)"
 )
 
-C_INCLUDE_RE = re.compile(
-    r'^\s*#\s*(?:include|import)\s*[<"]([A-Za-z_][A-Za-z0-9_]*)[/.>"]'
-)
+C_INCLUDE_RE = re.compile(r'^\s*#\s*(?:include|import)\s*[<"]([A-Za-z_][A-Za-z0-9_]*)[/.>"]')
 OBJC_AT_IMPORT_RE = re.compile(r"^\s*@import\s+([A-Za-z_][A-Za-z0-9_]*)")
 
 
@@ -761,8 +703,7 @@ def strip_swift_comments_and_strings(source: str) -> str:
                 out.append(" ")
                 while j < n:
                     if source[j] == "\\" and (
-                        hash_count == 0
-                        or source[j + 1 : j + 1 + hash_count] == "#" * hash_count
+                        hash_count == 0 or source[j + 1 : j + 1 + hash_count] == "#" * hash_count
                     ):
                         esc_idx = j + 1 + hash_count
                         if esc_idx < n:
@@ -772,8 +713,7 @@ def strip_swift_comments_and_strings(source: str) -> str:
                             continue
                     if (
                         source[j : j + quote_len] == '"' * quote_len
-                        and source[j + quote_len : j + quote_len + hash_count]
-                        == "#" * hash_count
+                        and source[j + quote_len : j + quote_len + hash_count] == "#" * hash_count
                     ):
                         j += quote_len + hash_count
                         break
@@ -884,9 +824,7 @@ def check_doc_budgets(root_dir: str) -> tuple[list[str], list[str]]:
         abs_path = os.path.join(root_dir, budget.rel_path)
         if not os.path.isfile(abs_path):
             if budget.required:
-                violations.append(
-                    f"[doc-budget] 必須ドキュメントが見つかりません: `{budget.rel_path}`"
-                )
+                violations.append(f"[doc-budget] 必須ドキュメントが見つかりません: `{budget.rel_path}`")
             else:
                 summaries.append(f"{budget.rel_path}: skipped (not found)")
             continue
@@ -897,19 +835,14 @@ def check_doc_budgets(root_dir: str) -> tuple[list[str], list[str]]:
         line_count = len(content.splitlines())
         char_count = len(content)
         summaries.append(
-            f"{budget.rel_path}: {line_count}/{budget.max_lines} lines, "
-            f"{char_count}/{budget.max_chars} chars"
+            f"{budget.rel_path}: {line_count}/{budget.max_lines} lines, {char_count}/{budget.max_chars} chars"
         )
 
         exceeded: list[str] = []
         if line_count > budget.max_lines:
-            exceeded.append(
-                f"行数 {line_count} > 上限 {budget.max_lines} (+{line_count - budget.max_lines})"
-            )
+            exceeded.append(f"行数 {line_count} > 上限 {budget.max_lines} (+{line_count - budget.max_lines})")
         if char_count > budget.max_chars:
-            exceeded.append(
-                f"文字数 {char_count} > 上限 {budget.max_chars} (+{char_count - budget.max_chars})"
-            )
+            exceeded.append(f"文字数 {char_count} > 上限 {budget.max_chars} (+{char_count - budget.max_chars})")
 
         if exceeded:
             violations.append(
@@ -966,14 +899,8 @@ def main(argv: list[str] | None = None) -> int:
     target_count = 0
 
     try:
-        parsed_targets = (
-            parse_targets_dump_package(root_dir)
-            if use_dump_package
-            else parse_targets_static(root_dir)
-        )
-        dep_violations, target_count = check_target_dependencies(
-            root_dir, parsed_targets
-        )
+        parsed_targets = parse_targets_dump_package(root_dir) if use_dump_package else parse_targets_static(root_dir)
+        dep_violations, target_count = check_target_dependencies(root_dir, parsed_targets)
         all_violations.extend(dep_violations)
     except PackageParseError as exc:
         all_violations.append(f"[dependency] Package.swift の解析に失敗しました: {exc}")
@@ -994,9 +921,7 @@ def main(argv: list[str] | None = None) -> int:
 
     mode_label = "dump-package" if use_dump_package else "static"
     docs_label = "; ".join(doc_summaries)
-    print(
-        f"OK: architecture checks passed (manifest: {mode_label}, targets: {target_count}, docs: {docs_label})"
-    )
+    print(f"OK: architecture checks passed (manifest: {mode_label}, targets: {target_count}, docs: {docs_label})")
     return 0
 
 

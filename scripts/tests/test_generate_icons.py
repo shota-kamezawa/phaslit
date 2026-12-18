@@ -115,13 +115,9 @@ class FindIctoolTests(unittest.TestCase):
             xcode_contents = Path(tmp) / "Xcode.app" / "Contents"
             dev_dir = xcode_contents / "Developer"
             dev_dir.mkdir(parents=True)
-            ictool_exe = _make_executable(
-                xcode_contents / icons.ICON_COMPOSER_RELATIVE_ICTOOL
-            )
+            ictool_exe = _make_executable(xcode_contents / icons.ICON_COMPOSER_RELATIVE_ICTOOL)
 
-            def fake_runner(
-                cmd: list[str], **_kwargs: object
-            ) -> subprocess.CompletedProcess[str]:
+            def fake_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
                 self.assertEqual(cmd, ["xcode-select", "-p"])
                 return subprocess.CompletedProcess(cmd, 0, stdout=f"{dev_dir}\n", stderr="")
 
@@ -136,9 +132,7 @@ class FindIctoolTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             fallback_exe = _make_executable(Path(tmp) / "fallback-ictool")
 
-            def raising_runner(
-                cmd: list[str], **_kwargs: object
-            ) -> subprocess.CompletedProcess[str]:
+            def raising_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
                 raise OSError("xcode-select missing")
 
             found = icons.find_ictool(
@@ -148,9 +142,7 @@ class FindIctoolTests(unittest.TestCase):
             )
             self.assertEqual(found, fallback_exe)
 
-            def failing_runner(
-                cmd: list[str], **_kwargs: object
-            ) -> subprocess.CompletedProcess[str]:
+            def failing_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
                 return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="err")
 
             with self.assertRaises(FileNotFoundError):
@@ -168,9 +160,7 @@ class ExportAndIcnsTests(unittest.TestCase):
             out_png = root / "nested" / "icon.png"
             captured: dict[str, list[str]] = {}
 
-            def ok_runner(
-                cmd: list[str], **_kwargs: object
-            ) -> subprocess.CompletedProcess[str]:
+            def ok_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
                 captured["cmd"] = cmd
                 out_png.write_bytes(icons.PNG_SIGNATURE + b"DATA")
                 return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
@@ -207,9 +197,7 @@ class ExportAndIcnsTests(unittest.TestCase):
                 ],
             )
 
-            def fail_runner(
-                cmd: list[str], **_kwargs: object
-            ) -> subprocess.CompletedProcess[str]:
+            def fail_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
                 return subprocess.CompletedProcess(cmd, 255, stdout="", stderr="boom\n")
 
             err = io.StringIO()
@@ -233,9 +221,7 @@ class ExportAndIcnsTests(unittest.TestCase):
             icns_out = root / "Resources" / "AppIcon.icns"
 
             # 1. ictool non-zero
-            def fail_ictool(
-                cmd: list[str], **_kwargs: object
-            ) -> subprocess.CompletedProcess[str]:
+            def fail_ictool(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
                 return subprocess.CompletedProcess(cmd, 4, stdout="", stderr="ictool err\n")
 
             with redirect_stderr(io.StringIO()):
@@ -250,9 +236,7 @@ class ExportAndIcnsTests(unittest.TestCase):
                 )
 
             # 2. ictool succeeds without creating master PNG
-            def silent_ictool(
-                cmd: list[str], **_kwargs: object
-            ) -> subprocess.CompletedProcess[str]:
+            def silent_ictool(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
                 return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
             err = io.StringIO()
@@ -269,9 +253,7 @@ class ExportAndIcnsTests(unittest.TestCase):
             self.assertIn("did not create", err.getvalue())
 
             # 3. swift fails
-            def fail_swift(
-                cmd: list[str], **_kwargs: object
-            ) -> subprocess.CompletedProcess[str]:
+            def fail_swift(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
                 if cmd[0] == "/ictool":
                     out_idx = cmd.index("--output-file") + 1
                     Path(cmd[out_idx]).write_bytes(icons.PNG_SIGNATURE + b"MASTER")
@@ -289,9 +271,7 @@ class ExportAndIcnsTests(unittest.TestCase):
             )
 
             # 4. iconutil fails
-            def fail_iconutil(
-                cmd: list[str], **_kwargs: object
-            ) -> subprocess.CompletedProcess[str]:
+            def fail_iconutil(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
                 if cmd[0] == "/ictool":
                     out_idx = cmd.index("--output-file") + 1
                     Path(cmd[out_idx]).write_bytes(icons.PNG_SIGNATURE + b"MASTER")
@@ -341,9 +321,7 @@ class MainTests(unittest.TestCase):
             ictool_exe = self._setup_repo(root)
             calls: list[list[str]] = []
 
-            def fake_runner(
-                cmd: list[str], **_kwargs: object
-            ) -> subprocess.CompletedProcess[str]:
+            def fake_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
                 calls.append(cmd)
                 if cmd[0] == str(ictool_exe):
                     out_path = Path(cmd[cmd.index("--output-file") + 1])
@@ -375,9 +353,7 @@ class MainTests(unittest.TestCase):
             ictool_exe = self._setup_repo(root)
             calls: list[list[str]] = []
 
-            def fake_runner(
-                cmd: list[str], **_kwargs: object
-            ) -> subprocess.CompletedProcess[str]:
+            def fake_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
                 calls.append(cmd)
                 if cmd[0] == str(ictool_exe):
                     out_path = Path(cmd[cmd.index("--output-file") + 1])
@@ -427,9 +403,7 @@ class MainTests(unittest.TestCase):
             os.unlink(ictool_exe)
             err = io.StringIO()
 
-            def failing_xcode_select(
-                cmd: list[str], **_kwargs: object
-            ) -> subprocess.CompletedProcess[str]:
+            def failing_xcode_select(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
                 return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
 
             with redirect_stderr(err):
@@ -448,9 +422,7 @@ class MainTests(unittest.TestCase):
             # Propagate README export failure
             ictool_exe = _make_executable(ictool_exe)
 
-            def fail_export(
-                cmd: list[str], **_kwargs: object
-            ) -> subprocess.CompletedProcess[str]:
+            def fail_export(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
                 return subprocess.CompletedProcess(cmd, 9, stdout="", stderr="export failed\n")
 
             with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
@@ -477,9 +449,7 @@ class MainTests(unittest.TestCase):
                 )
 
             # Corrupt output fails verification
-            def corrupt_runner(
-                cmd: list[str], **_kwargs: object
-            ) -> subprocess.CompletedProcess[str]:
+            def corrupt_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
                 if cmd[0] == str(ictool_exe):
                     out_path = Path(cmd[cmd.index("--output-file") + 1])
                     out_path.write_bytes(b"NOT_A_PNG")
