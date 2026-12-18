@@ -12,6 +12,7 @@
   "markdown": {
     "codeBlock.skipFormat": true,
     "html.skipFormat": true,
+    "table.cellPadding": "space",
     "textWrap": "maintain"
   },
   "ruff": {

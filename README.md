@@ -101,12 +101,12 @@ Bundle Identifier を `dev.phaslit.app` から `io.github.shota-kamezawa.phaslit
 
 ## ドキュメント（開発者・メンテナー向け）
 
-| ドキュメント                                 | 内容                                                                                                                                   |
-| -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| [docs/architecture.md](docs/architecture.md) | 4 層・9 ターゲット構成、境界規則、機能スライス索引、リアルタイム不変条件・DSP 概要                                                     |
-| [docs/development.md](docs/development.md)   | 開発環境セットアップ、検証コマンドの使い分け、`.app` バンドル生成、`phaslit-analyze` CLI、スクリーンショット再生成、ロック／フック運用 |
-| [docs/release.md](docs/release.md)           | バージョニング規約および GitHub Actions を用いたリリースフロー概要                                                                     |
-| [AGENTS.md](AGENTS.md)                       | Apple 規約・著作権・知財・OSS ライセンス・検証コマンドの開発ガードレール                                                               |
+| ドキュメント | 内容 |
+| - | - |
+| [docs/architecture.md](docs/architecture.md) | 4 層・9 ターゲット構成、境界規則、機能スライス索引、リアルタイム不変条件・DSP 概要 |
+| [docs/development.md](docs/development.md) | 開発環境セットアップ、検証コマンドの使い分け、`.app` バンドル生成、`phaslit-analyze` CLI、スクリーンショット再生成、ロック／フック運用 |
+| [docs/release.md](docs/release.md) | バージョニング規約および GitHub Actions を用いたリリースフロー概要 |
+| [AGENTS.md](AGENTS.md) | Apple 規約・著作権・知財・OSS ライセンス・検証コマンドの開発ガードレール |
 
 ## ライセンス
 
