@@ -439,12 +439,24 @@ package final class PhaslitViewModel {
 
     package var hpfSliderValue: Double {
         get { PhaslitFormatting.frequencyToNormalizedSlider(parameters.hpfFrequencyHz) }
-        set { hpfFrequencyHz = PhaslitFormatting.normalizedSliderToFrequency(newValue) }
+        set {
+            let frequency = PhaslitFormatting.normalizedSliderToFrequency(newValue)
+            updateParameters { params in
+                params.hpfFrequencyHz = frequency
+                params.hpfEnabled = true
+            }
+        }
     }
 
     package var lpfSliderValue: Double {
         get { PhaslitFormatting.frequencyToNormalizedSlider(parameters.lpfFrequencyHz) }
-        set { lpfFrequencyHz = PhaslitFormatting.normalizedSliderToFrequency(newValue) }
+        set {
+            let frequency = PhaslitFormatting.normalizedSliderToFrequency(newValue)
+            updateParameters { params in
+                params.lpfFrequencyHz = frequency
+                params.lpfEnabled = true
+            }
+        }
     }
 
     package var isPanCentered: Bool {

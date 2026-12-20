@@ -512,13 +512,20 @@ struct PhaslitViewModelTests {
         #expect(abs(PhaslitViewModel.normalizedSliderToFrequency(2.0 / 3.0) - 2_000.0) < 1e-1)
         #expect(abs(PhaslitViewModel.normalizedSliderToFrequency(1.0) - 20_000.0) < 1.0)
 
-        // Round-trip via ViewModel slider bindings.
+        // Round-trip via ViewModel slider bindings automatically enables HPF/LPF when OFF.
+        #expect(!viewModel.hpfEnabled)
+        #expect(!viewModel.lpfEnabled)
         viewModel.hpfSliderValue = 0.5
+        #expect(viewModel.hpfEnabled)
+        #expect(!viewModel.lpfEnabled)
+        #expect(store.tryLoadRealtime()?.hpfEnabled == true)
         #expect(abs(viewModel.hpfSliderValue - 0.5) < 1e-4)
         #expect(abs(Double(viewModel.hpfFrequencyHz) - 20.0 * sqrt(1_000.0)) < 1.0)
         #expect(!viewModel.isFilterDefault)
 
         viewModel.lpfSliderValue = 2.0 / 3.0
+        #expect(viewModel.lpfEnabled)
+        #expect(store.tryLoadRealtime()?.lpfEnabled == true)
         #expect(abs(viewModel.lpfFrequencyHz - 2_000.0) < 1.0)
         #expect(viewModel.formattedLPFFrequency == "2.0 kHz")
 
@@ -537,8 +544,8 @@ struct PhaslitViewModelTests {
         #expect(PhaslitViewModel.formatFrequency(20_000.0) == "20.0 kHz")
         #expect(PhaslitViewModel.formatFrequency(.nan) == "20 Hz")
 
-        // Enabling filters updates store, summary, and marks isFilterDefault false; resetFilters restores atomically.
-        viewModel.hpfEnabled = true
+        // Toggling filters updates store and summary; resetFilters restores OFF without auto-enabling.
+        viewModel.lpfEnabled = false
         #expect(viewModel.isFrequencyFilterActive)
         #expect(viewModel.frequencyFilterSummary == "HPF \(viewModel.formattedHPFFrequency)")
         viewModel.lpfEnabled = true
@@ -563,6 +570,40 @@ struct PhaslitViewModelTests {
         #expect(viewModel.hpfFrequencyHz == SpatialParameters.defaultHPFFrequencyHz)
         #expect(viewModel.lpfFrequencyHz == SpatialParameters.defaultLPFFrequencyHz)
         #expect(store.tryLoadRealtime() == viewModel.parameters)
+
+        // Applying a preset with disabled filters does not auto-enable HPF/LPF.
+        #expect(viewModel.applyPreset(id: "builtin.vocal-isolate"))
+        #expect(viewModel.hpfEnabled)
+        #expect(!viewModel.lpfEnabled)
+        #expect(viewModel.applyPreset(id: "builtin.flat"))
+        #expect(!viewModel.hpfEnabled)
+        #expect(!viewModel.lpfEnabled)
+
+        // Restoring persisted settings with custom frequencies while disabled does not auto-enable HPF/LPF.
+        let persistedStore = InMemorySettingsStore()
+        persistedStore.save(
+            PersistedAppSettings(
+                parameters: SpatialParameters(
+                    hpfEnabled: false,
+                    hpfFrequencyHz: 320.0,
+                    lpfEnabled: false,
+                    lpfFrequencyHz: 4_000.0
+                )
+            )
+        )
+        let restoredViewModel = PhaslitViewModel(
+            engine: ProcessTapAudioEngine(backend: MockAudioBackend()),
+            parameterStore: SpatialParameterStore(),
+            settingsStore: persistedStore,
+            restorePersistedParameters: true,
+            processFetcher: { [] },
+            observerStarter: { _ in {} }
+        )
+        defer { restoredViewModel.shutdown() }
+        #expect(!restoredViewModel.hpfEnabled)
+        #expect(!restoredViewModel.lpfEnabled)
+        #expect(abs(restoredViewModel.hpfFrequencyHz - 320.0) < 1e-3)
+        #expect(abs(restoredViewModel.lpfFrequencyHz - 4_000.0) < 1e-3)
     }
 
     @Test("Spectrum rendering and consumer activity follow lifecycle, visualization mode, and window visibility")
