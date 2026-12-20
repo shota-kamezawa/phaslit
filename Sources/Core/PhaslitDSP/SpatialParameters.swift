@@ -15,12 +15,14 @@ public struct SpatialParameters: Sendable, Equatable, Codable {
     public static let widthRange: ClosedRange<Float> = 0.05...2.0
     public static let depthRange: ClosedRange<Float> = 0.0...1.0
     public static let frequencyRange: ClosedRange<Float> = 20.0...20_000.0
+    public static let makeupGainRange: ClosedRange<Float> = 0.0...12.0
 
     public static let defaultPan: Float = 0.0
     public static let defaultWidth: Float = 0.35
     public static let defaultDepth: Float = 1.0
     public static let defaultHPFFrequencyHz: Float = 80.0
     public static let defaultLPFFrequencyHz: Float = 12_000.0
+    public static let defaultMakeupGainDb: Float = 0.0
 
     /// Target stereo pan position in `[-1.0, +1.0]` (`-1.0` = hard left, `0.0` = center, `+1.0` = hard right).
     public var pan: Float {
@@ -49,7 +51,7 @@ public struct SpatialParameters: Sendable, Equatable, Codable {
     /// When `true`, sums the processed stereo output to mono and delivers it identically to both channels.
     public var monoMonitor: Bool
 
-    /// When `true`, bypasses spatial masking and mono monitoring to pass the input spectrum unmodified.
+    /// When `true`, bypasses spatial masking, mono monitoring, and makeup gain to pass the input spectrum unmodified.
     public var bypass: Bool
 
     /// When `true`, enables the frequency-domain high-pass filter (HPF).
@@ -80,6 +82,18 @@ public struct SpatialParameters: Sendable, Equatable, Codable {
         }
     }
 
+    /// Wet-path makeup gain in dB (`[0.0, 12.0]`), applied after masking/filtering/mono monitoring
+    /// and before the `bypass` crossfade.
+    public var makeupGainDb: Float {
+        didSet {
+            makeupGainDb = Self.sanitize(
+                makeupGainDb,
+                range: Self.makeupGainRange,
+                fallback: Self.defaultMakeupGainDb
+            )
+        }
+    }
+
     public init(
         pan: Float = SpatialParameters.defaultPan,
         width: Float = SpatialParameters.defaultWidth,
@@ -90,7 +104,8 @@ public struct SpatialParameters: Sendable, Equatable, Codable {
         hpfEnabled: Bool = false,
         hpfFrequencyHz: Float = SpatialParameters.defaultHPFFrequencyHz,
         lpfEnabled: Bool = false,
-        lpfFrequencyHz: Float = SpatialParameters.defaultLPFFrequencyHz
+        lpfFrequencyHz: Float = SpatialParameters.defaultLPFFrequencyHz,
+        makeupGainDb: Float = SpatialParameters.defaultMakeupGainDb
     ) {
         self.pan = Self.sanitize(pan, range: Self.panRange, fallback: Self.defaultPan)
         self.width = Self.sanitize(width, range: Self.widthRange, fallback: Self.defaultWidth)
@@ -110,6 +125,11 @@ public struct SpatialParameters: Sendable, Equatable, Codable {
             range: Self.frequencyRange,
             fallback: Self.defaultLPFFrequencyHz
         )
+        self.makeupGainDb = Self.sanitize(
+            makeupGainDb,
+            range: Self.makeupGainRange,
+            fallback: Self.defaultMakeupGainDb
+        )
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -123,6 +143,7 @@ public struct SpatialParameters: Sendable, Equatable, Codable {
         case hpfFrequencyHz
         case lpfEnabled
         case lpfFrequencyHz
+        case makeupGainDb
     }
 
     public init(from decoder: any Decoder) throws {
@@ -153,6 +174,11 @@ public struct SpatialParameters: Sendable, Equatable, Codable {
             forKey: .lpfFrequencyHz,
             fallback: Self.defaultLPFFrequencyHz
         )
+        let decodedMakeupGainDb = Self.decodeFloat(
+            from: container,
+            forKey: .makeupGainDb,
+            fallback: Self.defaultMakeupGainDb
+        )
 
         self.init(
             pan: decodedPan,
@@ -164,7 +190,8 @@ public struct SpatialParameters: Sendable, Equatable, Codable {
             hpfEnabled: decodedHPFEnabled,
             hpfFrequencyHz: decodedHPFFrequencyHz,
             lpfEnabled: decodedLPFEnabled,
-            lpfFrequencyHz: decodedLPFFrequencyHz
+            lpfFrequencyHz: decodedLPFFrequencyHz,
+            makeupGainDb: decodedMakeupGainDb
         )
     }
 
@@ -180,6 +207,7 @@ public struct SpatialParameters: Sendable, Equatable, Codable {
         try container.encode(hpfFrequencyHz, forKey: .hpfFrequencyHz)
         try container.encode(lpfEnabled, forKey: .lpfEnabled)
         try container.encode(lpfFrequencyHz, forKey: .lpfFrequencyHz)
+        try container.encode(makeupGainDb, forKey: .makeupGainDb)
     }
 
     /// Returns a copy normalized for preset storage (sanitized values with `bypass` disabled).
@@ -194,7 +222,8 @@ public struct SpatialParameters: Sendable, Equatable, Codable {
             hpfEnabled: hpfEnabled,
             hpfFrequencyHz: hpfFrequencyHz,
             lpfEnabled: lpfEnabled,
-            lpfFrequencyHz: lpfFrequencyHz
+            lpfFrequencyHz: lpfFrequencyHz,
+            makeupGainDb: makeupGainDb
         )
     }
 
@@ -210,7 +239,8 @@ public struct SpatialParameters: Sendable, Equatable, Codable {
             hpfEnabled: presetParameters.hpfEnabled,
             hpfFrequencyHz: presetParameters.hpfFrequencyHz,
             lpfEnabled: presetParameters.lpfEnabled,
-            lpfFrequencyHz: presetParameters.lpfFrequencyHz
+            lpfFrequencyHz: presetParameters.lpfFrequencyHz,
+            makeupGainDb: presetParameters.makeupGainDb
         )
     }
 
@@ -227,6 +257,7 @@ public struct SpatialParameters: Sendable, Equatable, Codable {
             && abs(depth - other.depth) <= normalizedTolerance
             && abs(hpfFrequencyHz - other.hpfFrequencyHz) <= frequencyToleranceHz
             && abs(lpfFrequencyHz - other.lpfFrequencyHz) <= frequencyToleranceHz
+            && abs(makeupGainDb - other.makeupGainDb) <= normalizedTolerance
     }
 
     private static func decodeFloat(
@@ -267,7 +298,7 @@ public struct SpatialParameters: Sendable, Equatable, Codable {
         return bits
     }
 
-    fileprivate init(w0: UInt32, w1: UInt32, w2: UInt32, w3: UInt32, w4: UInt32, w5: UInt32) {
+    fileprivate init(w0: UInt32, w1: UInt32, w2: UInt32, w3: UInt32, w4: UInt32, w5: UInt32, w6: UInt32) {
         self.init(
             pan: Float(bitPattern: w0),
             width: Float(bitPattern: w1),
@@ -278,14 +309,15 @@ public struct SpatialParameters: Sendable, Equatable, Codable {
             hpfEnabled: (w3 & (1 << 3)) != 0,
             hpfFrequencyHz: Float(bitPattern: w4),
             lpfEnabled: (w3 & (1 << 4)) != 0,
-            lpfFrequencyHz: Float(bitPattern: w5)
+            lpfFrequencyHz: Float(bitPattern: w5),
+            makeupGainDb: Float(bitPattern: w6)
         )
     }
 }
 
 /// Wait-free, lock-free parameter bridge from UI/control threads to the real-time audio thread.
 ///
-/// Writers serialize using an internal non-real-time lock and publish a consistent 192-bit snapshot
+/// Writers serialize using an internal non-real-time lock and publish a consistent 224-bit snapshot
 /// through a C11 atomic seqlock (`PhaslitAtomicParamBlock`). Real-time audio callers invoke
 /// `tryLoadRealtime()`, which performs a single wait-free atomic check with zero locks, zero spins,
 /// zero heap allocations, and zero ARC traffic.
@@ -304,7 +336,8 @@ public final class SpatialParameterStore: @unchecked Sendable {
             initial.depth.bitPattern,
             initial.packedFlags,
             initial.hpfFrequencyHz.bitPattern,
-            initial.lpfFrequencyHz.bitPattern
+            initial.lpfFrequencyHz.bitPattern,
+            initial.makeupGainDb.bitPattern
         )
     }
 
@@ -325,7 +358,8 @@ public final class SpatialParameterStore: @unchecked Sendable {
             parameters.depth.bitPattern,
             parameters.packedFlags,
             parameters.hpfFrequencyHz.bitPattern,
-            parameters.lpfFrequencyHz.bitPattern
+            parameters.lpfFrequencyHz.bitPattern,
+            parameters.makeupGainDb.bitPattern
         )
         writerLock.unlock()
     }
@@ -344,7 +378,8 @@ public final class SpatialParameterStore: @unchecked Sendable {
             next.depth.bitPattern,
             next.packedFlags,
             next.hpfFrequencyHz.bitPattern,
-            next.lpfFrequencyHz.bitPattern
+            next.lpfFrequencyHz.bitPattern,
+            next.makeupGainDb.bitPattern
         )
         writerLock.unlock()
         return next
@@ -369,9 +404,10 @@ public final class SpatialParameterStore: @unchecked Sendable {
         var w3: UInt32 = 0
         var w4: UInt32 = 0
         var w5: UInt32 = 0
-        guard phaslit_atomic_param_try_load(block, &w0, &w1, &w2, &w3, &w4, &w5) else {
+        var w6: UInt32 = 0
+        guard phaslit_atomic_param_try_load(block, &w0, &w1, &w2, &w3, &w4, &w5, &w6) else {
             return nil
         }
-        return SpatialParameters(w0: w0, w1: w1, w2: w2, w3: w3, w4: w4, w5: w5)
+        return SpatialParameters(w0: w0, w1: w1, w2: w2, w3: w3, w4: w4, w5: w5, w6: w6)
     }
 }

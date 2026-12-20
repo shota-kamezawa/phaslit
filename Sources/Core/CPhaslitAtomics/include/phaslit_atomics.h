@@ -9,11 +9,11 @@
 extern "C" {
 #endif
 
-#define PHASLIT_ATOMIC_PARAM_WORD_COUNT 6
+#define PHASLIT_ATOMIC_PARAM_WORD_COUNT 7
 
-/// Wait-free seqlock-protected 192-bit parameter block backed by C11 atomics.
+/// Wait-free seqlock-protected 224-bit parameter block backed by C11 atomics.
 ///
-/// Writers serialize externally (on non-real-time threads) and publish six 32-bit
+/// Writers serialize externally (on non-real-time threads) and publish seven 32-bit
 /// words atomically using release ordering. Real-time audio readers perform a single
 /// wait-free, lock-free acquire check without spinning or allocating.
 typedef struct {
@@ -28,7 +28,8 @@ void phaslit_atomic_param_init(
     uint32_t w2,
     uint32_t w3,
     uint32_t w4,
-    uint32_t w5
+    uint32_t w5,
+    uint32_t w6
 );
 
 void phaslit_atomic_param_store(
@@ -38,7 +39,8 @@ void phaslit_atomic_param_store(
     uint32_t w2,
     uint32_t w3,
     uint32_t w4,
-    uint32_t w5
+    uint32_t w5,
+    uint32_t w6
 );
 
 bool phaslit_atomic_param_try_load(
@@ -48,7 +50,8 @@ bool phaslit_atomic_param_try_load(
     uint32_t *w2,
     uint32_t *w3,
     uint32_t *w4,
-    uint32_t *w5
+    uint32_t *w5,
+    uint32_t *w6
 );
 
 /// Wait-free, lock-free SPSC triple-buffer coordination state backed by C11 atomics.

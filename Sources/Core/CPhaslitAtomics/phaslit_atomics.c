@@ -32,7 +32,8 @@ void phaslit_atomic_param_init(
     uint32_t w2,
     uint32_t w3,
     uint32_t w4,
-    uint32_t w5
+    uint32_t w5,
+    uint32_t w6
 ) {
     atomic_init(&block->sequence, 0ULL);
     atomic_init(&block->words[0], w0);
@@ -41,6 +42,7 @@ void phaslit_atomic_param_init(
     atomic_init(&block->words[3], w3);
     atomic_init(&block->words[4], w4);
     atomic_init(&block->words[5], w5);
+    atomic_init(&block->words[6], w6);
 }
 
 void phaslit_atomic_param_store(
@@ -50,7 +52,8 @@ void phaslit_atomic_param_store(
     uint32_t w2,
     uint32_t w3,
     uint32_t w4,
-    uint32_t w5
+    uint32_t w5,
+    uint32_t w6
 ) {
     uint64_t seq = atomic_load_explicit(&block->sequence, memory_order_relaxed);
     // Mark write in progress (odd sequence number).
@@ -63,6 +66,7 @@ void phaslit_atomic_param_store(
     atomic_store_explicit(&block->words[3], w3, memory_order_relaxed);
     atomic_store_explicit(&block->words[4], w4, memory_order_relaxed);
     atomic_store_explicit(&block->words[5], w5, memory_order_relaxed);
+    atomic_store_explicit(&block->words[6], w6, memory_order_relaxed);
 
     // Publish consistent snapshot (even sequence number).
     atomic_store_explicit(&block->sequence, seq + 2ULL, memory_order_release);
@@ -75,7 +79,8 @@ bool phaslit_atomic_param_try_load(
     uint32_t *w2,
     uint32_t *w3,
     uint32_t *w4,
-    uint32_t *w5
+    uint32_t *w5,
+    uint32_t *w6
 ) {
     uint64_t s1 = atomic_load_explicit(&block->sequence, memory_order_acquire);
     if ((s1 & 1ULL) != 0ULL) {
@@ -88,6 +93,7 @@ bool phaslit_atomic_param_try_load(
     uint32_t r3 = atomic_load_explicit(&block->words[3], memory_order_relaxed);
     uint32_t r4 = atomic_load_explicit(&block->words[4], memory_order_relaxed);
     uint32_t r5 = atomic_load_explicit(&block->words[5], memory_order_relaxed);
+    uint32_t r6 = atomic_load_explicit(&block->words[6], memory_order_relaxed);
 
     atomic_thread_fence(memory_order_acquire);
     uint64_t s2 = atomic_load_explicit(&block->sequence, memory_order_relaxed);
@@ -101,6 +107,7 @@ bool phaslit_atomic_param_try_load(
     *w3 = r3;
     *w4 = r4;
     *w5 = r5;
+    *w6 = r6;
     return true;
 }
 
