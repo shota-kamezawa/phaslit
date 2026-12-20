@@ -132,9 +132,10 @@ struct MainWindowLayoutTests {
             host.tearDown()
         }
 
-        // 1. Live capture mode with active capture, non-zero transpose, expanded frequency filter, and 2D spectrum map.
+        // 1. Live capture mode with active capture, non-zero transpose, makeup gain, expanded frequency filter, and 2D spectrum map.
         viewModel.selectInputMode(.liveCapture)
         viewModel.setLivePitchTranspose(semitones: -2)
+        viewModel.makeupGainDb = 6.0
         #expect(viewModel.isLivePitchTransposeEnabled)
         viewModel.start()
         viewModel.isFrequencyFilterExpanded = true
@@ -198,6 +199,7 @@ struct MainWindowLayoutTests {
         }
         #expect(initiallyAttached)
 
+        viewModel.makeupGainDb = 4.5
         viewModel.start()
         #expect(viewModel.isSpectrumRenderingActive)
         #expect(buffer.isConsumerActive)

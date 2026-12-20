@@ -7,6 +7,7 @@ import PhaslitLiveCapture
 /// Stateless formatting and logarithmic frequency slider conversion helpers shared across UI and ViewModels.
 package enum PhaslitFormatting {
     package static let centerSnapTolerance: Float = 0.005
+    package static let makeupGainDefaultTolerance: Float = 0.005
 
     package static func formatPlaybackTime(_ time: TimeInterval) -> String {
         guard time.isFinite, time > 0 else {
@@ -95,6 +96,16 @@ package enum PhaslitFormatting {
 
     package static func formatDepth(_ depth: Float) -> String {
         "\(Int((depth * 100.0).rounded()))%"
+    }
+
+    package static func formatMakeupGain(_ gainDb: Float) -> String {
+        let range = SpatialParameters.makeupGainRange
+        let clamped =
+            gainDb.isFinite
+            ? min(max(gainDb, range.lowerBound), range.upperBound)
+            : SpatialParameters.defaultMakeupGainDb
+        let rounded = (Double(clamped) * 10.0).rounded() / 10.0
+        return String(format: "+%.1f dB", rounded == 0.0 ? 0.0 : rounded)
     }
 
     package static func frequencyToNormalizedSlider(_ frequencyHz: Float) -> Double {
@@ -310,6 +321,10 @@ extension PhaslitViewModel {
 
     package static func formatDepth(_ depth: Float) -> String {
         PhaslitFormatting.formatDepth(depth)
+    }
+
+    package static func formatMakeupGain(_ gainDb: Float) -> String {
+        PhaslitFormatting.formatMakeupGain(gainDb)
     }
 
     package static func frequencyToNormalizedSlider(_ frequencyHz: Float) -> Double {

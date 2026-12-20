@@ -30,7 +30,8 @@ struct SettingsPersistenceTests {
             hpfEnabled: true,
             hpfFrequencyHz: 180.0,
             lpfEnabled: true,
-            lpfFrequencyHz: 9_200.0
+            lpfFrequencyHz: 9_200.0,
+            makeupGainDb: 4.5
         )
         let userPreset = SpatialPreset(
             id: "user.custom-1",
@@ -491,5 +492,72 @@ struct SettingsPersistenceTests {
         #expect(decodedCorrupted.inputMonitor.gain == InputMonitorParameters.gainRange.upperBound)
         #expect(decodedCorrupted.inputMonitor.bufferSize == .default)
         #expect(!decodedCorrupted.inputMonitor.isExpanded)
+    }
+
+    @Test("PersistedAppSettings decodes legacy payloads without makeupGainDb as 0.0 dB and sanitizes invalid values")
+    func persistedMakeupGainBackwardCompatibilityAndSanitization() throws {
+        let legacyJSON = Data(
+            """
+            {
+                "schemaVersion": 1,
+                "parameters": {
+                    "pan": 0.25,
+                    "width": 0.4,
+                    "mode": "isolate",
+                    "depth": 0.9,
+                    "monoMonitor": false,
+                    "bypass": false,
+                    "hpfEnabled": true,
+                    "hpfFrequencyHz": 120.0,
+                    "lpfEnabled": false,
+                    "lpfFrequencyHz": 12000.0
+                },
+                "userPresets": [
+                    {
+                        "id": "user.legacy-gain",
+                        "name": "Legacy Preset",
+                        "parameters": {
+                            "pan": -0.5,
+                            "width": 0.35,
+                            "mode": "isolate",
+                            "depth": 1.0
+                        },
+                        "isBuiltIn": false
+                    }
+                ]
+            }
+            """.utf8
+        )
+        let decodedLegacy = try JSONDecoder().decode(PersistedAppSettings.self, from: legacyJSON)
+        #expect(decodedLegacy.parameters.makeupGainDb == SpatialParameters.defaultMakeupGainDb)
+        #expect(decodedLegacy.userPresets.first?.parameters.makeupGainDb == SpatialParameters.defaultMakeupGainDb)
+
+        let outOfRangeJSON = Data(
+            """
+            {
+                "schemaVersion": 1,
+                "parameters": {
+                    "makeupGainDb": 24.0
+                },
+                "userPresets": [
+                    {
+                        "id": "user.neg",
+                        "name": "Negative Gain",
+                        "parameters": { "makeupGainDb": -6.0 }
+                    },
+                    {
+                        "id": "user.invalid-type",
+                        "name": "Invalid Gain Type",
+                        "parameters": { "makeupGainDb": "loud" }
+                    }
+                ]
+            }
+            """.utf8
+        )
+        let decodedSanitized = try JSONDecoder().decode(PersistedAppSettings.self, from: outOfRangeJSON)
+        #expect(decodedSanitized.parameters.makeupGainDb == SpatialParameters.makeupGainRange.upperBound)
+        #expect(decodedSanitized.userPresets.count == 2)
+        #expect(decodedSanitized.userPresets[0].parameters.makeupGainDb == SpatialParameters.makeupGainRange.lowerBound)
+        #expect(decodedSanitized.userPresets[1].parameters.makeupGainDb == SpatialParameters.defaultMakeupGainDb)
     }
 }

@@ -105,6 +105,141 @@ struct PhaslitViewModelTests {
         #expect(store.tryLoadRealtime()?.pan == 0.0)
     }
 
+    @Test("Makeup gain edits clamp, format in dB, reset to 0 dB, and publish to both live and file modes")
+    func makeupGainControlsFormattingAndReset() {
+        let store = SpatialParameterStore()
+        let liveBackend = MockAudioBackend()
+        let fileBackend = MockViewModelFileBackend()
+        let viewModel = PhaslitViewModel(
+            engine: ProcessTapAudioEngine(backend: liveBackend),
+            fileEngine: AudioFilePlaybackEngine(backend: fileBackend),
+            parameterStore: store,
+            processFetcher: { [] },
+            observerStarter: { _ in {} }
+        )
+        defer { viewModel.shutdown() }
+
+        #expect(viewModel.makeupGainDb == 0.0)
+        #expect(viewModel.isMakeupGainDefault)
+        #expect(viewModel.formattedMakeupGain == "+0.0 dB")
+        #expect(store.tryLoadRealtime()?.makeupGainDb == 0.0)
+
+        // Updating makeup gain updates parameters and lock-free store immediately.
+        viewModel.makeupGainDb = 4.5
+        #expect(viewModel.makeupGainDb == 4.5)
+        #expect(!viewModel.isMakeupGainDefault)
+        #expect(viewModel.formattedMakeupGain == "+4.5 dB")
+        #expect(store.tryLoadRealtime()?.makeupGainDb == 4.5)
+
+        // Switching to file playback mode preserves makeup gain and continues publishing to shared store.
+        viewModel.selectInputMode(.filePlayback)
+        #expect(viewModel.makeupGainDb == 4.5)
+        viewModel.makeupGainDb = 7.25
+        #expect(store.tryLoadRealtime()?.makeupGainDb == 7.25)
+
+        // Out-of-range and non-finite values are clamped / sanitized safely.
+        viewModel.makeupGainDb = -3.0
+        #expect(viewModel.makeupGainDb == SpatialParameters.makeupGainRange.lowerBound)
+        #expect(viewModel.isMakeupGainDefault)
+        #expect(store.tryLoadRealtime()?.makeupGainDb == 0.0)
+
+        viewModel.makeupGainDb = 24.0
+        #expect(viewModel.makeupGainDb == SpatialParameters.makeupGainRange.upperBound)
+        #expect(viewModel.formattedMakeupGain == "+12.0 dB")
+        #expect(!viewModel.isMakeupGainDefault)
+        #expect(store.tryLoadRealtime()?.makeupGainDb == 12.0)
+
+        viewModel.makeupGainDb = .nan
+        #expect(viewModel.makeupGainDb == SpatialParameters.defaultMakeupGainDb)
+        viewModel.makeupGainDb = .infinity
+        #expect(viewModel.makeupGainDb == SpatialParameters.defaultMakeupGainDb)
+
+        // Formatting helper handles rounding, negative zero, clamping, and non-finite inputs cleanly.
+        #expect(PhaslitViewModel.formatMakeupGain(0.0) == "+0.0 dB")
+        #expect(PhaslitViewModel.formatMakeupGain(-0.0) == "+0.0 dB")
+        #expect(PhaslitViewModel.formatMakeupGain(0.04) == "+0.0 dB")
+        #expect(PhaslitViewModel.formatMakeupGain(3.56) == "+3.6 dB")
+        #expect(PhaslitViewModel.formatMakeupGain(12.0) == "+12.0 dB")
+        #expect(PhaslitViewModel.formatMakeupGain(-5.0) == "+0.0 dB")
+        #expect(PhaslitViewModel.formatMakeupGain(99.0) == "+12.0 dB")
+        #expect(PhaslitViewModel.formatMakeupGain(.nan) == "+0.0 dB")
+
+        // Reset restores 0.0 dB and updates real-time store immediately.
+        viewModel.makeupGainDb = 6.0
+        #expect(!viewModel.isMakeupGainDefault)
+        viewModel.resetMakeupGain()
+        #expect(viewModel.makeupGainDb == 0.0)
+        #expect(viewModel.isMakeupGainDefault)
+        #expect(viewModel.formattedMakeupGain == "+0.0 dB")
+        #expect(store.tryLoadRealtime()?.makeupGainDb == 0.0)
+    }
+
+    @Test("Makeup gain integrates with user presets, selection matching, and restart persistence")
+    func makeupGainPresetAndPersistenceIntegration() throws {
+        let suiteName = "io.github.shota-kamezawa.phaslit.tests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let settingsStore = UserDefaultsSettingsStore(userDefaults: defaults)
+        let parameterStore = SpatialParameterStore()
+        let viewModel = PhaslitViewModel(
+            engine: ProcessTapAudioEngine(backend: MockAudioBackend()),
+            parameterStore: parameterStore,
+            settingsStore: settingsStore,
+            restorePersistedParameters: true,
+            processFetcher: { [] },
+            observerStarter: { _ in {} }
+        )
+        defer { viewModel.shutdown() }
+
+        viewModel.pan = -0.35
+        viewModel.makeupGainDb = 5.5
+        let saved = try viewModel.saveCurrentAsPreset(name: "Boosted Isolation")
+        #expect(saved.parameters.makeupGainDb == 5.5)
+        #expect(viewModel.selectedPresetID == saved.id)
+
+        // Switching to a built-in preset resets makeup gain to 0 dB.
+        let vocalIsolate = try #require(viewModel.builtInPresets.first { $0.name == "Vocal Isolate" })
+        #expect(viewModel.applyPreset(id: vocalIsolate.id))
+        #expect(viewModel.makeupGainDb == 0.0)
+        #expect(parameterStore.tryLoadRealtime()?.makeupGainDb == 0.0)
+
+        // Re-applying the user preset restores makeup gain while preserving bypass state.
+        viewModel.bypass = true
+        #expect(viewModel.applyPreset(id: saved.id))
+        #expect(viewModel.bypass)
+        #expect(viewModel.makeupGainDb == 5.5)
+        #expect(parameterStore.tryLoadRealtime()?.makeupGainDb == 5.5)
+        #expect(viewModel.selectedPresetID == saved.id)
+
+        // Editing makeup gain manually diverges from the active preset and switches selection to custom.
+        viewModel.makeupGainDb = 6.5
+        #expect(viewModel.selectedPresetID == nil)
+
+        // Overwriting user preset updates stored makeup gain and re-selects the preset.
+        let updated = try viewModel.overwriteUserPreset(id: saved.id)
+        #expect(updated.parameters.makeupGainDb == 6.5)
+        #expect(viewModel.selectedPresetID == saved.id)
+
+        // Simulate app restart and confirm both active parameters and user preset restore makeup gain.
+        let restartedStore = SpatialParameterStore()
+        let restarted = PhaslitViewModel(
+            engine: ProcessTapAudioEngine(backend: MockAudioBackend()),
+            parameterStore: restartedStore,
+            settingsStore: settingsStore,
+            restorePersistedParameters: true,
+            processFetcher: { [] },
+            observerStarter: { _ in {} }
+        )
+        defer { restarted.shutdown() }
+
+        #expect(restarted.makeupGainDb == 6.5)
+        #expect(restarted.formattedMakeupGain == "+6.5 dB")
+        #expect(restartedStore.tryLoadRealtime()?.makeupGainDb == 6.5)
+        #expect(restarted.selectedPresetID == saved.id)
+        #expect(restarted.userPresets.first?.parameters.makeupGainDb == 6.5)
+    }
+
     @Test("Operational status transitions accurately between stopped, active, bypassed, and reconfiguring")
     func operationalStatusTransitions() {
         let store = SpatialParameterStore()

@@ -223,7 +223,7 @@ struct ContentView: View {
     }
 
     private func trailingColumn(isTwoColumn: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             presetSection
             spatialControlsSection
             frequencyFilterSection
@@ -475,7 +475,7 @@ struct ContentView: View {
     // MARK: - Spatial DSP Controls
 
     private var spatialControlsSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 5) {
             HStack {
                 Text("Mode")
                     .font(.subheadline.weight(.medium))
@@ -492,6 +492,7 @@ struct ContentView: View {
             panControlRow
             widthControlRow
             depthControlRow
+            makeupGainControlRow
 
             Divider()
 
@@ -509,7 +510,7 @@ struct ContentView: View {
             processingLatencyRow
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 8)
+        .padding(.vertical, 7)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
     }
@@ -597,6 +598,37 @@ struct ContentView: View {
             )
             .controlSize(.small)
         }
+    }
+
+    private var makeupGainControlRow: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 8) {
+                Text("Gain")
+                    .font(.subheadline.weight(.medium))
+                Spacer()
+                Text(viewModel.formattedMakeupGain)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(viewModel.isMakeupGainDefault ? .secondary : .primary)
+                    .frame(minWidth: 56, alignment: .trailing)
+                Button("0 dB") {
+                    viewModel.resetMakeupGain()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                .disabled(viewModel.isMakeupGainDefault)
+                .help("メイクアップゲインを 0 dB にリセット")
+                .accessibilityLabel("メイクアップゲインを 0 dB にリセット")
+            }
+
+            Slider(
+                value: $viewModel.makeupGainDb,
+                in: SpatialParameters.makeupGainRange
+            )
+            .controlSize(.small)
+            .accessibilityLabel("メイクアップゲイン")
+            .accessibilityValue(viewModel.formattedMakeupGain)
+        }
+        .help("抽出・フィルタ後の Wet 出力音量を補償（0〜+12 dB・クリップ保護付き・Bypass 時は 0 dB）")
     }
 
     // MARK: - Frequency Band Filter Controls (HPF / LPF)

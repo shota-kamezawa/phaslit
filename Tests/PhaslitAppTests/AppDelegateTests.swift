@@ -161,6 +161,7 @@ struct AppDelegateTests {
         )
         let plainText = PresetManagerSheet.summaryText(for: isolatePlain)
         #expect(plainText.hasPrefix("Isolate / Pan "))
+        #expect(!plainText.contains("Gain"))
         #expect(!plainText.contains("HPF"))
         #expect(!plainText.contains("LPF"))
 
@@ -172,10 +173,12 @@ struct AppDelegateTests {
             hpfEnabled: true,
             hpfFrequencyHz: 120.0,
             lpfEnabled: true,
-            lpfFrequencyHz: 8_000.0
+            lpfFrequencyHz: 8_000.0,
+            makeupGainDb: 4.5
         )
         let filteredText = PresetManagerSheet.summaryText(for: cutWithFilters)
         #expect(filteredText.hasPrefix("Cut / Pan "))
+        #expect(filteredText.contains("Gain +4.5 dB"))
         #expect(filteredText.contains("HPF"))
         #expect(filteredText.contains("LPF"))
     }

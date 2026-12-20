@@ -402,6 +402,11 @@ package final class PhaslitViewModel {
         set { updateParameters { $0.depth = newValue } }
     }
 
+    package var makeupGainDb: Float {
+        get { parameters.makeupGainDb }
+        set { updateParameters { $0.makeupGainDb = newValue } }
+    }
+
     package var mode: SpatialIsolationMode {
         get { parameters.mode }
         set { updateParameters { $0.mode = newValue } }
@@ -463,6 +468,11 @@ package final class PhaslitViewModel {
         abs(parameters.pan) < PhaslitFormatting.centerSnapTolerance
     }
 
+    package var isMakeupGainDefault: Bool {
+        abs(parameters.makeupGainDb - SpatialParameters.defaultMakeupGainDb)
+            < PhaslitFormatting.makeupGainDefaultTolerance
+    }
+
     package var isFilterDefault: Bool {
         !parameters.hpfEnabled
             && !parameters.lpfEnabled
@@ -480,6 +490,10 @@ package final class PhaslitViewModel {
 
     package var formattedDepth: String {
         PhaslitFormatting.formatDepth(parameters.depth)
+    }
+
+    package var formattedMakeupGain: String {
+        PhaslitFormatting.formatMakeupGain(parameters.makeupGainDb)
     }
 
     package var formattedHPFFrequency: String {
@@ -500,6 +514,10 @@ package final class PhaslitViewModel {
 
     package func resetPan() {
         pan = SpatialParameters.defaultPan
+    }
+
+    package func resetMakeupGain() {
+        makeupGainDb = SpatialParameters.defaultMakeupGainDb
     }
 
     package func resetFilters() {

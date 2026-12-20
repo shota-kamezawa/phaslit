@@ -379,6 +379,11 @@ internal struct PresetManagerSheet: View {
             "W \(PhaslitViewModel.formatWidth(parameters.width))",
             "D \(PhaslitViewModel.formatDepth(parameters.depth))",
         ]
+        if abs(parameters.makeupGainDb - SpatialParameters.defaultMakeupGainDb)
+            >= PhaslitFormatting.makeupGainDefaultTolerance
+        {
+            parts.append("Gain \(PhaslitViewModel.formatMakeupGain(parameters.makeupGainDb))")
+        }
         if parameters.hpfEnabled {
             parts.append("HPF \(PhaslitViewModel.formatFrequency(parameters.hpfFrequencyHz))")
         }
