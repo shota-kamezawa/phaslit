@@ -512,13 +512,20 @@ struct PhaslitViewModelTests {
         #expect(abs(PhaslitViewModel.normalizedSliderToFrequency(2.0 / 3.0) - 2_000.0) < 1e-1)
         #expect(abs(PhaslitViewModel.normalizedSliderToFrequency(1.0) - 20_000.0) < 1.0)
 
-        // Round-trip via ViewModel slider bindings.
+        // Round-trip via ViewModel slider bindings automatically enables HPF/LPF when OFF.
+        #expect(!viewModel.hpfEnabled)
+        #expect(!viewModel.lpfEnabled)
         viewModel.hpfSliderValue = 0.5
+        #expect(viewModel.hpfEnabled)
+        #expect(!viewModel.lpfEnabled)
+        #expect(store.tryLoadRealtime()?.hpfEnabled == true)
         #expect(abs(viewModel.hpfSliderValue - 0.5) < 1e-4)
         #expect(abs(Double(viewModel.hpfFrequencyHz) - 20.0 * sqrt(1_000.0)) < 1.0)
         #expect(!viewModel.isFilterDefault)
 
         viewModel.lpfSliderValue = 2.0 / 3.0
+        #expect(viewModel.lpfEnabled)
+        #expect(store.tryLoadRealtime()?.lpfEnabled == true)
         #expect(abs(viewModel.lpfFrequencyHz - 2_000.0) < 1.0)
         #expect(viewModel.formattedLPFFrequency == "2.0 kHz")
 
@@ -537,8 +544,8 @@ struct PhaslitViewModelTests {
         #expect(PhaslitViewModel.formatFrequency(20_000.0) == "20.0 kHz")
         #expect(PhaslitViewModel.formatFrequency(.nan) == "20 Hz")
 
-        // Enabling filters updates store, summary, and marks isFilterDefault false; resetFilters restores atomically.
-        viewModel.hpfEnabled = true
+        // Toggling filters updates store and summary; resetFilters restores OFF without auto-enabling.
+        viewModel.lpfEnabled = false
         #expect(viewModel.isFrequencyFilterActive)
         #expect(viewModel.frequencyFilterSummary == "HPF \(viewModel.formattedHPFFrequency)")
         viewModel.lpfEnabled = true
@@ -563,6 +570,40 @@ struct PhaslitViewModelTests {
         #expect(viewModel.hpfFrequencyHz == SpatialParameters.defaultHPFFrequencyHz)
         #expect(viewModel.lpfFrequencyHz == SpatialParameters.defaultLPFFrequencyHz)
         #expect(store.tryLoadRealtime() == viewModel.parameters)
+
+        // Applying a preset with disabled filters does not auto-enable HPF/LPF.
+        #expect(viewModel.applyPreset(id: "builtin.vocal-isolate"))
+        #expect(viewModel.hpfEnabled)
+        #expect(!viewModel.lpfEnabled)
+        #expect(viewModel.applyPreset(id: "builtin.flat"))
+        #expect(!viewModel.hpfEnabled)
+        #expect(!viewModel.lpfEnabled)
+
+        // Restoring persisted settings with custom frequencies while disabled does not auto-enable HPF/LPF.
+        let persistedStore = InMemorySettingsStore()
+        persistedStore.save(
+            PersistedAppSettings(
+                parameters: SpatialParameters(
+                    hpfEnabled: false,
+                    hpfFrequencyHz: 320.0,
+                    lpfEnabled: false,
+                    lpfFrequencyHz: 4_000.0
+                )
+            )
+        )
+        let restoredViewModel = PhaslitViewModel(
+            engine: ProcessTapAudioEngine(backend: MockAudioBackend()),
+            parameterStore: SpatialParameterStore(),
+            settingsStore: persistedStore,
+            restorePersistedParameters: true,
+            processFetcher: { [] },
+            observerStarter: { _ in {} }
+        )
+        defer { restoredViewModel.shutdown() }
+        #expect(!restoredViewModel.hpfEnabled)
+        #expect(!restoredViewModel.lpfEnabled)
+        #expect(abs(restoredViewModel.hpfFrequencyHz - 320.0) < 1e-3)
+        #expect(abs(restoredViewModel.lpfFrequencyHz - 4_000.0) < 1e-3)
     }
 
     @Test("Spectrum rendering and consumer activity follow lifecycle, visualization mode, and window visibility")
@@ -1092,6 +1133,7 @@ struct PhaslitViewModelTests {
         )
         defer { viewModel.shutdown() }
 
+        #expect(!viewModel.isFilePitchTransposeEnabled)
         #expect(viewModel.filePitchTranspose == .zero)
         #expect(viewModel.filePitchTransposeSemitones == 0)
         #expect(viewModel.isFilePitchTransposeDefault)
@@ -1100,16 +1142,18 @@ struct PhaslitViewModelTests {
         viewModel.loadAudioFile(at: URL(fileURLWithPath: "/tmp/transpose.wav"))
         viewModel.playFile()
 
-        // At 1.0x and 0 semitones, TimePitch is bypassed.
+        // At 1.0x and transpose disabled, TimePitch is bypassed.
         if case .filePlayback(let metrics) = try #require(viewModel.latencyMetrics) {
             #expect(!metrics.isTimePitchActive)
             #expect(metrics.timePitchLatencySeconds == 0.0)
         } else {
             Issue.record("Expected file playback latency metrics")
         }
+        #expect(viewModel.latencyBreakdownText?.contains("バイパス中") == true)
 
-        // Clamps out-of-range values and activates TimePitch even at 1.0x speed.
+        // Clamps out-of-range values, auto-enables transpose, and activates TimePitch even at 1.0x speed.
         viewModel.setFilePitchTranspose(semitones: -20)
+        #expect(viewModel.isFilePitchTransposeEnabled)
         #expect(viewModel.filePitchTranspose == PitchTranspose(semitones: -12))
         #expect(viewModel.formattedFilePitchTranspose == "-12 半音")
         #expect(!viewModel.isFilePitchTransposeDefault)
@@ -1120,6 +1164,7 @@ struct PhaslitViewModelTests {
         } else {
             Issue.record("Expected active TimePitch latency metrics when transposed")
         }
+        #expect(viewModel.latencyBreakdownText?.contains("バイパス中") == false)
 
         viewModel.setFilePitchTranspose(semitones: 20)
         #expect(viewModel.filePitchTransposeSemitones == 12)
@@ -1131,17 +1176,49 @@ struct PhaslitViewModelTests {
         #expect(viewModel.filePitchTranspose == PitchTranspose(semitones: -2))
         #expect(viewModel.formattedFilePitchTranspose == "-2 半音")
 
-        // Resetting transpose returns TimePitch to bypassed at 1.0x.
+        // Resetting transpose sets semitones to 0 while keeping ON state and active TimePitch.
         viewModel.resetFilePitchTranspose()
+        #expect(viewModel.isFilePitchTransposeEnabled)
         #expect(viewModel.filePitchTranspose == .zero)
         #expect(viewModel.isFilePitchTransposeDefault)
         #expect(fileBackend.recordedTransposes.last == .zero)
         if case .filePlayback(let metrics) = try #require(viewModel.latencyMetrics) {
+            #expect(metrics.isTimePitchActive)
+            #expect(metrics.timePitchLatencySeconds > 0.0)
+        } else {
+            Issue.record("Expected TimePitch to remain active at 0 semitones while enabled")
+        }
+        #expect(viewModel.latencyBreakdownText?.contains("バイパス中") == false)
+        let activeZeroPresentation = try #require(viewModel.latencyPresentation)
+        #expect(activeZeroPresentation.primaryRows[1].label == "速度 / ピッチ変換 (TimePitch)")
+        #expect(!activeZeroPresentation.primaryRows[1].isSecondary)
+
+        // Disabling preserves semitones and bypasses TimePitch at 1.0x; re-enabling restores preserved semitones.
+        viewModel.setFilePitchTranspose(semitones: 3)
+        viewModel.setFilePitchTransposeEnabled(false)
+        #expect(!viewModel.isFilePitchTransposeEnabled)
+        #expect(viewModel.filePitchTranspose == PitchTranspose(semitones: 3))
+        if case .filePlayback(let metrics) = try #require(viewModel.latencyMetrics) {
             #expect(!metrics.isTimePitchActive)
             #expect(metrics.timePitchLatencySeconds == 0.0)
         } else {
-            Issue.record("Expected bypassed TimePitch latency metrics after reset")
+            Issue.record("Expected bypassed TimePitch latency metrics when disabled")
         }
+        #expect(viewModel.latencyBreakdownText?.contains("バイパス中") == true)
+        let disabledPresentation = try #require(viewModel.latencyPresentation)
+        #expect(disabledPresentation.primaryRows[1].label == "速度 / ピッチ変換（バイパス中）")
+        #expect(disabledPresentation.primaryRows[1].value == "0.0 ms")
+        #expect(disabledPresentation.primaryRows[1].isSecondary)
+
+        viewModel.setFilePitchTransposeEnabled(true)
+        #expect(viewModel.isFilePitchTransposeEnabled)
+        #expect(viewModel.filePitchTranspose == PitchTranspose(semitones: 3))
+        viewModel.setFilePitchTransposeEnabled(false)
+
+        // Resetting while OFF resets semitones to 0 and keeps OFF.
+        viewModel.resetFilePitchTranspose()
+        #expect(!viewModel.isFilePitchTransposeEnabled)
+        #expect(viewModel.filePitchTranspose == .zero)
 
         // Setting non-zero transpose is session-scoped and not persisted into PersistedAppSettings.
         viewModel.setFilePitchTranspose(semitones: 3)
@@ -1155,6 +1232,7 @@ struct PhaslitViewModelTests {
             observerStarter: { _ in {} }
         )
         defer { restarted.shutdown() }
+        #expect(!restarted.isFilePitchTransposeEnabled)
         #expect(restarted.filePitchTranspose == .zero)
     }
 
@@ -1186,6 +1264,7 @@ struct PhaslitViewModelTests {
         )
         defer { viewModel.shutdown() }
 
+        #expect(!viewModel.isLivePitchTransposeEnabled)
         #expect(viewModel.livePitchTranspose == .zero)
         #expect(viewModel.livePitchTransposeSemitones == 0)
         #expect(viewModel.isLivePitchTransposeDefault)
@@ -1202,8 +1281,9 @@ struct PhaslitViewModelTests {
         #expect(viewModel.compactLatencyText == "+66 ms")
         #expect(viewModel.latencyBreakdownText?.contains("ピッチシフト (NewTimePitch): 0.0 ms（バイパス中）") == true)
 
-        // Clamps out-of-range values and reflects pitch-shift lookahead delay immediately.
+        // Clamps out-of-range values, auto-enables transpose, and reflects pitch-shift lookahead delay immediately.
         viewModel.setLivePitchTranspose(semitones: -20)
+        #expect(viewModel.isLivePitchTransposeEnabled)
         #expect(viewModel.livePitchTranspose == PitchTranspose(semitones: -12))
         #expect(viewModel.livePitchTransposeSemitones == -12)
         #expect(!viewModel.isLivePitchTransposeDefault)
@@ -1230,15 +1310,20 @@ struct PhaslitViewModelTests {
         #expect(viewModel.livePitchTranspose == PitchTranspose(semitones: -3))
         #expect(viewModel.formattedLivePitchTranspose == "-3 半音")
 
-        // File playback transpose remains completely independent across mode switches.
+        // File playback transpose enabled/value remain completely independent across mode switches.
+        #expect(!viewModel.isFilePitchTransposeEnabled)
         #expect(viewModel.filePitchTranspose == .zero)
         viewModel.selectInputMode(.filePlayback)
         viewModel.setFilePitchTranspose(semitones: 5)
+        #expect(viewModel.isFilePitchTransposeEnabled)
         #expect(viewModel.filePitchTranspose == PitchTranspose(semitones: 5))
+        #expect(viewModel.isLivePitchTransposeEnabled)
         #expect(viewModel.livePitchTranspose == PitchTranspose(semitones: -3))
 
         viewModel.selectInputMode(.liveCapture)
+        #expect(viewModel.isLivePitchTransposeEnabled)
         #expect(viewModel.livePitchTranspose == PitchTranspose(semitones: -3))
+        #expect(viewModel.isFilePitchTransposeEnabled)
         #expect(viewModel.filePitchTranspose == PitchTranspose(semitones: 5))
 
         // Restart live capture and verify automatic output device switch preserves live transpose and updates latency.
@@ -1256,6 +1341,7 @@ struct PhaslitViewModelTests {
             try await Task.sleep(for: .milliseconds(10))
         }
         #expect(viewModel.activeOutputDevice == headphones)
+        #expect(viewModel.isLivePitchTransposeEnabled)
         #expect(viewModel.livePitchTranspose == PitchTranspose(semitones: -3))
         #expect(viewModel.formattedLivePitchTranspose == "-3 半音")
         if case .liveCapture(let reconfiguredMetrics) = try #require(viewModel.latencyMetrics) {
@@ -1265,21 +1351,49 @@ struct PhaslitViewModelTests {
             Issue.record("Expected reconfigured live capture latency metrics")
         }
 
-        // Switching FFT preset preserves live transpose state as well.
+        // Switching FFT preset preserves live transpose enabled state and value.
         viewModel.selectFFTPreset(.lowLatency)
+        #expect(viewModel.isLivePitchTransposeEnabled)
         #expect(viewModel.livePitchTranspose == PitchTranspose(semitones: -3))
 
-        // Resetting restores bypass state and 0 added pitch-shift latency.
+        // Resetting sets semitones to 0 while keeping ON state and active pitch-shift latency.
         viewModel.resetLivePitchTranspose()
+        #expect(viewModel.isLivePitchTransposeEnabled)
         #expect(viewModel.livePitchTranspose == .zero)
         #expect(viewModel.isLivePitchTransposeDefault)
         if case .liveCapture(let resetMetrics) = try #require(viewModel.latencyMetrics) {
-            #expect(!resetMetrics.isPitchShiftActive)
-            #expect(resetMetrics.pitchShiftLatencySeconds == 0.0)
+            #expect(resetMetrics.isPitchShiftActive)
+            #expect(abs(resetMetrics.pitchShiftLatencySeconds - (4096.0 / 44_100.0)) < 1e-6)
         } else {
-            Issue.record("Expected bypassed pitch-shift latency metrics after reset")
+            Issue.record("Expected pitch-shift stage to remain active at 0 semitones while enabled")
         }
-        // Resetting live transpose never alters file transpose.
+        #expect(viewModel.latencyBreakdownText?.contains("バイパス中") == false)
+        let activeZeroLivePresentation = try #require(viewModel.latencyPresentation)
+        #expect(activeZeroLivePresentation.primaryRows[1].label == "ピッチシフト (NewTimePitch)")
+        #expect(!activeZeroLivePresentation.primaryRows[1].isSecondary)
+
+        // Disabling preserves semitones and restores bypass state; re-enabling restores preserved semitones.
+        viewModel.setLivePitchTranspose(semitones: -4)
+        viewModel.setLivePitchTransposeEnabled(false)
+        #expect(!viewModel.isLivePitchTransposeEnabled)
+        #expect(viewModel.livePitchTranspose == PitchTranspose(semitones: -4))
+        if case .liveCapture(let disabledMetrics) = try #require(viewModel.latencyMetrics) {
+            #expect(!disabledMetrics.isPitchShiftActive)
+            #expect(disabledMetrics.pitchShiftLatencySeconds == 0.0)
+        } else {
+            Issue.record("Expected bypassed pitch-shift latency metrics after disabling")
+        }
+        #expect(viewModel.latencyBreakdownText?.contains("ピッチシフト (NewTimePitch): 0.0 ms（バイパス中）") == true)
+        let disabledLivePresentation = try #require(viewModel.latencyPresentation)
+        #expect(disabledLivePresentation.primaryRows[1].label == "ピッチシフト（バイパス中）")
+        #expect(disabledLivePresentation.primaryRows[1].value == "0.0 ms")
+        #expect(disabledLivePresentation.primaryRows[1].isSecondary)
+
+        viewModel.setLivePitchTransposeEnabled(true)
+        #expect(viewModel.isLivePitchTransposeEnabled)
+        #expect(viewModel.livePitchTranspose == PitchTranspose(semitones: -4))
+        viewModel.setLivePitchTransposeEnabled(false)
+        #expect(viewModel.isFilePitchTransposeEnabled)
         #expect(viewModel.filePitchTranspose == PitchTranspose(semitones: 5))
 
         // Live transpose is session-scoped and not persisted into PersistedAppSettings.
@@ -1294,6 +1408,7 @@ struct PhaslitViewModelTests {
             observerStarter: { _ in {} }
         )
         defer { restarted.shutdown() }
+        #expect(!restarted.isLivePitchTransposeEnabled)
         #expect(restarted.livePitchTranspose == .zero)
     }
 
@@ -1747,6 +1862,10 @@ private final class MockAudioBackend: AudioPassthroughBackend, @unchecked Sendab
         return _dspConfiguration
     }
 
+    var isPitchTransposeEnabled: Bool {
+        !pitchControlStore.isBypassed
+    }
+
     var pitchTranspose: PitchTranspose {
         pitchControlStore.transpose
     }
@@ -1755,6 +1874,10 @@ private final class MockAudioBackend: AudioPassthroughBackend, @unchecked Sendab
         lock.lock()
         _dspConfiguration = configuration
         lock.unlock()
+    }
+
+    func setPitchTransposeEnabled(_ isEnabled: Bool) {
+        pitchControlStore.setBypassed(!isEnabled)
     }
 
     func setPitchTranspose(_ transpose: PitchTranspose) {
@@ -1826,6 +1949,7 @@ private final class MockViewModelFileBackend: AudioFilePlaybackBackend, @uncheck
     private var currentState: AudioFilePlaybackState = .idle
     private var position: TimeInterval = 0
     private var rate: Float = AudioFilePlaybackSpeed.defaultRate
+    private var transposeEnabled = false
     private var transpose: PitchTranspose = .zero
     private var activeLoopRange: AudioFileLoopRange?
     private var currentDSPConfiguration: DSPConfiguration = .standard
@@ -1856,6 +1980,12 @@ private final class MockViewModelFileBackend: AudioFilePlaybackBackend, @uncheck
         return rate
     }
 
+    var isPitchTransposeEnabled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return transposeEnabled
+    }
+
     var pitchTranspose: PitchTranspose {
         lock.lock()
         defer { lock.unlock() }
@@ -1881,7 +2011,7 @@ private final class MockViewModelFileBackend: AudioFilePlaybackBackend, @uncheck
             return nil
         }
         let sampleRate = outputDevice.sampleRate
-        let bypassed = AudioFilePlaybackSpeed.isDefault(rate) && transpose.isDefault
+        let bypassed = AudioFilePlaybackSpeed.isDefault(rate) && !transposeEnabled
         return AudioLatencyCalculator.filePlaybackMetrics(
             fftSize: currentDSPConfiguration.fftSize,
             sampleRate: sampleRate,
@@ -2001,6 +2131,12 @@ private final class MockViewModelFileBackend: AudioFilePlaybackBackend, @uncheck
         lock.lock()
         rate = clamped
         _recordedRates.append(clamped)
+        lock.unlock()
+    }
+
+    func setPitchTransposeEnabled(_ isEnabled: Bool) {
+        lock.lock()
+        transposeEnabled = isEnabled
         lock.unlock()
     }
 

@@ -75,6 +75,11 @@ package final class AudioFilePlaybackEngine: @unchecked Sendable {
         backend.pitchTranspose
     }
 
+    /// Whether pitch transposition is currently enabled (`false` = bypassed at `1.0x`, `0` cents otherwise).
+    package var isPitchTransposeEnabled: Bool {
+        backend.isPitchTransposeEnabled
+    }
+
     /// Active A-B loop range, or `nil` when looping is disabled.
     package var loopRange: AudioFileLoopRange? {
         backend.loopRange
@@ -125,6 +130,11 @@ package final class AudioFilePlaybackEngine: @unchecked Sendable {
     /// Updates pitch transposition independently of playback speed.
     package func setPitchTranspose(_ transpose: PitchTranspose) {
         backend.setPitchTranspose(transpose)
+    }
+
+    /// Enables or disables pitch transposition while preserving the configured semitone offset.
+    package func setPitchTransposeEnabled(_ enabled: Bool) {
+        backend.setPitchTransposeEnabled(enabled)
     }
 
     /// Applies or clears (`nil`) the active A-B loop interval.

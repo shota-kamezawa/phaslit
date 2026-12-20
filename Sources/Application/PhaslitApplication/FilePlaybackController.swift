@@ -14,6 +14,7 @@ final class FilePlaybackController {
     private(set) var isSeeking: Bool = false
     private(set) var playbackRate: Float
     private(set) var pitchTranspose: PitchTranspose
+    private(set) var isPitchTransposeEnabled: Bool
     private(set) var loopState = AudioFileLoopState()
 
     @ObservationIgnored var onPreparePlayback: (@MainActor () -> Void)?
@@ -38,6 +39,7 @@ final class FilePlaybackController {
         self.state = coordinator.fileEngine.state
         self.playbackRate = coordinator.fileEngine.playbackRate
         self.pitchTranspose = coordinator.fileEngine.pitchTranspose
+        self.isPitchTransposeEnabled = coordinator.fileEngine.isPitchTransposeEnabled
     }
 
     // MARK: - Derived State
@@ -203,10 +205,20 @@ final class FilePlaybackController {
         setPlaybackRate(AudioFilePlaybackSpeed.stepped(playbackRate, by: delta))
     }
 
+    func setPitchTransposeEnabled(_ enabled: Bool) {
+        coordinator.setFilePitchTransposeEnabled(enabled)
+        isPitchTransposeEnabled = coordinator.fileEngine.isPitchTransposeEnabled
+        onPitchTransposeDidChange?()
+    }
+
     func setPitchTranspose(_ transpose: PitchTranspose) {
         let sanitized = PitchTranspose(semitones: transpose.semitones)
         coordinator.setFilePitchTranspose(sanitized)
+        if !coordinator.fileEngine.isPitchTransposeEnabled {
+            coordinator.setFilePitchTransposeEnabled(true)
+        }
         pitchTranspose = coordinator.fileEngine.pitchTranspose
+        isPitchTransposeEnabled = coordinator.fileEngine.isPitchTransposeEnabled
         onPitchTransposeDidChange?()
     }
 
@@ -215,7 +227,10 @@ final class FilePlaybackController {
     }
 
     func resetPitchTranspose() {
-        setPitchTranspose(.zero)
+        coordinator.setFilePitchTranspose(.zero)
+        pitchTranspose = coordinator.fileEngine.pitchTranspose
+        isPitchTransposeEnabled = coordinator.fileEngine.isPitchTransposeEnabled
+        onPitchTransposeDidChange?()
     }
 
     func stepPitchTranspose(by delta: Int) {
@@ -329,6 +344,7 @@ final class FilePlaybackController {
         state = coordinator.fileEngine.state
         playbackRate = coordinator.fileEngine.playbackRate
         pitchTranspose = coordinator.fileEngine.pitchTranspose
+        isPitchTransposeEnabled = coordinator.fileEngine.isPitchTransposeEnabled
         if state.loadedFile == nil {
             loopState.clear()
         }
@@ -454,6 +470,11 @@ extension PhaslitViewModel {
         set { filePlayback.setPitchTranspose(newValue) }
     }
 
+    package var isFilePitchTransposeEnabled: Bool {
+        get { filePlayback.isPitchTransposeEnabled }
+        set { filePlayback.setPitchTransposeEnabled(newValue) }
+    }
+
     package var filePitchTransposeSemitones: Int {
         get { filePlayback.pitchTranspose.semitones }
         set { filePlayback.setPitchTranspose(semitones: newValue) }
@@ -541,6 +562,10 @@ extension PhaslitViewModel {
 
     package func stepPlaybackRate(by delta: Float) {
         filePlayback.stepPlaybackRate(by: delta)
+    }
+
+    package func setFilePitchTransposeEnabled(_ enabled: Bool) {
+        filePlayback.setPitchTransposeEnabled(enabled)
     }
 
     package func setFilePitchTranspose(_ transpose: PitchTranspose) {

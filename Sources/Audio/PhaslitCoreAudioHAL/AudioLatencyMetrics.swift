@@ -131,7 +131,7 @@ package struct LiveCaptureLatencyMetrics: Equatable, Sendable {
     /// `true` when `audioIOBufferLatencySeconds` reflects live IOProc timestamp measurements;
     /// `false` when computed from initial HAL property fallback before the first callback completes.
     package let isMeasured: Bool
-    /// Whether the real-time pitch-shift stage is currently active (non-zero semitone transposition).
+    /// Whether the real-time pitch-shift stage is currently active (enabled / not bypassed).
     package let isPitchShiftActive: Bool
 
     package init(
@@ -174,7 +174,7 @@ package struct LiveCaptureLatencyMetrics: Equatable, Sendable {
 package struct FilePlaybackLatencyMetrics: Equatable, Sendable {
     /// Algorithmic STFT / ISTFT delay reported by `SpatialIsolationAudioUnit.latency` in seconds.
     package let dspLatencySeconds: TimeInterval
-    /// `AVAudioUnitTimePitch` delay in seconds (`0` when bypassed at `1.0x` speed and `0` semitones).
+    /// `AVAudioUnitTimePitch` delay in seconds (`0` when bypassed at `1.0x` speed and transpose disabled).
     package let timePitchLatencySeconds: TimeInterval
     /// `AVAudioOutputNode.presentationLatency` in seconds.
     package let outputPresentationLatencySeconds: TimeInterval
@@ -182,7 +182,7 @@ package struct FilePlaybackLatencyMetrics: Equatable, Sendable {
     package let sampleRate: Double
     /// Active STFT FFT size in samples.
     package let fftSize: Int
-    /// Whether `AVAudioUnitTimePitch` is currently active (non-bypassed for speed or pitch transposition).
+    /// Whether `AVAudioUnitTimePitch` is currently active (non-bypassed for speed or enabled pitch transposition).
     package let isTimePitchActive: Bool
 
     package init(

@@ -81,7 +81,9 @@ internal let pitchShiftRenderInputCallback: AURenderCallback = {
 /// All Audio Unit initialization, work buffer allocation, and crossfade lookup table setup occur
 /// during `init` on a non-real-time thread. Calling `process(...)` from Core Audio's IOProc runs
 /// with zero heap allocations, zero locks, and zero Swift ARC traffic, and bypasses the AU
-/// completely at `0` semitones with a ~5 ms raised-cosine dry/wet crossfade for click-free transitions.
+/// completely when disabled (`isBypassed == true`) with a ~5 ms raised-cosine dry/wet crossfade
+/// for click-free transitions. While enabled (`isBypassed == false`), passing through `0` semitones
+/// updates only `kNewTimePitchParam_Pitch` without resetting or bypassing the AU.
 package final class RealtimePitchShiftStage: @unchecked Sendable {
     package static let defaultMaxFrames: Int = 4096
     private static let crossfadeDurationSeconds: Double = 0.005
@@ -513,7 +515,7 @@ package final class RealtimePitchShiftStage: @unchecked Sendable {
                 )
                 targetActive = true
             } else {
-                // Keep AU pitch parameter at its prior non-zero setting until the wet->dry fadeout completes.
+                // Keep AU pitch parameter at its prior setting until the wet->dry fadeout completes.
                 if fadeIndex >= crossfadeFrameCount {
                     fadeIndex = 0
                 } else {

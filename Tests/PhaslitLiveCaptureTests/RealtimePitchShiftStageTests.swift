@@ -25,12 +25,12 @@ struct RealtimePitchShiftStageTests {
         }
     }
 
-    @Test("0-semitone bypass passes audio through bit-identically with zero latency")
-    func zeroSemitoneBypassIsBitIdenticalAndZeroLatency() throws {
+    @Test("Bypassed stage passes audio through bit-identically even with non-zero preserved semitones")
+    func bypassedStageIsBitIdenticalAndZeroLatency() throws {
         let sampleRate = 48_000.0
         let frameCount = 4096
         let blockSize = 512
-        let store = PitchShiftControlStore(initial: .zero)
+        let store = PitchShiftControlStore(initial: PitchTranspose(semitones: 5), isBypassed: true)
         let stage = try RealtimePitchShiftStage(sampleRate: sampleRate, initialControl: store.load())
 
         let inLeft = makeSineWave(frequencyHz: 440.0, amplitude: 0.6, sampleRate: sampleRate, frameCount: frameCount)
@@ -74,9 +74,9 @@ struct RealtimePitchShiftStageTests {
         let inputRight = makeSineWave(
             frequencyHz: 713.0, amplitude: 0.5, sampleRate: sampleRate, frameCount: totalFrames)
 
-        for semitones in [-12, -5, -1, 1, 2, 7, 12] {
+        for semitones in [-12, -5, -1, 0, 1, 2, 7, 12] {
             let transpose = PitchTranspose(semitones: semitones)
-            let store = PitchShiftControlStore(initial: transpose)
+            let store = PitchShiftControlStore(initial: transpose, isBypassed: false)
             let stage = try RealtimePitchShiftStage(
                 sampleRate: sampleRate,
                 maxFrames: 1024,
@@ -109,6 +109,11 @@ struct RealtimePitchShiftStageTests {
 
             #expect(centsErrL < 2.0)
             #expect(centsErrR < 2.0)
+            if semitones == 0 {
+                // Active 0-semitone processing runs through NewTimePitch (not zero-latency dry bypass).
+                #expect(outLeft != inputLeft)
+                #expect(outRight != inputRight)
+            }
         }
     }
 
@@ -117,7 +122,7 @@ struct RealtimePitchShiftStageTests {
         let sampleRate = 48_000.0
         let blockSize = 512
 
-        // 1. 0 -> +2 -> 0 bypass transition with 5 ms raised-cosine crossfade
+        // 1. OFF -> ON (+2) -> OFF bypass transition with 5 ms raised-cosine crossfade
         do {
             let totalFrames = 72_000
             let switchOnFrame = 24_064
@@ -125,7 +130,7 @@ struct RealtimePitchShiftStageTests {
             let cosine = (0..<totalFrames).map {
                 Float(0.5 * cos(2.0 * Double.pi * 440.0 * Double($0) / sampleRate))
             }
-            let store = PitchShiftControlStore(initial: .zero)
+            let store = PitchShiftControlStore(initial: PitchTranspose(semitones: 2), isBypassed: true)
             let stage = try RealtimePitchShiftStage(sampleRate: sampleRate, initialControl: store.load())
             var outLeft = [Float](repeating: 0, count: totalFrames)
             var outRight = [Float](repeating: 0, count: totalFrames)
@@ -141,9 +146,9 @@ struct RealtimePitchShiftStageTests {
                         }
                         for offset in stride(from: 0, to: totalFrames, by: blockSize) {
                             if offset == switchOnFrame {
-                                store.store(PitchTranspose(semitones: 2))
+                                store.setBypassed(false)
                             } else if offset == switchOffFrame {
-                                store.store(.zero)
+                                store.setBypassed(true)
                             }
                             let count = min(blockSize, totalFrames - offset)
                             stage.process(
@@ -170,14 +175,14 @@ struct RealtimePitchShiftStageTests {
             #expect(Array(outLeft[dryTailStart..<totalFrames]) == Array(cosine[dryTailStart..<totalFrames]))
         }
 
-        // 2. Mid-fade reversal (0 -> +2 -> immediately back to 0 inside 5 ms fade) stays smooth and finite
+        // 2. Mid-fade reversal (OFF -> ON -> immediately back to OFF inside 5 ms fade) stays smooth and finite
         do {
             let totalFrames = 16_384
             let tinyBlock = 64
             let cosine = (0..<totalFrames).map {
                 Float(0.5 * cos(2.0 * Double.pi * 440.0 * Double($0) / sampleRate))
             }
-            let store = PitchShiftControlStore(initial: .zero)
+            let store = PitchShiftControlStore(initial: PitchTranspose(semitones: 2), isBypassed: true)
             let stage = try RealtimePitchShiftStage(sampleRate: sampleRate, initialControl: store.load())
             var outLeft = [Float](repeating: 0, count: totalFrames)
             var outRight = [Float](repeating: 0, count: totalFrames)
@@ -193,10 +198,10 @@ struct RealtimePitchShiftStageTests {
                         }
                         for offset in stride(from: 0, to: totalFrames, by: tinyBlock) {
                             if offset == 4096 {
-                                store.store(PitchTranspose(semitones: 2))
+                                store.setBypassed(false)
                             } else if offset == 4096 + 128 {
                                 // Reverse while still ~halfway through the 240-sample fade-in
-                                store.store(.zero)
+                                store.setBypassed(true)
                             }
                             let count = min(tinyBlock, totalFrames - offset)
                             stage.process(
@@ -217,15 +222,15 @@ struct RealtimePitchShiftStageTests {
             #expect(Array(outLeft[8192..<totalFrames]) == Array(cosine[8192..<totalFrames]))
         }
 
-        // 3. Live non-zero stepping (+2 -> -3 -> +7) without clicks
+        // 3. Live stepping across 0 semitones (+1 -> 0 -> -1 -> +2 -> -3 -> +7) while enabled without clicks or bypass
         do {
             let phaseFrames = 16_384
-            let steps = [2, -3, 7]
+            let steps = [1, 0, -1, 2, -3, 7]
             let totalFrames = phaseFrames * steps.count
             let cosine = (0..<totalFrames).map {
                 Float(0.5 * cos(2.0 * Double.pi * 440.0 * Double($0) / sampleRate))
             }
-            let store = PitchShiftControlStore(initial: PitchTranspose(semitones: steps[0]))
+            let store = PitchShiftControlStore(initial: PitchTranspose(semitones: steps[0]), isBypassed: false)
             let stage = try RealtimePitchShiftStage(sampleRate: sampleRate, initialControl: store.load())
             var outLeft = [Float](repeating: 0, count: totalFrames)
             var outRight = [Float](repeating: 0, count: totalFrames)
@@ -260,11 +265,78 @@ struct RealtimePitchShiftStageTests {
 
             #expect(allFinite(outLeft))
             #expect(maxSampleDelta(outLeft[8192..<totalFrames]) < 0.1)
+
+            // Verify 0-semitone phase (step index 1) stays active through NewTimePitch without AU reset dropout.
+            let zeroPhaseStart = phaseFrames
+            let zeroTransitionWindow = zeroPhaseStart..<(zeroPhaseStart + 2048)
+            var transitionEnergy: Double = 0
+            for index in zeroTransitionWindow {
+                let sample = Double(outLeft[index])
+                transitionEnergy += sample * sample
+            }
+            let transitionRMS = sqrt(transitionEnergy / Double(zeroTransitionWindow.count))
+            #expect(transitionRMS > 0.15)
+            let zeroSlice = zeroPhaseStart..<(zeroPhaseStart + 4096)
+            #expect(Array(outLeft[zeroSlice]) != Array(cosine[zeroSlice]))
+
+            let zeroSteady = (zeroPhaseStart + 4096)..<(zeroPhaseStart + 12_288)
+            let zeroSpec = analyzeSpectrum(outLeft[zeroSteady], sampleRate: sampleRate)
+            #expect(abs(1200.0 * log2(zeroSpec.peakHz / 440.0)) < 2.0)
+        }
+
+        // 3b. Updating semitones while OFF preserves bypass, then enabling applies the preserved semitones.
+        do {
+            let totalFrames = 48_000
+            let input = makeSineWave(
+                frequencyHz: 440.0,
+                amplitude: 0.5,
+                sampleRate: sampleRate,
+                frameCount: totalFrames
+            )
+            let store = PitchShiftControlStore(initial: .zero, isBypassed: true)
+            let stage = try RealtimePitchShiftStage(sampleRate: sampleRate, initialControl: store.load())
+            var outLeft = [Float](repeating: 0, count: totalFrames)
+            var outRight = [Float](repeating: 0, count: totalFrames)
+
+            // Change semitones while OFF -> first 8192 frames stay bit-identical bypass.
+            store.store(PitchTranspose(semitones: -3))
+            input.withUnsafeBufferPointer { inPtr in
+                outLeft.withUnsafeMutableBufferPointer { outLPtr in
+                    outRight.withUnsafeMutableBufferPointer { outRPtr in
+                        guard let inBase = inPtr.baseAddress,
+                            let outLBase = outLPtr.baseAddress,
+                            let outRBase = outRPtr.baseAddress
+                        else {
+                            return
+                        }
+                        for offset in stride(from: 0, to: totalFrames, by: blockSize) {
+                            if offset == 8192 {
+                                store.setBypassed(false)
+                            }
+                            let count = min(blockSize, totalFrames - offset)
+                            stage.process(
+                                inputLeft: inBase.advanced(by: offset),
+                                inputRight: inBase.advanced(by: offset),
+                                outputLeft: outLBase.advanced(by: offset),
+                                outputRight: outRBase.advanced(by: offset),
+                                frameCount: count,
+                                controlPointer: UnsafePointer(store.pointer)
+                            )
+                        }
+                    }
+                }
+            }
+
+            #expect(Array(outLeft[0..<8192]) == Array(input[0..<8192]))
+            let enabledSteady = 24_576..<(24_576 + 16_384)
+            let enabledSpec = analyzeSpectrum(outLeft[enabledSteady], sampleRate: sampleRate)
+            let expectedHz = 440.0 * PitchTranspose(semitones: -3).frequencyRatio
+            #expect(abs(1200.0 * log2(enabledSpec.peakHz / expectedHz)) < 2.0)
         }
 
         // 4. requestReset() clears AU delay tail completely
         do {
-            let store = PitchShiftControlStore(initial: PitchTranspose(semitones: 5))
+            let store = PitchShiftControlStore(initial: PitchTranspose(semitones: 5), isBypassed: false)
             let stage = try RealtimePitchShiftStage(sampleRate: sampleRate, initialControl: store.load())
             let loud = makeSineWave(frequencyHz: 440.0, amplitude: 0.8, sampleRate: sampleRate, frameCount: 16_384)
             var outL = [Float](repeating: 0, count: 16_384)
@@ -329,7 +401,8 @@ struct RealtimePitchShiftStageTests {
 
         func run(
             parameters: SpatialParameters,
-            semitones: Int
+            semitones: Int,
+            isBypassed: Bool = false
         ) throws -> (left: [Float], right: [Float]) {
             let paramStore = SpatialParameterStore(initial: parameters)
             let processor = SpatialIsolationProcessor(parameterStore: paramStore, smoothingFactor: 0.5)
@@ -339,7 +412,10 @@ struct RealtimePitchShiftStageTests {
                 spectralProcessor: processor
             )
             let scratch = StereoRenderScratch(capacity: 4096)
-            let pitchStore = PitchShiftControlStore(initial: PitchTranspose(semitones: semitones))
+            let pitchStore = PitchShiftControlStore(
+                initial: PitchTranspose(semitones: semitones),
+                isBypassed: isBypassed
+            )
             let pitchStage = try RealtimePitchShiftStage(
                 sampleRate: sampleRate,
                 maxFrames: scratch.capacity,
@@ -403,10 +479,11 @@ struct RealtimePitchShiftStageTests {
         #expect(abs(1200.0 * log2(leftSpec.peakHz / expectedLeft)) < 2.0)
         #expect(leftSepDB > 20.0)
 
-        // Bypass (0 semitones) preserves unshifted center frequency
+        // Bypassed preserves unshifted center frequency
         let bypassed = try run(
             parameters: SpatialParameters(pan: 0.0, width: 0.25, mode: .isolate, depth: 1.0),
-            semitones: 0
+            semitones: 0,
+            isBypassed: true
         )
         let bypassSpec = analyzeSpectrum(bypassed.left[steady], sampleRate: sampleRate)
         #expect(abs(1200.0 * log2(bypassSpec.peakHz / centerFreq)) < 2.0)
@@ -423,7 +500,9 @@ struct RealtimePitchShiftStageTests {
         )
 
         backend.setPitchTranspose(PitchTranspose(semitones: 7))
+        backend.setPitchTransposeEnabled(true)
         #expect(backend.pitchTranspose == PitchTranspose(semitones: 7))
+        #expect(backend.isPitchTransposeEnabled == true)
 
         // Session 1 at 48 kHz
         let stage48k = try backend.makePitchShiftStage(sampleRate: 48_000)
@@ -473,7 +552,7 @@ struct RealtimePitchShiftStageTests {
     func midFadeoutReversalMultiChunkAndBypassEdgeCases() throws {
         let sampleRate = 48_000.0
 
-        // 1. Mid-fadeout reversal (+2 -> 0 -> back to +2 inside 5 ms fadeout) stays click-free and active.
+        // 1. Mid-fadeout reversal (ON -> OFF -> back to ON inside 5 ms fadeout) stays click-free and active.
         do {
             let totalFrames = 32_768
             let tinyBlock = 64
@@ -481,7 +560,7 @@ struct RealtimePitchShiftStageTests {
             let cosine = (0..<totalFrames).map {
                 Float(0.5 * cos(2.0 * Double.pi * 440.0 * Double($0) / sampleRate))
             }
-            let store = PitchShiftControlStore(initial: PitchTranspose(semitones: 2))
+            let store = PitchShiftControlStore(initial: PitchTranspose(semitones: 2), isBypassed: false)
             let stage = try RealtimePitchShiftStage(sampleRate: sampleRate, initialControl: store.load())
             var outLeft = [Float](repeating: 0, count: totalFrames)
             var outRight = [Float](repeating: 0, count: totalFrames)
@@ -497,10 +576,10 @@ struct RealtimePitchShiftStageTests {
                         }
                         for offset in stride(from: 0, to: totalFrames, by: tinyBlock) {
                             if offset == switchOffFrame {
-                                store.store(.zero)
+                                store.setBypassed(true)
                             } else if offset == switchOffFrame + 128 {
                                 // Reverse back to active halfway through the fadeout.
-                                store.store(PitchTranspose(semitones: 2))
+                                store.setBypassed(false)
                             }
                             let count = min(tinyBlock, totalFrames - offset)
                             stage.process(
@@ -521,7 +600,7 @@ struct RealtimePitchShiftStageTests {
 
         // 2. Multi-chunk call (frameCount > maxFrames) where chunk 1 finishes fadeout and chunk 2 runs dry tail.
         do {
-            let store = PitchShiftControlStore(initial: PitchTranspose(semitones: 3))
+            let store = PitchShiftControlStore(initial: PitchTranspose(semitones: 3), isBypassed: false)
             let stage = try RealtimePitchShiftStage(
                 sampleRate: sampleRate,
                 maxFrames: 256,
@@ -532,7 +611,7 @@ struct RealtimePitchShiftStageTests {
             var outR = [Float](repeating: 0, count: 768)
 
             // Prime AU briefly, then request bypass and process 768 frames (> maxFrames 256) in one call.
-            store.store(.zero)
+            store.setBypassed(true)
             input.withUnsafeBufferPointer { inPtr in
                 outL.withUnsafeMutableBufferPointer { outLPtr in
                     outR.withUnsafeMutableBufferPointer { outRPtr in

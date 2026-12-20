@@ -65,7 +65,7 @@ struct FilePlaybackSectionView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .center, spacing: 8) {
                 fileInfo
                 Spacer(minLength: 8)
@@ -89,6 +89,8 @@ struct FilePlaybackSectionView: View {
 
             TransposeControlView(
                 transpose: viewModel.filePitchTranspose,
+                isTransposeEnabled: viewModel.isFilePitchTransposeEnabled,
+                onToggleEnabled: { viewModel.setFilePitchTransposeEnabled($0) },
                 onChange: { viewModel.setFilePitchTranspose($0) },
                 onStep: { viewModel.stepFilePitchTranspose(by: $0) },
                 onReset: { viewModel.resetFilePitchTranspose() }
@@ -114,7 +116,7 @@ struct FilePlaybackSectionView: View {
             }
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 8)
+        .padding(.vertical, 7)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
         .overlay {

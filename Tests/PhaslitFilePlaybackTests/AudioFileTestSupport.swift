@@ -224,6 +224,7 @@ final class MockFilePlaybackBackend: AudioFilePlaybackBackend, @unchecked Sendab
     private var currentState: AudioFilePlaybackState = .idle
     private var position: TimeInterval = 0
     private var rate: Float = AudioFilePlaybackSpeed.defaultRate
+    private var transposeEnabled = false
     private var transpose: PitchTranspose = .zero
     private var activeLoopRange: AudioFileLoopRange?
     private var currentDSPConfiguration: DSPConfiguration = .standard
@@ -237,6 +238,7 @@ final class MockFilePlaybackBackend: AudioFilePlaybackBackend, @unchecked Sendab
     private(set) var unloadCount = 0
     private(set) var seekTargets: [TimeInterval] = []
     private(set) var recordedRates: [Float] = []
+    private(set) var recordedTransposeEnabled: [Bool] = []
     private(set) var recordedTransposes: [PitchTranspose] = []
     private(set) var recordedLoopRanges: [AudioFileLoopRange?] = []
     var nextLoadError: AudioFilePlaybackError?
@@ -278,6 +280,12 @@ final class MockFilePlaybackBackend: AudioFilePlaybackBackend, @unchecked Sendab
         return rate
     }
 
+    var isPitchTransposeEnabled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return transposeEnabled
+    }
+
     var pitchTranspose: PitchTranspose {
         lock.lock()
         defer { lock.unlock() }
@@ -303,7 +311,7 @@ final class MockFilePlaybackBackend: AudioFilePlaybackBackend, @unchecked Sendab
             return nil
         }
         let sampleRate = currentState.loadedFile?.sampleRate ?? 48_000.0
-        let isBypassed = AudioFilePlaybackSpeed.isDefault(rate) && transpose.isDefault
+        let isBypassed = AudioFilePlaybackSpeed.isDefault(rate) && !transposeEnabled
         return AudioLatencyCalculator.filePlaybackMetrics(
             fftSize: currentDSPConfiguration.fftSize,
             sampleRate: sampleRate,
@@ -434,6 +442,13 @@ final class MockFilePlaybackBackend: AudioFilePlaybackBackend, @unchecked Sendab
         lock.lock()
         rate = clamped
         recordedRates.append(clamped)
+        lock.unlock()
+    }
+
+    func setPitchTransposeEnabled(_ isEnabled: Bool) {
+        lock.lock()
+        transposeEnabled = isEnabled
+        recordedTransposeEnabled.append(isEnabled)
         lock.unlock()
     }
 

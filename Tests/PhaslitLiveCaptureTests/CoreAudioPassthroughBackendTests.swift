@@ -84,7 +84,19 @@ struct CoreAudioPassthroughBackendTests {
         let initialPitchInfo = try #require(session.pitchShiftLatencyInfo)
         #expect(!initialPitchInfo.isActive)
 
-        // Enable pitch shift and run IOProc with valid timestamps to record round-trip latency.
+        // Setting semitones while disabled keeps the stage bypassed with zero pitch-shift latency.
+        backend.setPitchTranspose(PitchTranspose(semitones: 2))
+        let pitchInfoDisabled = try #require(session.pitchShiftLatencyInfo)
+        #expect(!pitchInfoDisabled.isActive)
+
+        // Enabling pitch shift activates the stage even at 0 semitones.
+        backend.setPitchTranspose(.zero)
+        backend.setPitchTransposeEnabled(true)
+        let pitchInfoZeroActive = try #require(session.pitchShiftLatencyInfo)
+        #expect(pitchInfoZeroActive.isActive)
+        #expect(pitchInfoZeroActive.configuredLatencySeconds > 0)
+
+        // Restore +2 semitones while enabled and run IOProc with valid timestamps to record round-trip latency.
         backend.setPitchTranspose(PitchTranspose(semitones: 2))
         let pitchInfoActive = try #require(session.pitchShiftLatencyInfo)
         #expect(pitchInfoActive.isActive)

@@ -10,11 +10,11 @@ package struct PitchShiftControlSnapshot: Equatable, Sendable {
 
     package init(
         transpose: PitchTranspose = .zero,
-        isBypassed: Bool? = nil,
+        isBypassed: Bool = true,
         resetGeneration: UInt64 = 0
     ) {
         self.transpose = transpose
-        self.isBypassed = (isBypassed ?? transpose.isDefault) || transpose.isDefault
+        self.isBypassed = isBypassed
         self.resetGeneration = resetGeneration
     }
 }
@@ -55,7 +55,7 @@ package final class PitchShiftControlStore: @unchecked Sendable {
     private let writerLock = NSLock()
     private var latestWritten: PitchShiftControlSnapshot
 
-    package init(initial: PitchTranspose = .zero, isBypassed: Bool? = nil) {
+    package init(initial: PitchTranspose = .zero, isBypassed: Bool = true) {
         let initialSnapshot = PitchShiftControlSnapshot(
             transpose: initial,
             isBypassed: isBypassed,
@@ -80,6 +80,11 @@ package final class PitchShiftControlStore: @unchecked Sendable {
         load().transpose
     }
 
+    /// Most recently published bypass state (`true` when pitch shifting is disabled).
+    package var isBypassed: Bool {
+        load().isBypassed
+    }
+
     /// Returns the most recently published snapshot for UI / non-real-time inspection.
     package func load() -> PitchShiftControlSnapshot {
         writerLock.lock()
@@ -89,12 +94,12 @@ package final class PitchShiftControlStore: @unchecked Sendable {
     }
 
     /// Publishes a new transposition snapshot for the real-time audio thread while preserving
-    /// the current reset generation counter.
+    /// the current bypass state (unless explicitly specified) and reset generation counter.
     package func store(_ transpose: PitchTranspose, isBypassed: Bool? = nil) {
         writerLock.lock()
         let next = PitchShiftControlSnapshot(
             transpose: transpose,
-            isBypassed: isBypassed,
+            isBypassed: isBypassed ?? latestWritten.isBypassed,
             resetGeneration: latestWritten.resetGeneration
         )
         latestWritten = next
@@ -103,8 +108,6 @@ package final class PitchShiftControlStore: @unchecked Sendable {
     }
 
     /// Updates the bypass flag while preserving the current semitone offset and reset generation.
-    ///
-    /// Note that `0`-semitone transposition always normalizes to bypassed.
     package func setBypassed(_ bypassed: Bool) {
         writerLock.lock()
         let next = PitchShiftControlSnapshot(

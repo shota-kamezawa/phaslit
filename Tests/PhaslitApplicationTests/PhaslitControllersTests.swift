@@ -172,25 +172,40 @@ struct PhaslitControllersTests {
         #expect(!controller.isPlaybackRateDefault)
         #expect(rateChangeCount == 1)
 
+        #expect(!controller.isPitchTransposeEnabled)
         #expect(controller.pitchTranspose == .zero)
         #expect(controller.isPitchTransposeDefault)
         #expect(controller.formattedPitchTranspose == "0 半音")
 
+        // Stepping while OFF auto-enables transpose.
         controller.stepPitchTranspose(by: -1)
+        #expect(controller.isPitchTransposeEnabled)
         #expect(controller.pitchTranspose == PitchTranspose(semitones: -1))
         #expect(controller.formattedPitchTranspose == "-1 半音")
         #expect(!controller.isPitchTransposeDefault)
         #expect(transposeChangeCount == 1)
 
         controller.setPitchTranspose(semitones: 4)
+        #expect(controller.isPitchTransposeEnabled)
         #expect(controller.pitchTranspose == PitchTranspose(semitones: 4))
         #expect(controller.formattedPitchTranspose == "+4 半音")
         #expect(transposeChangeCount == 2)
 
+        // Resetting to 0 preserves ON state.
         controller.resetPitchTranspose()
+        #expect(controller.isPitchTransposeEnabled)
         #expect(controller.pitchTranspose == .zero)
         #expect(controller.isPitchTransposeDefault)
         #expect(transposeChangeCount == 3)
+
+        // Disabling preserves semitones; resetting while OFF keeps OFF.
+        controller.setPitchTranspose(semitones: 2)
+        controller.setPitchTransposeEnabled(false)
+        #expect(!controller.isPitchTransposeEnabled)
+        #expect(controller.pitchTranspose == PitchTranspose(semitones: 2))
+        controller.resetPitchTranspose()
+        #expect(!controller.isPitchTransposeEnabled)
+        #expect(controller.pitchTranspose == .zero)
 
         controller.setLoopPointA(at: 10)
         controller.setLoopPointB(at: 20)
@@ -256,25 +271,41 @@ struct PhaslitControllersTests {
         #expect(!controller.openAudioCaptureSettings())
         #expect(lastRawError == "システム設定を開けませんでした。")
 
+        #expect(!controller.isPitchTransposeEnabled)
         #expect(controller.pitchTranspose == .zero)
         #expect(controller.isPitchTransposeDefault)
         #expect(controller.formattedPitchTranspose == "0 半音")
 
+        // Stepping while OFF auto-enables transpose.
         controller.stepPitchTranspose(by: 1)
+        #expect(controller.isPitchTransposeEnabled)
         #expect(controller.pitchTranspose == PitchTranspose(semitones: 1))
         #expect(controller.formattedPitchTranspose == "+1 半音")
         #expect(!controller.isPitchTransposeDefault)
         #expect(transposeChangeCount == 1)
 
         controller.setPitchTranspose(semitones: -5)
+        #expect(controller.isPitchTransposeEnabled)
         #expect(controller.pitchTranspose == PitchTranspose(semitones: -5))
         #expect(controller.formattedPitchTranspose == "-5 半音")
         #expect(transposeChangeCount == 2)
 
+        // Resetting to 0 preserves ON state.
         controller.resetPitchTranspose()
+        #expect(controller.isPitchTransposeEnabled)
         #expect(controller.pitchTranspose == .zero)
         #expect(controller.isPitchTransposeDefault)
         #expect(transposeChangeCount == 3)
+        #expect(persistCount == 0)
+
+        // Disabling preserves semitones; resetting while OFF keeps OFF.
+        controller.setPitchTranspose(semitones: -3)
+        controller.setPitchTransposeEnabled(false)
+        #expect(!controller.isPitchTransposeEnabled)
+        #expect(controller.pitchTranspose == PitchTranspose(semitones: -3))
+        controller.resetPitchTranspose()
+        #expect(!controller.isPitchTransposeEnabled)
+        #expect(controller.pitchTranspose == .zero)
         #expect(persistCount == 0)
 
         controller.refreshProcesses()
@@ -309,12 +340,25 @@ private final class StubLiveSession: AudioPassthroughSession, @unchecked Sendabl
 
 private final class StubLiveBackend: AudioPassthroughBackend, @unchecked Sendable {
     private let lock = NSLock()
+    private var _isPitchTransposeEnabled = false
     private var _pitchTranspose: PitchTranspose = .zero
+
+    var isPitchTransposeEnabled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return _isPitchTransposeEnabled
+    }
 
     var pitchTranspose: PitchTranspose {
         lock.lock()
         defer { lock.unlock() }
         return _pitchTranspose
+    }
+
+    func setPitchTransposeEnabled(_ isEnabled: Bool) {
+        lock.lock()
+        _isPitchTransposeEnabled = isEnabled
+        lock.unlock()
     }
 
     func setPitchTranspose(_ transpose: PitchTranspose) {
@@ -346,6 +390,7 @@ private final class StubFileBackend: AudioFilePlaybackBackend, @unchecked Sendab
     private var currentState: AudioFilePlaybackState = .idle
     private var position: TimeInterval = 0
     private var rate: Float = AudioFilePlaybackSpeed.defaultRate
+    private var transposeEnabled = false
     private var transpose: PitchTranspose = .zero
     private var activeLoop: AudioFileLoopRange?
     private var dspConfig: DSPConfiguration = .standard
@@ -367,6 +412,12 @@ private final class StubFileBackend: AudioFilePlaybackBackend, @unchecked Sendab
         lock.lock()
         defer { lock.unlock() }
         return rate
+    }
+
+    var isPitchTransposeEnabled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return transposeEnabled
     }
 
     var pitchTranspose: PitchTranspose {
@@ -449,6 +500,12 @@ private final class StubFileBackend: AudioFilePlaybackBackend, @unchecked Sendab
     func setPlaybackRate(_ newRate: Float) {
         lock.lock()
         rate = AudioFilePlaybackSpeed.clamped(newRate)
+        lock.unlock()
+    }
+
+    func setPitchTransposeEnabled(_ isEnabled: Bool) {
+        lock.lock()
+        transposeEnabled = isEnabled
         lock.unlock()
     }
 

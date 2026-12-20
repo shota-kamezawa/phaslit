@@ -218,6 +218,26 @@ struct AppDelegateTests {
             ) == .red
         )
     }
+
+    @Test("TransposeControlView.toggleHelpText matches enabled state and preserved semitones")
+    func transposeControlToggleHelpText() {
+        #expect(
+            TransposeControlView.toggleHelpText(transpose: .zero, isTransposeEnabled: true)
+                == "トランスポーズを無効にする（ピッチシフトをバイパス）"
+        )
+        #expect(
+            TransposeControlView.toggleHelpText(transpose: PitchTranspose(semitones: 3), isTransposeEnabled: true)
+                == "トランスポーズを無効にする（ピッチシフトをバイパス）"
+        )
+        #expect(
+            TransposeControlView.toggleHelpText(transpose: .zero, isTransposeEnabled: false)
+                == "トランスポーズを有効にする（0 半音のままピッチシフト処理を維持）"
+        )
+        #expect(
+            TransposeControlView.toggleHelpText(transpose: PitchTranspose(semitones: -2), isTransposeEnabled: false)
+                == "トランスポーズを有効にする（-2 半音を適用）"
+        )
+    }
 }
 
 // MARK: - Test Doubles

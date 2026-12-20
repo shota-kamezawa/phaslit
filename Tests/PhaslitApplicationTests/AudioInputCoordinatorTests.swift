@@ -146,14 +146,22 @@ struct AudioInputCoordinatorTests {
         #expect(fileBackend.recordedRates == [0.75])
 
         coordinator.setFilePitchTranspose(PitchTranspose(semitones: -4))
+        coordinator.setFilePitchTransposeEnabled(true)
         #expect(coordinator.fileEngine.pitchTranspose == PitchTranspose(semitones: -4))
+        #expect(coordinator.fileEngine.isPitchTransposeEnabled)
         #expect(fileBackend.recordedTransposes == [PitchTranspose(semitones: -4)])
+        #expect(fileBackend.recordedTransposeEnabled == [true])
         #expect(coordinator.liveEngine.pitchTranspose == .zero)
+        #expect(!coordinator.liveEngine.isPitchTransposeEnabled)
 
         coordinator.setLivePitchTranspose(PitchTranspose(semitones: 3))
+        coordinator.setLivePitchTransposeEnabled(true)
         #expect(coordinator.liveEngine.pitchTranspose == PitchTranspose(semitones: 3))
+        #expect(coordinator.liveEngine.isPitchTransposeEnabled)
         #expect(liveBackend.recordedTransposes == [PitchTranspose(semitones: 3)])
+        #expect(liveBackend.recordedTransposeEnabled == [true])
         #expect(coordinator.fileEngine.pitchTranspose == PitchTranspose(semitones: -4))
+        #expect(coordinator.fileEngine.isPitchTransposeEnabled)
 
         let loopRange = try AudioFileLoopRange(start: 1.0, end: 5.0, fileDuration: metadata.duration)
         try coordinator.setFileLoopRange(loopRange)
@@ -284,7 +292,9 @@ private final class MockCoordinatorLiveSession: AudioPassthroughSession, @unchec
 private final class MockCoordinatorLiveBackend: AudioPassthroughBackend, @unchecked Sendable {
     private let lock = NSLock()
     private var _dspConfiguration: DSPConfiguration = .standard
+    private var _isPitchTransposeEnabled = false
     private var _pitchTranspose: PitchTranspose = .zero
+    private var _recordedTransposeEnabled: [Bool] = []
     private var _recordedTransposes: [PitchTranspose] = []
     private var _createdSessions: [MockCoordinatorLiveSession] = []
 
@@ -294,10 +304,22 @@ private final class MockCoordinatorLiveBackend: AudioPassthroughBackend, @unchec
         return _dspConfiguration
     }
 
+    var isPitchTransposeEnabled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return _isPitchTransposeEnabled
+    }
+
     var pitchTranspose: PitchTranspose {
         lock.lock()
         defer { lock.unlock() }
         return _pitchTranspose
+    }
+
+    var recordedTransposeEnabled: [Bool] {
+        lock.lock()
+        defer { lock.unlock() }
+        return _recordedTransposeEnabled
     }
 
     var recordedTransposes: [PitchTranspose] {
@@ -309,6 +331,13 @@ private final class MockCoordinatorLiveBackend: AudioPassthroughBackend, @unchec
     func updateDSPConfiguration(_ configuration: DSPConfiguration) {
         lock.lock()
         _dspConfiguration = configuration
+        lock.unlock()
+    }
+
+    func setPitchTransposeEnabled(_ enabled: Bool) {
+        lock.lock()
+        _isPitchTransposeEnabled = enabled
+        _recordedTransposeEnabled.append(enabled)
         lock.unlock()
     }
 

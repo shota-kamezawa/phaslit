@@ -156,6 +156,10 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
         pitchShiftControlStore.transpose
     }
 
+    package var isPitchTransposeEnabled: Bool {
+        !pitchShiftControlStore.isBypassed
+    }
+
     package convenience init(
         dspConfiguration: DSPConfiguration = DSPConfiguration(),
         spectralProcessor: (any StereoSpectralProcessor)? = nil,
@@ -236,6 +240,10 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
 
     package func setPitchTranspose(_ transpose: PitchTranspose) {
         pitchShiftControlStore.store(transpose)
+    }
+
+    package func setPitchTransposeEnabled(_ enabled: Bool) {
+        pitchShiftControlStore.setBypassed(!enabled)
     }
 
     func makeSpectralProcessor(
