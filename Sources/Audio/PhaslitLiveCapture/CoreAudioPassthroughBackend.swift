@@ -19,6 +19,9 @@ internal struct PassthroughRenderContext {
     let scratch: Unmanaged<StereoRenderScratch>
     let pitchShiftStage: Unmanaged<RealtimePitchShiftStage>
     let pitchShiftControl: UnsafePointer<PhaslitAtomicPitchShiftControl>
+    let playbackVolumeControl: UnsafePointer<PhaslitAtomicPlaybackVolume>
+    var playbackVolumeParameters: PlaybackVolumeParameters
+    var playbackGainSmoother: PlaybackGainSmoother
     let latencySnapshot: UnsafeMutablePointer<PhaslitAtomicLatencySnapshot>
 }
 
@@ -35,25 +38,33 @@ internal let passthroughIOProc: AudioDeviceIOProc = {
         observedGeneration: &context.pointee.observedPipelineGeneration,
         declickState: &context.pointee.declickState
     )
+    if let latestVolume = PlaybackVolumeStore.tryLoadRealtime(from: context.pointee.playbackVolumeControl) {
+        context.pointee.playbackVolumeParameters = latestVolume
+    }
     let layout = context.pointee.layout
     let activePipeline = context.pointee.activePipeline
     let scratch = context.pointee.scratch
     let pitchShiftStage = context.pointee.pitchShiftStage
     let pitchShiftControl = context.pointee.pitchShiftControl
+    let playbackVolume = context.pointee.playbackVolumeParameters
     let routedFrames = withUnsafeMutablePointer(to: &context.pointee.declickState) { declickPointer in
-        activePipeline._withUnsafeGuaranteedRef { pipeline in
-            scratch._withUnsafeGuaranteedRef { scratchRef in
-                pitchShiftStage._withUnsafeGuaranteedRef { pitchStageRef in
-                    AudioBufferRouter.routeWithPipeline(
-                        input: inInputData,
-                        output: outOutputData,
-                        layout: layout,
-                        pipeline: pipeline,
-                        scratch: scratchRef,
-                        declickState: declickPointer,
-                        pitchShiftStage: pitchStageRef,
-                        pitchShiftControl: pitchShiftControl
-                    )
+        withUnsafeMutablePointer(to: &context.pointee.playbackGainSmoother) { gainSmootherPointer in
+            activePipeline._withUnsafeGuaranteedRef { pipeline in
+                scratch._withUnsafeGuaranteedRef { scratchRef in
+                    pitchShiftStage._withUnsafeGuaranteedRef { pitchStageRef in
+                        AudioBufferRouter.routeWithPipeline(
+                            input: inInputData,
+                            output: outOutputData,
+                            layout: layout,
+                            pipeline: pipeline,
+                            scratch: scratchRef,
+                            declickState: declickPointer,
+                            pitchShiftStage: pitchStageRef,
+                            pitchShiftControl: pitchShiftControl,
+                            playbackVolume: playbackVolume,
+                            playbackGainSmoother: gainSmootherPointer
+                        )
+                    }
                 }
             }
         }
@@ -145,6 +156,7 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
     private let spectralProcessorFactory: @Sendable (DSPConfiguration, Double) -> (any StereoSpectralProcessor)?
     private let hal: CoreAudioPassthroughHAL
     package let pitchShiftControlStore: PitchShiftControlStore
+    package let playbackVolumeStore: PlaybackVolumeStore
 
     package var dspConfiguration: DSPConfiguration {
         configLock.lock()
@@ -160,15 +172,21 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
         !pitchShiftControlStore.isBypassed
     }
 
+    package var playbackVolume: PlaybackVolumeParameters {
+        playbackVolumeStore.load()
+    }
+
     package convenience init(
         dspConfiguration: DSPConfiguration = DSPConfiguration(),
         spectralProcessor: (any StereoSpectralProcessor)? = nil,
-        pitchShiftControlStore: PitchShiftControlStore = PitchShiftControlStore()
+        pitchShiftControlStore: PitchShiftControlStore = PitchShiftControlStore(),
+        playbackVolumeStore: PlaybackVolumeStore = PlaybackVolumeStore()
     ) {
         self.init(
             dspConfiguration: dspConfiguration,
             spectralProcessor: spectralProcessor,
             pitchShiftControlStore: pitchShiftControlStore,
+            playbackVolumeStore: playbackVolumeStore,
             hal: .live
         )
     }
@@ -177,11 +195,13 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
         dspConfiguration: DSPConfiguration = DSPConfiguration(),
         spectralProcessor: (any StereoSpectralProcessor)? = nil,
         pitchShiftControlStore: PitchShiftControlStore = PitchShiftControlStore(),
+        playbackVolumeStore: PlaybackVolumeStore = PlaybackVolumeStore(),
         hal: CoreAudioPassthroughHAL
     ) {
         self.currentDSPConfiguration = dspConfiguration
         self.spectralProcessorFactory = { _, _ in spectralProcessor }
         self.pitchShiftControlStore = pitchShiftControlStore
+        self.playbackVolumeStore = playbackVolumeStore
         self.hal = hal
     }
 
@@ -192,7 +212,8 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
         parameterStore: SpatialParameterStore,
         smoothingFactor: Float = SpatialIsolationProcessor.defaultSmoothingFactor,
         spectrumBuffer: SpatialSpectrumBuffer? = nil,
-        pitchShiftControlStore: PitchShiftControlStore = PitchShiftControlStore()
+        pitchShiftControlStore: PitchShiftControlStore = PitchShiftControlStore(),
+        playbackVolumeStore: PlaybackVolumeStore = PlaybackVolumeStore()
     ) {
         self.init(
             dspConfiguration: dspConfiguration,
@@ -200,6 +221,7 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
             smoothingFactor: smoothingFactor,
             spectrumBuffer: spectrumBuffer,
             pitchShiftControlStore: pitchShiftControlStore,
+            playbackVolumeStore: playbackVolumeStore,
             hal: .live
         )
     }
@@ -210,6 +232,7 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
         smoothingFactor: Float = SpatialIsolationProcessor.defaultSmoothingFactor,
         spectrumBuffer: SpatialSpectrumBuffer? = nil,
         pitchShiftControlStore: PitchShiftControlStore = PitchShiftControlStore(),
+        playbackVolumeStore: PlaybackVolumeStore = PlaybackVolumeStore(),
         hal: CoreAudioPassthroughHAL
     ) {
         self.currentDSPConfiguration = dspConfiguration
@@ -229,6 +252,7 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
             )
         }
         self.pitchShiftControlStore = pitchShiftControlStore
+        self.playbackVolumeStore = playbackVolumeStore
         self.hal = hal
     }
 
@@ -244,6 +268,10 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
 
     package func setPitchTransposeEnabled(_ enabled: Bool) {
         pitchShiftControlStore.setBypassed(!enabled)
+    }
+
+    package func setPlaybackVolume(_ parameters: PlaybackVolumeParameters) {
+        playbackVolumeStore.store(parameters)
     }
 
     func makeSpectralProcessor(
@@ -381,6 +409,7 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
                 maxFrames: scratch.capacity
             )
 
+            let initialPlaybackVolume = playbackVolumeStore.load()
             let allocatedContext = UnsafeMutablePointer<PassthroughRenderContext>.allocate(capacity: 1)
             allocatedContext.initialize(
                 to: PassthroughRenderContext(
@@ -393,6 +422,12 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
                     scratch: Unmanaged.passRetained(scratch),
                     pitchShiftStage: Unmanaged.passRetained(pitchShiftStage),
                     pitchShiftControl: UnsafePointer(pitchShiftControlStore.pointer),
+                    playbackVolumeControl: UnsafePointer(playbackVolumeStore.pointer),
+                    playbackVolumeParameters: initialPlaybackVolume,
+                    playbackGainSmoother: PlaybackGainSmoother(
+                        initialGain: initialPlaybackVolume.effectiveGain,
+                        sampleRate: resolvedSampleRate
+                    ),
                     latencySnapshot: latencySnapshotBox.pointer
                 )
             )
@@ -429,6 +464,7 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
                 latencySnapshotBox: latencySnapshotBox,
                 pitchShiftControlStore: pitchShiftControlStore,
                 pitchShiftConfiguredLatencySeconds: pitchShiftStage.configuredLatencySeconds,
+                playbackVolumeStore: playbackVolumeStore,
                 pipelineSwapBox: createdPipelineSwapBox,
                 spectralProcessorFactory: spectralProcessorFactory,
                 tapID: tapID,
@@ -529,6 +565,7 @@ internal final class CoreAudioPassthroughSession: AudioPassthroughSession, @unch
     private let latencySnapshotBox: AtomicLatencySnapshotBox
     private let pitchShiftControlStore: PitchShiftControlStore
     private let pitchShiftConfiguredLatencySeconds: TimeInterval
+    private let playbackVolumeStore: PlaybackVolumeStore
     private let pipelineSwapBox: LivePipelineSwapBox
     private let spectralProcessorFactory: @Sendable (DSPConfiguration, Double) -> (any StereoSpectralProcessor)?
     private let hal: CoreAudioPassthroughHAL
@@ -549,6 +586,7 @@ internal final class CoreAudioPassthroughSession: AudioPassthroughSession, @unch
         latencySnapshotBox: AtomicLatencySnapshotBox,
         pitchShiftControlStore: PitchShiftControlStore,
         pitchShiftConfiguredLatencySeconds: TimeInterval,
+        playbackVolumeStore: PlaybackVolumeStore,
         pipelineSwapBox: LivePipelineSwapBox,
         spectralProcessorFactory: @escaping @Sendable (DSPConfiguration, Double) -> (any StereoSpectralProcessor)?,
         tapID: AudioObjectID,
@@ -563,6 +601,7 @@ internal final class CoreAudioPassthroughSession: AudioPassthroughSession, @unch
         self.latencySnapshotBox = latencySnapshotBox
         self.pitchShiftControlStore = pitchShiftControlStore
         self.pitchShiftConfiguredLatencySeconds = pitchShiftConfiguredLatencySeconds
+        self.playbackVolumeStore = playbackVolumeStore
         self.pipelineSwapBox = pipelineSwapBox
         self.spectralProcessorFactory = spectralProcessorFactory
         self.tapID = tapID

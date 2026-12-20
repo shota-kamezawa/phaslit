@@ -22,6 +22,7 @@ package final class AVAudioFilePlaybackBackend: AudioFilePlaybackBackend, @unche
     package static let defaultMaxBufferedLoopDuration: TimeInterval = 10.0
 
     let spectralProcessorFactory: @Sendable (DSPConfiguration, Double) -> (any StereoSpectralProcessor)?
+    package let playbackVolumeStore: PlaybackVolumeStore
     let manualRendering: ManualRenderingConfiguration?
     let outputDeviceProvider: @Sendable () -> AudioOutputDevice?
     let maxBufferedLoopDuration: TimeInterval
@@ -46,6 +47,7 @@ package final class AVAudioFilePlaybackBackend: AudioFilePlaybackBackend, @unche
     package init(
         dspConfiguration: DSPConfiguration = DSPConfiguration(),
         spectralProcessorFactory: @escaping @Sendable (Double) -> (any StereoSpectralProcessor)? = { _ in nil },
+        playbackVolumeStore: PlaybackVolumeStore = PlaybackVolumeStore(),
         manualRendering: ManualRenderingConfiguration? = nil,
         outputDeviceProvider: @escaping @Sendable () -> AudioOutputDevice? = {
             try? CoreAudioHAL.defaultOutputDevice()
@@ -54,6 +56,7 @@ package final class AVAudioFilePlaybackBackend: AudioFilePlaybackBackend, @unche
     ) {
         self.currentDSPConfiguration = dspConfiguration
         self.spectralProcessorFactory = { _, sampleRate in spectralProcessorFactory(sampleRate) }
+        self.playbackVolumeStore = playbackVolumeStore
         self.manualRendering = manualRendering
         self.outputDeviceProvider = outputDeviceProvider
         self.maxBufferedLoopDuration = max(0, maxBufferedLoopDuration)
@@ -64,6 +67,7 @@ package final class AVAudioFilePlaybackBackend: AudioFilePlaybackBackend, @unche
         configuredSpectralProcessorFactory:
             @escaping @Sendable (DSPConfiguration, Double) ->
             (any StereoSpectralProcessor)?,
+        playbackVolumeStore: PlaybackVolumeStore = PlaybackVolumeStore(),
         manualRendering: ManualRenderingConfiguration? = nil,
         outputDeviceProvider: @escaping @Sendable () -> AudioOutputDevice? = {
             try? CoreAudioHAL.defaultOutputDevice()
@@ -72,6 +76,7 @@ package final class AVAudioFilePlaybackBackend: AudioFilePlaybackBackend, @unche
     ) {
         self.currentDSPConfiguration = dspConfiguration
         self.spectralProcessorFactory = configuredSpectralProcessorFactory
+        self.playbackVolumeStore = playbackVolumeStore
         self.manualRendering = manualRendering
         self.outputDeviceProvider = outputDeviceProvider
         self.maxBufferedLoopDuration = max(0, maxBufferedLoopDuration)
@@ -130,6 +135,10 @@ package final class AVAudioFilePlaybackBackend: AudioFilePlaybackBackend, @unche
         lock.lock()
         defer { lock.unlock() }
         return currentDSPConfiguration
+    }
+
+    package var playbackVolume: PlaybackVolumeParameters {
+        playbackVolumeStore.load()
     }
 
     package var latencyMetrics: FilePlaybackLatencyMetrics? {
@@ -333,6 +342,10 @@ package final class AVAudioFilePlaybackBackend: AudioFilePlaybackBackend, @unche
             isPlaying: currentState.isPlaying,
             triggerDeclickIfPlaying: true
         )
+    }
+
+    package func setPlaybackVolume(_ parameters: PlaybackVolumeParameters) {
+        playbackVolumeStore.store(parameters)
     }
 
     package func setLoopRange(_ range: AudioFileLoopRange?) throws {
@@ -588,6 +601,7 @@ package final class AVAudioFilePlaybackBackend: AudioFilePlaybackBackend, @unche
             pitchTranspose: currentPitchTranspose,
             isPitchTransposeEnabled: isCurrentPitchTransposeEnabled,
             dspConfiguration: currentDSPConfiguration,
+            playbackVolumeStore: playbackVolumeStore,
             manualRendering: manualRendering,
             spectralProcessorFactory: spectralProcessorFactory,
             onConfigurationChange: { [weak self] engineID in
