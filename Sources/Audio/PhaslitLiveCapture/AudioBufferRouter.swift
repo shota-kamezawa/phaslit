@@ -117,7 +117,9 @@ package enum AudioBufferRouter {
         scratch: StereoRenderScratch,
         declickState: UnsafeMutablePointer<LivePipelineDeclickState>? = nil,
         pitchShiftStage: RealtimePitchShiftStage? = nil,
-        pitchShiftControl: UnsafePointer<PhaslitAtomicPitchShiftControl>? = nil
+        pitchShiftControl: UnsafePointer<PhaslitAtomicPitchShiftControl>? = nil,
+        playbackVolume: PlaybackVolumeParameters? = nil,
+        playbackGainSmoother: UnsafeMutablePointer<PlaybackGainSmoother>? = nil
     ) -> Int {
         guard let output else {
             return 0
@@ -187,6 +189,14 @@ package enum AudioBufferRouter {
                     outputRight: scratch.outputRight,
                     frameCount: chunk,
                     controlPointer: pitchShiftControl
+                )
+            }
+            if let playbackVolume, let playbackGainSmoother {
+                playbackGainSmoother.pointee.applyPlanar(
+                    left: scratch.outputLeft,
+                    right: scratch.outputRight,
+                    frameCount: chunk,
+                    targetGain: playbackVolume.effectiveGain
                 )
             }
             writeStereo(

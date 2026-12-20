@@ -18,7 +18,8 @@ package final class AudioFilePlaybackEngine: @unchecked Sendable {
         dspConfiguration: DSPConfiguration = DSPConfiguration(),
         parameterStore: SpatialParameterStore,
         smoothingFactor: Float = SpatialIsolationProcessor.defaultSmoothingFactor,
-        spectrumBuffer: SpatialSpectrumBuffer? = nil
+        spectrumBuffer: SpatialSpectrumBuffer? = nil,
+        playbackVolumeStore: PlaybackVolumeStore = PlaybackVolumeStore()
     ) {
         self.init(
             backend: AVAudioFilePlaybackBackend(
@@ -37,7 +38,8 @@ package final class AudioFilePlaybackEngine: @unchecked Sendable {
                         spectrumAnalyzer: analyzer,
                         fftSize: configuration.fftSize
                     )
-                }
+                },
+                playbackVolumeStore: playbackVolumeStore
             )
         )
     }
@@ -90,6 +92,11 @@ package final class AudioFilePlaybackEngine: @unchecked Sendable {
         backend.dspConfiguration
     }
 
+    /// Active preset-independent main playback volume and mute parameters.
+    package var playbackVolume: PlaybackVolumeParameters {
+        backend.playbackVolume
+    }
+
     /// Current output pipeline latency metrics, or `nil` when playback is inactive.
     package var latencyMetrics: FilePlaybackLatencyMetrics? {
         backend.latencyMetrics
@@ -135,6 +142,11 @@ package final class AudioFilePlaybackEngine: @unchecked Sendable {
     /// Enables or disables pitch transposition while preserving the configured semitone offset.
     package func setPitchTransposeEnabled(_ enabled: Bool) {
         backend.setPitchTransposeEnabled(enabled)
+    }
+
+    /// Updates main playback volume and mute state lock-free without restarting playback.
+    package func setPlaybackVolume(_ parameters: PlaybackVolumeParameters) {
+        backend.setPlaybackVolume(parameters)
     }
 
     /// Applies or clears (`nil`) the active A-B loop interval.

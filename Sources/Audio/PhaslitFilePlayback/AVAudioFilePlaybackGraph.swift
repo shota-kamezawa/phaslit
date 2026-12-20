@@ -48,6 +48,7 @@ struct AVAudioFilePlaybackGraph {
         pitchTranspose: PitchTranspose,
         isPitchTransposeEnabled: Bool,
         dspConfiguration: DSPConfiguration,
+        playbackVolumeStore: PlaybackVolumeStore,
         manualRendering: ManualRenderingConfiguration?,
         spectralProcessorFactory: @escaping @Sendable (DSPConfiguration, Double) -> (any StereoSpectralProcessor)?,
         onConfigurationChange: @escaping @Sendable (ObjectIdentifier) -> Void
@@ -81,7 +82,8 @@ struct AVAudioFilePlaybackGraph {
             dspConfiguration: dspConfiguration,
             spectralProcessorFactory: { sampleRate in
                 spectralProcessorFactory(dspConfiguration, sampleRate)
-            }
+            },
+            playbackVolumeStore: playbackVolumeStore
         )
 
         engine.attach(player)

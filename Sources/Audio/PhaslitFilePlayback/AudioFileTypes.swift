@@ -487,6 +487,8 @@ package protocol AudioFilePlaybackBackend: AnyObject, Sendable {
     var loopRange: AudioFileLoopRange? { get }
     /// Active STFT / DSP configuration used by the playback graph.
     var dspConfiguration: DSPConfiguration { get }
+    /// Active preset-independent main playback volume and mute parameters.
+    var playbackVolume: PlaybackVolumeParameters { get }
     /// Current output pipeline latency metrics, or `nil` when playback is inactive.
     var latencyMetrics: FilePlaybackLatencyMetrics? { get }
 
@@ -504,6 +506,8 @@ package protocol AudioFilePlaybackBackend: AnyObject, Sendable {
     func setPitchTranspose(_ transpose: PitchTranspose)
     /// Enables or disables pitch transposition while preserving the configured semitone offset.
     func setPitchTransposeEnabled(_ enabled: Bool)
+    /// Updates main playback volume and mute state lock-free without restarting playback.
+    func setPlaybackVolume(_ parameters: PlaybackVolumeParameters)
     /// Applies or clears (`nil`) the active A-B loop interval.
     func setLoopRange(_ range: AudioFileLoopRange?) throws
     /// Updates the STFT / DSP configuration and reinitializes the audio graph safely if active.
@@ -527,6 +531,10 @@ extension AudioFilePlaybackBackend {
         DSPConfiguration()
     }
 
+    package var playbackVolume: PlaybackVolumeParameters {
+        PlaybackVolumeParameters()
+    }
+
     package var latencyMetrics: FilePlaybackLatencyMetrics? {
         nil
     }
@@ -534,6 +542,8 @@ extension AudioFilePlaybackBackend {
     package func setPitchTranspose(_ transpose: PitchTranspose) {}
 
     package func setPitchTransposeEnabled(_ enabled: Bool) {}
+
+    package func setPlaybackVolume(_ parameters: PlaybackVolumeParameters) {}
 
     package func updateDSPConfiguration(_ configuration: DSPConfiguration) throws {}
 }
