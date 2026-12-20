@@ -36,15 +36,17 @@ struct TransposeControlView: View {
     var body: some View {
         let formattedValue = PhaslitViewModel.formatPitchTranspose(transpose)
 
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
                 Toggle(isOn: enabledBinding) {
                     Label("トランスポーズ", systemImage: "tuningfork")
                         .font(.caption.weight(.medium))
                         .foregroundStyle(isTransposeEnabled ? .primary : .secondary)
+                        .lineLimit(1)
                 }
                 .toggleStyle(.switch)
                 .controlSize(.mini)
+                .fixedSize(horizontal: true, vertical: false)
                 .disabled(!isEnabled)
                 .help(Self.toggleHelpText(transpose: transpose, isTransposeEnabled: isTransposeEnabled))
                 .accessibilityLabel("トランスポーズの有効／無効")
