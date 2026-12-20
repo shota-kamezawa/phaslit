@@ -277,29 +277,6 @@ void phaslit_atomic_pipeline_slot_acknowledge(PhaslitAtomicPipelineSlot *slot, u
 
 uint64_t phaslit_atomic_pipeline_slot_acknowledged_generation(const PhaslitAtomicPipelineSlot *slot);
 
-#define PHASLIT_PLAYBACK_VOLUME_FLAG_MUTED (1U << 0)
-
-/// Wait-free seqlock-protected playback volume control block backed by C11 atomics.
-///
-/// Writers serialize externally (on non-real-time threads) and publish main playback gain
-/// and mute state atomically using release ordering. Real-time audio readers perform a single
-/// wait-free, lock-free acquire check without spinning or allocating.
-typedef struct {
-    _Atomic uint64_t sequence;
-    _Atomic uint32_t gain_bits;
-    _Atomic uint32_t flags;
-} PhaslitAtomicPlaybackVolume;
-
-void phaslit_atomic_playback_volume_init(PhaslitAtomicPlaybackVolume *volume, float gain, uint32_t flags);
-
-void phaslit_atomic_playback_volume_store(PhaslitAtomicPlaybackVolume *volume, float gain, uint32_t flags);
-
-bool phaslit_atomic_playback_volume_try_load(
-    const PhaslitAtomicPlaybackVolume *volume,
-    float *out_gain,
-    uint32_t *out_flags
-);
-
 #ifdef __cplusplus
 }
 #endif
