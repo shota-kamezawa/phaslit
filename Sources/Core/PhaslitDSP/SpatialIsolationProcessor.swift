@@ -51,6 +51,7 @@ public final class SpatialIsolationProcessor: StereoSpectralProcessor, @unchecke
     private var smoothedLPFMix: Float
     private var smoothedLogHPFFrequency: Float
     private var smoothedLogLPFFrequency: Float
+    private var smoothedMakeupGain: Float
 
     /// Creates a new spatial isolation processor.
     ///
@@ -100,6 +101,7 @@ public final class SpatialIsolationProcessor: StereoSpectralProcessor, @unchecke
         self.smoothedLPFMix = initial.lpfEnabled ? 1.0 : 0.0
         self.smoothedLogHPFFrequency = log(initial.hpfFrequencyHz)
         self.smoothedLogLPFFrequency = log(initial.lpfFrequencyHz)
+        self.smoothedMakeupGain = Self.linearGain(fromDb: initial.makeupGainDb)
     }
 
     /// Returns the most recently published parameters (for UI / control inspection).
@@ -134,8 +136,19 @@ public final class SpatialIsolationProcessor: StereoSpectralProcessor, @unchecke
         smoothedLPFMix = latest.lpfEnabled ? 1.0 : 0.0
         smoothedLogHPFFrequency = log(latest.hpfFrequencyHz)
         smoothedLogLPFFrequency = log(latest.lpfFrequencyHz)
+        smoothedMakeupGain = Self.linearGain(fromDb: latest.makeupGainDb)
         covarianceEstimator.reset()
         spectrumAnalyzer?.reset()
+    }
+
+    /// Converts a non-negative makeup gain in decibels (`[0.0, 12.0]`) to a linear multiplier.
+    @inline(__always)
+    public static func linearGain(fromDb db: Float) -> Float {
+        guard db.isFinite, db > 0.0 else {
+            return 1.0
+        }
+        let clampedDb = min(db, SpatialParameters.makeupGainRange.upperBound)
+        return pow(10.0, clampedDb / 20.0)
     }
 
     /// Evaluates the zero-phase 4th-order Butterworth high-pass magnitude response (24 dB/oct).
@@ -197,8 +210,8 @@ public final class SpatialIsolationProcessor: StereoSpectralProcessor, @unchecke
         return gain
     }
 
-    /// Applies spatial soft masking, frequency band masking, mono monitoring, and bypass crossfading
-    /// in place on one STFT frame.
+    /// Applies spatial soft masking, frequency band masking, mono monitoring, wet-path makeup gain,
+    /// and bypass crossfading in place on one STFT frame.
     ///
     /// Executes with zero heap allocations, zero locks, and zero ARC traffic.
     public func processSpectrum(_ spectrum: StereoSpectrumBuffers) {
@@ -264,11 +277,14 @@ public final class SpatialIsolationProcessor: StereoSpectralProcessor, @unchecke
             alpha: alpha
         )
 
-        // Exact passthrough fast path once fully bypassed or completely dry.
+        let targetMakeupGain = Self.linearGain(fromDb: targetParameters.makeupGainDb)
+        smoothedMakeupGain = Self.smooth(current: smoothedMakeupGain, target: targetMakeupGain, alpha: alpha)
+
+        // Exact passthrough fast path once fully bypassed or completely dry with unity makeup gain.
         if smoothedBypassMix >= 1.0 {
             return
         }
-        if smoothedDepth <= 0.0 && smoothedMonoMix <= 0.0 {
+        if smoothedDepth <= 0.0 && smoothedMonoMix <= 0.0 && smoothedMakeupGain <= 1.0 {
             return
         }
 
@@ -286,6 +302,7 @@ public final class SpatialIsolationProcessor: StereoSpectralProcessor, @unchecke
         let isolateWeight = 1.0 - cutWeight
         let monoMix = smoothedMonoMix
         let halfMonoMix = monoMix * 0.5
+        let makeupGain = smoothedMakeupGain
         let bypassMix = smoothedBypassMix
         let activeMix = 1.0 - bypassMix
 
@@ -384,6 +401,14 @@ public final class SpatialIsolationProcessor: StereoSpectralProcessor, @unchecke
                 procLIm += shiftIm
                 procRRe -= shiftRe
                 procRIm -= shiftIm
+            }
+
+            // Apply makeup gain strictly to the wet signal before bypass crossfading.
+            if makeupGain != 1.0 {
+                procLRe *= makeupGain
+                procLIm *= makeupGain
+                procRRe *= makeupGain
+                procRIm *= makeupGain
             }
 
             if bypassMix > 0.0 {

@@ -901,6 +901,102 @@ struct AudioBufferRouterTests {
             }
         }
     }
+
+    @Test("routeWithPipeline applies wet makeup gain, restores 0 dB on bypass, and limits overs")
+    func routeWithPipelineMakeupGainAndClipProtection() throws {
+        let store = SpatialParameterStore(
+            initial: SpatialParameters(
+                pan: 0.0,
+                width: 0.4,
+                mode: .isolate,
+                depth: 1.0,
+                bypass: false,
+                makeupGainDb: 0.0
+            )
+        )
+        let processor = SpatialIsolationProcessor(parameterStore: store, smoothingFactor: 1.0)
+        let pipeline = try StereoSTFTPipeline(
+            configuration: DSPConfiguration(fftSize: 2048, hopSize: 512),
+            spectralProcessor: processor
+        )
+        let scratch = StereoRenderScratch(capacity: 4096)
+        let layout = PassthroughLayout(
+            inputBufferOffset: 0,
+            inputBufferCount: 1,
+            inputIsNonInterleaved: false,
+            inputChannelsPerFrame: 2,
+            outputIsNonInterleaved: false,
+            outputChannelsPerFrame: 2
+        )
+
+        let sampleRate = 48_000.0
+        let blockFrames = 512
+        var sampleCursor = 0
+
+        func runPhase(blocks: Int, amplitude: Float) -> (left: [Float], right: [Float]) {
+            var outLeft: [Float] = []
+            var outRight: [Float] = []
+            outLeft.reserveCapacity(blocks * blockFrames)
+            outRight.reserveCapacity(blocks * blockFrames)
+
+            for _ in 0..<blocks {
+                var interleavedIn = [Float](repeating: 0, count: blockFrames * 2)
+                for frame in 0..<blockFrames {
+                    let t = Double(sampleCursor + frame) / sampleRate
+                    let tone = amplitude * Float(sin(2.0 * Double.pi * 1_000.0 * t))
+                    interleavedIn[frame * 2] = tone
+                    interleavedIn[frame * 2 + 1] = tone
+                }
+                sampleCursor += blockFrames
+
+                let outInit = [Float](repeating: 0, count: blockFrames * 2)
+                withAudioBufferList(buffers: [(channels: 2, samples: interleavedIn)]) { inputList in
+                    withMutableAudioBufferList(buffers: [(channels: 2, samples: outInit)]) { outputList, extract in
+                        AudioBufferRouter.routeWithPipeline(
+                            input: inputList,
+                            output: outputList,
+                            layout: layout,
+                            pipeline: pipeline,
+                            scratch: scratch
+                        )
+                        let routed = extract()[0]
+                        for frame in 0..<blockFrames {
+                            outLeft.append(routed[frame * 2])
+                            outRight.append(routed[frame * 2 + 1])
+                        }
+                    }
+                }
+            }
+            return (outLeft, outRight)
+        }
+
+        let tailCount = 4_096
+        let phase0 = runPhase(blocks: 20, amplitude: 0.1)
+        let rms0 = rms(phase0.left[(phase0.left.count - tailCount)...])
+
+        store.update { $0.makeupGainDb = 6.0 }
+        let phase6 = runPhase(blocks: 20, amplitude: 0.1)
+        let rms6 = rms(phase6.left[(phase6.left.count - tailCount)...])
+        let expectedRatio6 = SpatialIsolationProcessor.linearGain(fromDb: 6.0)
+        #expect(rms0 > 0.05)
+        #expect(abs((rms6 / rms0) - expectedRatio6) < 0.03)
+
+        store.update {
+            $0.bypass = true
+            $0.makeupGainDb = 12.0
+        }
+        let phaseBypass = runPhase(blocks: 20, amplitude: 0.1)
+        let rmsBypass = rms(phaseBypass.left[(phaseBypass.left.count - tailCount)...])
+        #expect(abs((rmsBypass / rms0) - 1.0) < 0.02)
+
+        store.update {
+            $0.bypass = false
+            $0.makeupGainDb = 12.0
+        }
+        let phaseHot = runPhase(blocks: 20, amplitude: 0.85)
+        #expect(phaseHot.left.allSatisfy { $0.isFinite && abs($0) <= 1.0 })
+        #expect(phaseHot.right.allSatisfy { $0.isFinite && abs($0) <= 1.0 })
+    }
 }
 
 private func rms(_ samples: ArraySlice<Float>) -> Float {

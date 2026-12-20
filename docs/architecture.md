@@ -76,7 +76,7 @@ flowchart TB
 | ファイル再生 | `PhaslitFilePlayback` | `AudioFilePlaybackEngine`, `AVAudioFilePlaybackBackend`, `SpatialIsolationAudioUnit`（調整: `FilePlaybackController`） | `PhaslitFilePlaybackTests` |
 | 入力モニター | `PhaslitInputMonitor` | `InputMonitorAudioEngine`, `CoreAudioInputMonitorBackend`, `InputMonitorControlStore`（調整: `InputMonitorViewModel`） | `PhaslitInputMonitorTests`, `PhaslitApplicationTests` |
 | 共通 HAL | `PhaslitCoreAudioHAL` | `CoreAudioHAL`, `AggregateDeviceConfiguration`, `AudioLatencyMetrics` | `PhaslitCoreAudioHALTests` |
-| DSP・2D スペクトル解析 | `PhaslitDSP`, `CPhaslitAtomics` | `StereoSTFTPipeline`, `SpatialIsolationProcessor`, `SpatialSpectrumAnalyzer`, `SpatialParameterStore`, `SpatialSpectrumBuffer` | `PhaslitDSPTests` |
+| DSP・2D スペクトル解析 | `PhaslitDSP`, `CPhaslitAtomics` | `StereoSTFTPipeline`, `SpatialIsolationProcessor`, `StereoClipProtector`, `SpatialSpectrumAnalyzer`, `SpatialParameterStore`, `SpatialSpectrumBuffer` | `PhaslitDSPTests` |
 | プリセット・設定永続化 | `PhaslitApplication` | `PhaslitViewModel`, `AudioInputCoordinator`, `SpatialPresetController`, `UserDefaultsSettingsStore`, `PersistedAppSettings` | `PhaslitApplicationTests` |
 | UI・メニューバー | `PhaslitApp` | `PhaslitApp`, `AppDelegate`, `ContentView`, `MenuBarMenuContentView`（常駐制御: `AppLifecycleController`） | `PhaslitAppTests`, `PhaslitApplicationTests` |
 | オフライン解析 CLI | `PhaslitBenchmark` | `PhaslitAnalyzeCommand`, `OfflineDSPAnalyzer`, `CLIOptions`（製品名: `phaslit-analyze`） | `PhaslitBenchmarkTests` |
@@ -85,7 +85,7 @@ flowchart TB
 
 ### 1. リアルタイム音声スレッド境界
 
-- Core Audio IOProc、`SpatialIsolationAudioUnit` のレンダーブロック、`StereoSTFTPipeline.process`、`SpatialIsolationProcessor.processSpectrum`、`RealtimePitchShiftStage.process` は **ゼロアロケーション・ゼロロック・ゼロ Swift ARC トラフィック** で実行する。作業バッファ・FFT セットアップ・共分散状態・ピッチシフト AU はすべて初期化時に事前確保する。
+- Core Audio IOProc、`SpatialIsolationAudioUnit` のレンダーブロック、`StereoSTFTPipeline.process`、`StereoClipProtector.process`、`SpatialIsolationProcessor.processSpectrum`、`RealtimePitchShiftStage.process` は **ゼロアロケーション・ゼロロック・ゼロ Swift ARC トラフィック** で実行する。作業バッファ・FFT セットアップ・共分散状態・ピッチシフト AU はすべて初期化時に事前確保する。
 - UI / 制御スレッドと音声スレッド間の受け渡しは `CPhaslitAtomics` の C11 アトミックプリミティブ経由の wait-free 経路のみを使用する。
   - Seqlock: `SpatialParameterStore`（DSP パラメータ）、`PitchShiftControlStore`（ライブピッチシフト制御）、`InputMonitorControlStore`（モニター制御）、`LivePipelineSwapBox`（ライブ STFT パイプライン差し替え）、遅延・入力レベルスナップショット
   - SPSC トリプルバッファ: `SpatialSpectrumBuffer`（2D スペクトルフレーム）
@@ -110,3 +110,4 @@ flowchart TB
 - **ステレオ共分散推定とコヒーレンス分解**: 各周波数ビンで時間（EMA）＋周波数（隣接 3 ビン）平滑化したステレオ共分散 `(phiLL, phiRR, Re(phiLR))` から同相コヒーレンス `gamma` を算出し、定電力パン推定位置の相関成分と硬 L/R（`-1.0` / `+1.0`）の無相関成分へ分解する。
 - **MMSE Wiener ゲインと空間ソフトマスク**: ガウス型空間ソフトマスク（Isolate / Cut・Width・Depth）と per-hop 1-pole パラメータ平滑化によりチャネル独立の MMSE Wiener ゲイン `(gL, gR)` を適用し、ミュージカルノイズやジッパーノイズを抑制する。
 - **ゼロ位相帯域フィルタ**: 4 次 Butterworth（24 dB/oct）の周波数領域ゼロ位相マグニチュード応答（HPF / LPF）をマスクへ乗算する。
+- **メイクアップゲイン・クリップ保護**: Wet 側（`Bypass` 内側）へ per-hop 平滑化メイクアップゲイン（`0〜+12 dB`）を乗算し、時間領域出力段のゼロ遅延ステレオリンク型ピークリミッター（`StereoClipProtector`、`0 dBFS` 以下はビット完全透過）で超過ピークを抑制する。

@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+
 @testable import PhaslitDSP
 
 @Suite("SpatialParameterStore Tests")
@@ -17,6 +18,7 @@ struct SpatialParameterStoreTests {
         #expect(params.hpfFrequencyHz == SpatialParameters.defaultHPFFrequencyHz)
         #expect(!params.lpfEnabled)
         #expect(params.lpfFrequencyHz == SpatialParameters.defaultLPFFrequencyHz)
+        #expect(params.makeupGainDb == SpatialParameters.defaultMakeupGainDb)
     }
 
     @Test("Out-of-range and non-finite parameters are safely sanitized")
@@ -29,7 +31,8 @@ struct SpatialParameterStoreTests {
             hpfEnabled: true,
             hpfFrequencyHz: 1.0,
             lpfEnabled: true,
-            lpfFrequencyHz: -100.0
+            lpfFrequencyHz: -100.0,
+            makeupGainDb: -6.0
         )
         #expect(clampedLow.pan == SpatialParameters.panRange.lowerBound)
         #expect(clampedLow.width == SpatialParameters.widthRange.lowerBound)
@@ -39,6 +42,7 @@ struct SpatialParameterStoreTests {
         #expect(clampedLow.hpfFrequencyHz == SpatialParameters.frequencyRange.lowerBound)
         #expect(clampedLow.lpfEnabled)
         #expect(clampedLow.lpfFrequencyHz == SpatialParameters.frequencyRange.lowerBound)
+        #expect(clampedLow.makeupGainDb == SpatialParameters.makeupGainRange.lowerBound)
 
         let clampedHigh = SpatialParameters(
             pan: 10.0,
@@ -46,26 +50,30 @@ struct SpatialParameterStoreTests {
             mode: .isolate,
             depth: 4.0,
             hpfFrequencyHz: 48_000.0,
-            lpfFrequencyHz: 96_000.0
+            lpfFrequencyHz: 96_000.0,
+            makeupGainDb: 24.0
         )
         #expect(clampedHigh.pan == SpatialParameters.panRange.upperBound)
         #expect(clampedHigh.width == SpatialParameters.widthRange.upperBound)
         #expect(clampedHigh.depth == SpatialParameters.depthRange.upperBound)
         #expect(clampedHigh.hpfFrequencyHz == SpatialParameters.frequencyRange.upperBound)
         #expect(clampedHigh.lpfFrequencyHz == SpatialParameters.frequencyRange.upperBound)
+        #expect(clampedHigh.makeupGainDb == SpatialParameters.makeupGainRange.upperBound)
 
         let nonFinite = SpatialParameters(
             pan: .nan,
             width: .infinity,
             depth: -.infinity,
             hpfFrequencyHz: .nan,
-            lpfFrequencyHz: .infinity
+            lpfFrequencyHz: .infinity,
+            makeupGainDb: .nan
         )
         #expect(nonFinite.pan == SpatialParameters.defaultPan)
         #expect(nonFinite.width == SpatialParameters.defaultWidth)
         #expect(nonFinite.depth == SpatialParameters.defaultDepth)
         #expect(nonFinite.hpfFrequencyHz == SpatialParameters.defaultHPFFrequencyHz)
         #expect(nonFinite.lpfFrequencyHz == SpatialParameters.defaultLPFFrequencyHz)
+        #expect(nonFinite.makeupGainDb == SpatialParameters.defaultMakeupGainDb)
 
         var mutated = SpatialParameters()
         mutated.pan = .infinity
@@ -73,11 +81,13 @@ struct SpatialParameterStoreTests {
         mutated.depth = 2.0
         mutated.hpfFrequencyHz = -.infinity
         mutated.lpfFrequencyHz = 30_000.0
+        mutated.makeupGainDb = .infinity
         #expect(mutated.pan == SpatialParameters.defaultPan)
         #expect(mutated.width == SpatialParameters.widthRange.lowerBound)
         #expect(mutated.depth == SpatialParameters.depthRange.upperBound)
         #expect(mutated.hpfFrequencyHz == SpatialParameters.defaultHPFFrequencyHz)
         #expect(mutated.lpfFrequencyHz == SpatialParameters.frequencyRange.upperBound)
+        #expect(mutated.makeupGainDb == SpatialParameters.defaultMakeupGainDb)
     }
 
     @Test("Store and wait-free realtime load round-trip all fields accurately")
@@ -95,7 +105,8 @@ struct SpatialParameterStoreTests {
                 hpfEnabled: false,
                 hpfFrequencyHz: 20.0,
                 lpfEnabled: false,
-                lpfFrequencyHz: 20_000.0
+                lpfFrequencyHz: 20_000.0,
+                makeupGainDb: 0.0
             ),
             SpatialParameters(
                 pan: -0.5,
@@ -107,7 +118,8 @@ struct SpatialParameterStoreTests {
                 hpfEnabled: true,
                 hpfFrequencyHz: 120.0,
                 lpfEnabled: false,
-                lpfFrequencyHz: 8_500.0
+                lpfFrequencyHz: 8_500.0,
+                makeupGainDb: 3.5
             ),
             SpatialParameters(
                 pan: 0.25,
@@ -119,7 +131,8 @@ struct SpatialParameterStoreTests {
                 hpfEnabled: false,
                 hpfFrequencyHz: 350.0,
                 lpfEnabled: true,
-                lpfFrequencyHz: 4_200.0
+                lpfFrequencyHz: 4_200.0,
+                makeupGainDb: 6.0
             ),
             SpatialParameters(
                 pan: 1.0,
@@ -131,7 +144,8 @@ struct SpatialParameterStoreTests {
                 hpfEnabled: true,
                 hpfFrequencyHz: 1_500.0,
                 lpfEnabled: true,
-                lpfFrequencyHz: 6_000.0
+                lpfFrequencyHz: 6_000.0,
+                makeupGainDb: 12.0
             ),
         ]
 
@@ -149,6 +163,7 @@ struct SpatialParameterStoreTests {
             params.hpfFrequencyHz = 240.0
             params.lpfEnabled = true
             params.lpfFrequencyHz = 9_600.0
+            params.makeupGainDb = 4.5
         }
         #expect(updated.pan == -0.25)
         #expect(updated.mode == .isolate)
@@ -157,6 +172,7 @@ struct SpatialParameterStoreTests {
         #expect(updated.hpfFrequencyHz == 240.0)
         #expect(updated.lpfEnabled)
         #expect(updated.lpfFrequencyHz == 9_600.0)
+        #expect(updated.makeupGainDb == 4.5)
         #expect(store.tryLoadRealtime() == updated)
     }
 
@@ -172,7 +188,8 @@ struct SpatialParameterStoreTests {
             hpfEnabled: true,
             hpfFrequencyHz: 180.0,
             lpfEnabled: false,
-            lpfFrequencyHz: 16_000.0
+            lpfFrequencyHz: 16_000.0,
+            makeupGainDb: 2.0
         )
         let profileB = SpatialParameters(
             pan: 0.75,
@@ -184,7 +201,8 @@ struct SpatialParameterStoreTests {
             hpfEnabled: false,
             hpfFrequencyHz: 45.0,
             lpfEnabled: true,
-            lpfFrequencyHz: 3_200.0
+            lpfFrequencyHz: 3_200.0,
+            makeupGainDb: 9.5
         )
 
         let store = SpatialParameterStore(initial: profileA)
@@ -231,7 +249,8 @@ struct SpatialParameterStoreTests {
             hpfEnabled: true,
             hpfFrequencyHz: 180.0,
             lpfEnabled: true,
-            lpfFrequencyHz: 7_500.0
+            lpfFrequencyHz: 7_500.0,
+            makeupGainDb: 6.25
         )
 
         let data = try JSONEncoder().encode(original)
@@ -253,7 +272,8 @@ struct SpatialParameterStoreTests {
                 "hpfEnabled": true,
                 "hpfFrequencyHz": 5.0,
                 "lpfEnabled": true,
-                "lpfFrequencyHz": 99000.0
+                "lpfFrequencyHz": 99000.0,
+                "makeupGainDb": 18.0
             }
             """.utf8
         )
@@ -268,6 +288,26 @@ struct SpatialParameterStoreTests {
         #expect(sanitized.hpfFrequencyHz == SpatialParameters.frequencyRange.lowerBound)
         #expect(sanitized.lpfEnabled)
         #expect(sanitized.lpfFrequencyHz == SpatialParameters.frequencyRange.upperBound)
+        #expect(sanitized.makeupGainDb == SpatialParameters.makeupGainRange.upperBound)
+
+        let legacyMissingMakeupGainJSON = Data(
+            """
+            {
+                "pan": -0.2,
+                "width": 0.4,
+                "mode": "isolate",
+                "depth": 1.0,
+                "monoMonitor": false,
+                "bypass": false,
+                "hpfEnabled": false,
+                "hpfFrequencyHz": 80.0,
+                "lpfEnabled": false,
+                "lpfFrequencyHz": 12000.0
+            }
+            """.utf8
+        )
+        let legacyDecoded = try JSONDecoder().decode(SpatialParameters.self, from: legacyMissingMakeupGainJSON)
+        #expect(legacyDecoded.makeupGainDb == SpatialParameters.defaultMakeupGainDb)
 
         let partialAndCorruptTypesJSON = Data(
             """
@@ -276,7 +316,8 @@ struct SpatialParameterStoreTests {
                 "width": 1e308,
                 "depth": 0.4,
                 "monoMonitor": "yes",
-                "hpfFrequencyHz": null
+                "hpfFrequencyHz": null,
+                "makeupGainDb": "loud"
             }
             """.utf8
         )
@@ -291,6 +332,7 @@ struct SpatialParameterStoreTests {
         #expect(recovered.hpfFrequencyHz == SpatialParameters.defaultHPFFrequencyHz)
         #expect(!recovered.lpfEnabled)
         #expect(recovered.lpfFrequencyHz == SpatialParameters.defaultLPFFrequencyHz)
+        #expect(recovered.makeupGainDb == SpatialParameters.defaultMakeupGainDb)
     }
 
     @Test("Preset normalization, application, and audio-setting matching ignore bypass cleanly")
@@ -305,11 +347,28 @@ struct SpatialParameterStoreTests {
             hpfEnabled: true,
             hpfFrequencyHz: 150.0,
             lpfEnabled: false,
-            lpfFrequencyHz: 12_000.0
+            lpfFrequencyHz: 12_000.0,
+            makeupGainDb: 3.0
         )
         let normalized = active.normalizedForPreset
         #expect(!normalized.bypass)
+        #expect(normalized.makeupGainDb == 3.0)
         #expect(active.matchesAudioSettings(of: normalized))
+
+        let differentGain = SpatialParameters(
+            pan: 0.0,
+            width: 0.3,
+            mode: .isolate,
+            depth: 1.0,
+            monoMonitor: false,
+            bypass: true,
+            hpfEnabled: true,
+            hpfFrequencyHz: 150.0,
+            lpfEnabled: false,
+            lpfFrequencyHz: 12_000.0,
+            makeupGainDb: 6.0
+        )
+        #expect(!active.matchesAudioSettings(of: differentGain))
 
         let presetParams = SpatialParameters(
             pan: -0.65,
@@ -321,7 +380,8 @@ struct SpatialParameterStoreTests {
             hpfEnabled: true,
             hpfFrequencyHz: 200.0,
             lpfEnabled: true,
-            lpfFrequencyHz: 5_000.0
+            lpfFrequencyHz: 5_000.0,
+            makeupGainDb: 8.0
         )
         let applied = active.applyingPresetParameters(presetParams)
         #expect(applied.bypass)
@@ -329,6 +389,7 @@ struct SpatialParameterStoreTests {
         #expect(applied.mode == .cut)
         #expect(applied.monoMonitor)
         #expect(applied.lpfEnabled)
+        #expect(applied.makeupGainDb == 8.0)
         #expect(applied.matchesAudioSettings(of: presetParams))
         #expect(!active.matchesAudioSettings(of: presetParams))
     }

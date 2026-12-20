@@ -1701,6 +1701,78 @@ struct AudioFilePlaybackEngineTests {
             #expect(ToneAnalysis.decibels(leftPower, reference: centerPower) < -25)
         }
     }
+
+    // MARK: - Makeup Gain & Clip Protection
+
+    @Test("Makeup gain compensates isolated level, restores 0 dB on bypass, limits overs, and keeps spectrum pre-gain")
+    func makeupGainAndClipProtection() throws {
+        func render(parameters: SpatialParameters, amplitude: Float) throws -> (
+            result: AudioFileOfflineRenderResult, snapshot: SpatialSpectrumSnapshot
+        ) {
+            let harness = try Harness(parameters: parameters)
+            defer { harness.cleanup() }
+            harness.spectrum.setConsumerActive(true)
+            let tone = TestAudioFile.Tone(frequencyHz: 1_000, amplitude: amplitude)
+            let url = try TestAudioFile.write(
+                in: harness.directory,
+                name: "makeup-\(Int(parameters.makeupGainDb))-\(parameters.bypass)",
+                duration: 0.75,
+                tones: [tone, tone]
+            )
+            _ = try harness.backend.loadFile(at: url)
+            try harness.backend.play()
+            let result = try harness.backend.renderOffline(frames: 32_768)
+            let snapshot = harness.spectrum.latestSnapshot()
+            #expect(!snapshot.isSilent)
+            return (result, snapshot)
+        }
+
+        let range = 8_192..<28_672
+        let run0 = try render(
+            parameters: SpatialParameters(pan: 0.0, width: 0.4, mode: .isolate, depth: 1.0, makeupGainDb: 0.0),
+            amplitude: 0.1
+        )
+        let run6 = try render(
+            parameters: SpatialParameters(pan: 0.0, width: 0.4, mode: .isolate, depth: 1.0, makeupGainDb: 6.0),
+            amplitude: 0.1
+        )
+        let runBypass = try render(
+            parameters: SpatialParameters(
+                pan: 0.0,
+                width: 0.4,
+                mode: .isolate,
+                depth: 1.0,
+                bypass: true,
+                makeupGainDb: 12.0
+            ),
+            amplitude: 0.1
+        )
+
+        let power0 = ToneAnalysis.power(run0.result.left, sampleRate: 48_000, frequencyHz: 1_000, range: range)
+        let power6 = ToneAnalysis.power(run6.result.left, sampleRate: 48_000, frequencyHz: 1_000, range: range)
+        let powerBypass = ToneAnalysis.power(
+            runBypass.result.left,
+            sampleRate: 48_000,
+            frequencyHz: 1_000,
+            range: range
+        )
+        #expect(power0 > 0.005)
+        #expect(abs(ToneAnalysis.decibels(power6, reference: power0) - 6.0) < 0.3)
+        #expect(abs(ToneAnalysis.decibels(powerBypass, reference: power0)) < 0.2)
+
+        let run12 = try render(
+            parameters: SpatialParameters(pan: 0.0, width: 0.4, mode: .isolate, depth: 1.0, makeupGainDb: 12.0),
+            amplitude: 0.1
+        )
+        #expect(run0.snapshot.cells == run12.snapshot.cells)
+
+        let runHot = try render(
+            parameters: SpatialParameters(pan: 0.0, width: 1.0, mode: .isolate, depth: 1.0, makeupGainDb: 12.0),
+            amplitude: 0.85
+        )
+        #expect(runHot.result.left.allSatisfy { $0.isFinite && abs($0) <= 1.0 })
+        #expect(runHot.result.right.allSatisfy { $0.isFinite && abs($0) <= 1.0 })
+    }
 }
 
 extension TestAudioFile {

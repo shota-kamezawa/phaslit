@@ -27,7 +27,9 @@ public enum STFTPipelineError: Error, Equatable, Sendable, LocalizedError {
 /// `process(...)` executes with zero heap allocations and zero locks on Core Audio IO threads.
 ///
 /// Streaming latency is strictly constant at `latencySamples == configuration.fftSize` regardless
-/// of the caller's audio block size.
+/// of the caller's audio block size. A zero-latency stereo-linked peak limiter (`StereoClipProtector`)
+/// guards the synthesized time-domain output against peaks exceeding 0 dBFS while remaining
+/// bit-exact transparent for signals at or below 0 dBFS.
 public final class StereoSTFTPipeline: @unchecked Sendable {
     public static let defaultSampleRate: Double = 48_000.0
 
@@ -44,6 +46,7 @@ public final class StereoSTFTPipeline: @unchecked Sendable {
 
     private let inputRing: StereoRingBuffer
     private let outputRing: StereoRingBuffer
+    private var clipProtector: StereoClipProtector
 
     private let analysisWindow: UnsafeMutablePointer<Float>
     private let synthesisWindow: UnsafeMutablePointer<Float>
@@ -105,6 +108,7 @@ public final class StereoSTFTPipeline: @unchecked Sendable {
 
         self.inputRing = StereoRingBuffer(capacity: fftSize * 2)
         self.outputRing = StereoRingBuffer(capacity: fftSize * 2)
+        self.clipProtector = StereoClipProtector(sampleRate: sampleRate)
 
         self.analysisWindow = UnsafeMutablePointer<Float>.allocate(capacity: fftSize)
         self.synthesisWindow = UnsafeMutablePointer<Float>.allocate(capacity: fftSize)
@@ -165,12 +169,13 @@ public final class StereoSTFTPipeline: @unchecked Sendable {
         fftSize
     }
 
-    /// Resets all internal ring buffers and overlap-add accumulators to their initial silent state.
+    /// Resets all internal ring buffers, overlap-add accumulators, and clip protector state.
     ///
     /// Safe to call between playback sessions or on discontinuity without allocating memory.
     public func reset() {
         inputRing.reset()
         outputRing.reset()
+        clipProtector.reset()
         spectralProcessor?.reset()
 
         let byteCount = fftSize * MemoryLayout<Float>.size
@@ -245,11 +250,14 @@ public final class StereoSTFTPipeline: @unchecked Sendable {
                 processSingleFrame(spectrumProcessor: spectrumProcessor)
             }
 
+            let outL = outputLeft.advanced(by: offset)
+            let outR = outputRight.advanced(by: offset)
             outputRing.read(
-                left: outputLeft.advanced(by: offset),
-                right: outputRight.advanced(by: offset),
+                left: outL,
+                right: outR,
                 frameCount: chunk
             )
+            clipProtector.process(left: outL, right: outR, frameCount: chunk)
             offset += chunk
         }
     }
