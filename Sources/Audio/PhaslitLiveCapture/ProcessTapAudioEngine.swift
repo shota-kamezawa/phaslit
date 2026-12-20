@@ -44,16 +44,12 @@ package protocol AudioPassthroughBackend: Sendable {
     var pitchTranspose: PitchTranspose { get }
     /// Whether the live pitch-shift stage is enabled (`false` = bypassed).
     var isPitchTransposeEnabled: Bool { get }
-    /// Active preset-independent main playback volume and mute parameters.
-    var playbackVolume: PlaybackVolumeParameters { get }
     /// Updates the STFT / DSP configuration used for subsequent sessions.
     func updateDSPConfiguration(_ configuration: DSPConfiguration)
     /// Updates live pitch transposition lock-free for active and subsequent sessions.
     func setPitchTranspose(_ transpose: PitchTranspose)
     /// Enables or bypasses live pitch transposition lock-free while preserving the semitone value.
     func setPitchTransposeEnabled(_ enabled: Bool)
-    /// Updates main playback volume and mute state lock-free for active and subsequent sessions.
-    func setPlaybackVolume(_ parameters: PlaybackVolumeParameters)
     func startSession(for source: AudioCaptureSource) throws -> any AudioPassthroughSession
 }
 
@@ -70,17 +66,11 @@ extension AudioPassthroughBackend {
         false
     }
 
-    package var playbackVolume: PlaybackVolumeParameters {
-        PlaybackVolumeParameters()
-    }
-
     package func updateDSPConfiguration(_ configuration: DSPConfiguration) {}
 
     package func setPitchTranspose(_ transpose: PitchTranspose) {}
 
     package func setPitchTransposeEnabled(_ enabled: Bool) {}
-
-    package func setPlaybackVolume(_ parameters: PlaybackVolumeParameters) {}
 }
 
 /// Manages the lifecycle of Core Audio Process Tap passthrough playback.
@@ -137,14 +127,12 @@ package final class ProcessTapAudioEngine: @unchecked Sendable {
 
     package convenience init(
         dspConfiguration: DSPConfiguration,
-        spectralProcessor: (any StereoSpectralProcessor)? = nil,
-        playbackVolumeStore: PlaybackVolumeStore = PlaybackVolumeStore()
+        spectralProcessor: (any StereoSpectralProcessor)? = nil
     ) {
         self.init(
             backend: CoreAudioPassthroughBackend(
                 dspConfiguration: dspConfiguration,
-                spectralProcessor: spectralProcessor,
-                playbackVolumeStore: playbackVolumeStore
+                spectralProcessor: spectralProcessor
             )
         )
     }
@@ -155,16 +143,14 @@ package final class ProcessTapAudioEngine: @unchecked Sendable {
         dspConfiguration: DSPConfiguration = DSPConfiguration(),
         parameterStore: SpatialParameterStore,
         smoothingFactor: Float = SpatialIsolationProcessor.defaultSmoothingFactor,
-        spectrumBuffer: SpatialSpectrumBuffer? = nil,
-        playbackVolumeStore: PlaybackVolumeStore = PlaybackVolumeStore()
+        spectrumBuffer: SpatialSpectrumBuffer? = nil
     ) {
         self.init(
             backend: CoreAudioPassthroughBackend(
                 dspConfiguration: dspConfiguration,
                 parameterStore: parameterStore,
                 smoothingFactor: smoothingFactor,
-                spectrumBuffer: spectrumBuffer,
-                playbackVolumeStore: playbackVolumeStore
+                spectrumBuffer: spectrumBuffer
             )
         )
     }
@@ -203,11 +189,6 @@ package final class ProcessTapAudioEngine: @unchecked Sendable {
         backend.isPitchTransposeEnabled
     }
 
-    /// Active preset-independent main playback volume and mute parameters.
-    package var playbackVolume: PlaybackVolumeParameters {
-        backend.playbackVolume
-    }
-
     /// Latest latency metrics for the active capture session, or `nil` when not running.
     package var latencyMetrics: LiveCaptureLatencyMetrics? {
         lock.lock()
@@ -240,11 +221,6 @@ package final class ProcessTapAudioEngine: @unchecked Sendable {
     /// Enables or bypasses live pitch transposition lock-free without restarting the capture session.
     package func setPitchTransposeEnabled(_ enabled: Bool) {
         backend.setPitchTransposeEnabled(enabled)
-    }
-
-    /// Updates main playback volume and mute state lock-free without restarting the capture session.
-    package func setPlaybackVolume(_ parameters: PlaybackVolumeParameters) {
-        backend.setPlaybackVolume(parameters)
     }
 
     /// Updates the STFT / DSP configuration (such as FFT / hop size).

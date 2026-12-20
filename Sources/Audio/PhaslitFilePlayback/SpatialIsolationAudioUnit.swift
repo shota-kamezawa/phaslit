@@ -84,9 +84,6 @@ struct DSPAudioUnitRenderContext {
     var dipIndex: Int
     var dipFadeOutLength: Int
     var dipFadeInLength: Int
-    let playbackVolumeControl: UnsafePointer<PhaslitAtomicPlaybackVolume>?
-    var playbackVolumeParameters: PlaybackVolumeParameters
-    var playbackGainSmoother: PlaybackGainSmoother
 }
 
 /// In-process effect audio unit running `StereoSTFTPipeline` (and the spatial isolation processor) in `AVAudioEngine`.
@@ -107,7 +104,6 @@ package final class SpatialIsolationAudioUnit: AUAudioUnit {
         let spectralProcessorFactory: @Sendable (Double) -> (any StereoSpectralProcessor)?
         let resetBox: AtomicGenerationBox
         let declickBox: AtomicGenerationBox
-        let playbackVolumeStore: PlaybackVolumeStore?
     }
 
     private static let factoryLock = NSLock()
@@ -129,8 +125,7 @@ package final class SpatialIsolationAudioUnit: AUAudioUnit {
     /// result is identical whether Core Audio instantiates the v3 unit directly or through `AUAudioUnitV2Bridge`.
     package static func makeEffectNode(
         dspConfiguration: DSPConfiguration,
-        spectralProcessorFactory: @escaping @Sendable (Double) -> (any StereoSpectralProcessor)?,
-        playbackVolumeStore: PlaybackVolumeStore? = nil
+        spectralProcessorFactory: @escaping @Sendable (Double) -> (any StereoSpectralProcessor)?
     ) -> (node: AVAudioUnitEffect, resetHandle: PipelineResetHandle) {
         _ = registration
         factoryLock.lock()
@@ -143,8 +138,7 @@ package final class SpatialIsolationAudioUnit: AUAudioUnit {
             dspConfiguration: dspConfiguration,
             spectralProcessorFactory: spectralProcessorFactory,
             resetBox: resetBox,
-            declickBox: declickBox,
-            playbackVolumeStore: playbackVolumeStore
+            declickBox: declickBox
         )
         pendingLock.unlock()
 
@@ -166,8 +160,7 @@ package final class SpatialIsolationAudioUnit: AUAudioUnit {
                 dspConfiguration: DSPConfiguration(),
                 spectralProcessorFactory: { _ in nil },
                 resetBox: AtomicGenerationBox(),
-                declickBox: AtomicGenerationBox(),
-                playbackVolumeStore: nil
+                declickBox: AtomicGenerationBox()
             )
     }
 
@@ -175,7 +168,6 @@ package final class SpatialIsolationAudioUnit: AUAudioUnit {
     private let spectralProcessorFactory: @Sendable (Double) -> (any StereoSpectralProcessor)?
     private let resetBox: AtomicGenerationBox
     private let declickBox: AtomicGenerationBox
-    private let playbackVolumeStore: PlaybackVolumeStore?
     private let renderContext: UnsafeMutablePointer<DSPAudioUnitRenderContext>
     private let inputBus: AUAudioUnitBus
     private let outputBus: AUAudioUnitBus
@@ -191,7 +183,6 @@ package final class SpatialIsolationAudioUnit: AUAudioUnit {
         spectralProcessorFactory = pending.spectralProcessorFactory
         resetBox = pending.resetBox
         declickBox = pending.declickBox
-        playbackVolumeStore = pending.playbackVolumeStore
 
         guard
             let defaultFormat = AVAudioFormat(
@@ -206,7 +197,6 @@ package final class SpatialIsolationAudioUnit: AUAudioUnit {
         inputBus = try AUAudioUnitBus(format: defaultFormat)
         outputBus = try AUAudioUnitBus(format: defaultFormat)
 
-        let initialVolume = pending.playbackVolumeStore?.load() ?? PlaybackVolumeParameters()
         renderContext = UnsafeMutablePointer<DSPAudioUnitRenderContext>.allocate(capacity: 1)
         renderContext.initialize(
             to: DSPAudioUnitRenderContext(
@@ -225,13 +215,7 @@ package final class SpatialIsolationAudioUnit: AUAudioUnit {
                 fadeInLength: 0,
                 dipIndex: 0,
                 dipFadeOutLength: 0,
-                dipFadeInLength: 0,
-                playbackVolumeControl: pending.playbackVolumeStore.map { UnsafePointer($0.pointer) },
-                playbackVolumeParameters: initialVolume,
-                playbackGainSmoother: PlaybackGainSmoother(
-                    initialGain: initialVolume.effectiveGain,
-                    sampleRate: StereoSTFTPipeline.defaultSampleRate
-                )
+                dipFadeInLength: 0
             )
         )
 
@@ -321,12 +305,6 @@ package final class SpatialIsolationAudioUnit: AUAudioUnit {
         renderContext.pointee.dipIndex = dipFadeOutLength + dipFadeInLength
         renderContext.pointee.dipFadeOutLength = dipFadeOutLength
         renderContext.pointee.dipFadeInLength = dipFadeInLength
-        let initialVolume = playbackVolumeStore?.load() ?? PlaybackVolumeParameters()
-        renderContext.pointee.playbackVolumeParameters = initialVolume
-        renderContext.pointee.playbackGainSmoother = PlaybackGainSmoother(
-            initialGain: initialVolume.effectiveGain,
-            sampleRate: sampleRate
-        )
         renderContext.pointee.isAllocated = true
     }
 
@@ -486,46 +464,8 @@ package final class SpatialIsolationAudioUnit: AUAudioUnit {
                 buffers: buffers,
                 frameCount: frames
             )
-            applyPlaybackVolumeIfNeeded(
-                context: context,
-                isInterleaved: isInterleaved,
-                buffers: buffers,
-                frameCount: frames
-            )
         }
         return noErr
-    }
-
-    private static func applyPlaybackVolumeIfNeeded(
-        context: UnsafeMutablePointer<DSPAudioUnitRenderContext>,
-        isInterleaved: Bool,
-        buffers: UnsafeMutableAudioBufferListPointer,
-        frameCount: Int
-    ) {
-        guard let controlPointer = context.pointee.playbackVolumeControl else {
-            return
-        }
-        if let latest = PlaybackVolumeStore.tryLoadRealtime(from: controlPointer) {
-            context.pointee.playbackVolumeParameters = latest
-        }
-        let targetGain = context.pointee.playbackVolumeParameters.effectiveGain
-        if isInterleaved {
-            guard let raw = buffers[0].mData else {
-                return
-            }
-            context.pointee.playbackGainSmoother.applyInterleavedStereo(
-                samples: raw.assumingMemoryBound(to: Float.self),
-                frameCount: frameCount,
-                targetGain: targetGain
-            )
-        } else if let leftRaw = buffers[0].mData, let rightRaw = buffers[1].mData {
-            context.pointee.playbackGainSmoother.applyPlanar(
-                left: leftRaw.assumingMemoryBound(to: Float.self),
-                right: rightRaw.assumingMemoryBound(to: Float.self),
-                frameCount: frameCount,
-                targetGain: targetGain
-            )
-        }
     }
 
     private static func applyDeclickIfNeeded(
