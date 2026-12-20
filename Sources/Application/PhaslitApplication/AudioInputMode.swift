@@ -115,6 +115,10 @@ package final class AudioInputCoordinator: @unchecked Sendable {
         liveEngine.setPitchTranspose(transpose)
     }
 
+    package func setLivePitchTransposeEnabled(_ enabled: Bool) {
+        liveEngine.setPitchTransposeEnabled(enabled)
+    }
+
     // MARK: - File Playback
 
     /// Loads `url`, stopping live capture and switching to file playback on success.
@@ -150,6 +154,10 @@ package final class AudioInputCoordinator: @unchecked Sendable {
 
     package func setFilePitchTranspose(_ transpose: PitchTranspose) {
         fileEngine.setPitchTranspose(transpose)
+    }
+
+    package func setFilePitchTransposeEnabled(_ enabled: Bool) {
+        fileEngine.setPitchTransposeEnabled(enabled)
     }
 
     package func setFileLoopRange(_ range: AudioFileLoopRange?) throws {

@@ -89,6 +89,8 @@ struct FilePlaybackSectionView: View {
 
             TransposeControlView(
                 transpose: viewModel.filePitchTranspose,
+                isTransposeEnabled: viewModel.isFilePitchTransposeEnabled,
+                onToggleEnabled: { viewModel.setFilePitchTransposeEnabled($0) },
                 onChange: { viewModel.setFilePitchTranspose($0) },
                 onStep: { viewModel.stepFilePitchTranspose(by: $0) },
                 onReset: { viewModel.resetFilePitchTranspose() }

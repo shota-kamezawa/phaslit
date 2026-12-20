@@ -9,6 +9,7 @@ extension AVAudioFilePlaybackBackend {
         graph.applyTimePitch(
             rate: currentPlaybackRate,
             transpose: currentPitchTranspose,
+            isTransposeEnabled: isCurrentPitchTransposeEnabled,
             isPlaying: currentState.isPlaying,
             triggerDeclickIfPlaying: false
         )

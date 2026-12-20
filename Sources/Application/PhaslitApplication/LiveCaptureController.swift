@@ -13,6 +13,7 @@ final class LiveCaptureController {
     private(set) var selectedSource: AudioCaptureSource = .systemAudio
     private(set) var engineState: AudioEngineState
     private(set) var pitchTranspose: PitchTranspose
+    private(set) var isPitchTransposeEnabled: Bool
     private(set) var permissionStatus: AudioCapturePermissionStatus
     private(set) var persistedSelectedSource: PersistedAudioCaptureSource
 
@@ -46,6 +47,7 @@ final class LiveCaptureController {
         self.coordinator = coordinator
         self.engineState = coordinator.liveEngine.state
         self.pitchTranspose = coordinator.liveEngine.pitchTranspose
+        self.isPitchTransposeEnabled = coordinator.liveEngine.isPitchTransposeEnabled
         self.persistedSelectedSource = persistedSelectedSource
         self.hasPendingSourceRestoration = persistedSelectedSource != .systemAudio
         self.processFetcher = processFetcher
@@ -221,10 +223,20 @@ final class LiveCaptureController {
         }
     }
 
+    func setPitchTransposeEnabled(_ enabled: Bool) {
+        coordinator.setLivePitchTransposeEnabled(enabled)
+        isPitchTransposeEnabled = coordinator.liveEngine.isPitchTransposeEnabled
+        onPitchTransposeDidChange?()
+    }
+
     func setPitchTranspose(_ transpose: PitchTranspose) {
         let sanitized = PitchTranspose(semitones: transpose.semitones)
         coordinator.setLivePitchTranspose(sanitized)
+        if !coordinator.liveEngine.isPitchTransposeEnabled {
+            coordinator.setLivePitchTransposeEnabled(true)
+        }
         pitchTranspose = coordinator.liveEngine.pitchTranspose
+        isPitchTransposeEnabled = coordinator.liveEngine.isPitchTransposeEnabled
         onPitchTransposeDidChange?()
     }
 
@@ -233,7 +245,10 @@ final class LiveCaptureController {
     }
 
     func resetPitchTranspose() {
-        setPitchTranspose(.zero)
+        coordinator.setLivePitchTranspose(.zero)
+        pitchTranspose = coordinator.liveEngine.pitchTranspose
+        isPitchTransposeEnabled = coordinator.liveEngine.isPitchTransposeEnabled
+        onPitchTransposeDidChange?()
     }
 
     func stepPitchTranspose(by delta: Int) {
@@ -243,6 +258,7 @@ final class LiveCaptureController {
     func syncEngineState() {
         engineState = coordinator.liveEngine.state
         pitchTranspose = coordinator.liveEngine.pitchTranspose
+        isPitchTransposeEnabled = coordinator.liveEngine.isPitchTransposeEnabled
     }
 
     func handleEvent(_ event: AudioEngineEvent) {
@@ -250,10 +266,12 @@ final class LiveCaptureController {
         case .stateChanged(let newState):
             engineState = newState
             pitchTranspose = coordinator.liveEngine.pitchTranspose
+            isPitchTransposeEnabled = coordinator.liveEngine.isPitchTransposeEnabled
 
         case .reconfigured(let reason, let outputDevice):
             engineState = coordinator.liveEngine.state
             pitchTranspose = coordinator.liveEngine.pitchTranspose
+            isPitchTransposeEnabled = coordinator.liveEngine.isPitchTransposeEnabled
             permissionStatus = .granted
             onClearError?()
             onStatusNotice?(PhaslitFormatting.formatReconfiguredNotice(reason: reason, outputDevice: outputDevice))
@@ -261,12 +279,14 @@ final class LiveCaptureController {
         case .reconfigurationFailed(_, let error):
             engineState = coordinator.liveEngine.state
             pitchTranspose = coordinator.liveEngine.pitchTranspose
+            isPitchTransposeEnabled = coordinator.liveEngine.isPitchTransposeEnabled
             onStatusNotice?(nil)
             onPresentError?(error)
 
         case .targetProcessTerminated(let process):
             engineState = coordinator.liveEngine.state
             pitchTranspose = coordinator.liveEngine.pitchTranspose
+            isPitchTransposeEnabled = coordinator.liveEngine.isPitchTransposeEnabled
             onClearError?()
             if case .process(let selected) = selectedSource, selected.id == process.id {
                 selectedSource = .systemAudio
@@ -309,6 +329,11 @@ extension PhaslitViewModel {
     package var livePitchTranspose: PitchTranspose {
         get { liveCapture.pitchTranspose }
         set { liveCapture.setPitchTranspose(newValue) }
+    }
+
+    package var isLivePitchTransposeEnabled: Bool {
+        get { liveCapture.isPitchTransposeEnabled }
+        set { liveCapture.setPitchTransposeEnabled(newValue) }
     }
 
     package var livePitchTransposeSemitones: Int {
@@ -365,6 +390,10 @@ extension PhaslitViewModel {
 
     package func toggleCapture() {
         liveCapture.toggleCapture()
+    }
+
+    package func setLivePitchTransposeEnabled(_ enabled: Bool) {
+        liveCapture.setPitchTransposeEnabled(enabled)
     }
 
     package func setLivePitchTranspose(_ transpose: PitchTranspose) {

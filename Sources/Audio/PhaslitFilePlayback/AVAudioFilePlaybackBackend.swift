@@ -7,7 +7,7 @@ import PhaslitDSP
 ///
 /// Graph: `AVAudioPlayerNode` → `AVAudioMixerNode` (channel / sample-rate conversion to the stereo processing
 /// format) → `SpatialIsolationAudioUnit` → `AVAudioUnitTimePitch` (independent variable-speed playback and
-/// ±12-semitone pitch transposition; bypassed at `1.0x` and `0` semitones) → main mixer → output.
+/// ±12-semitone pitch transposition; bypassed at `1.0x` when transposition is disabled) → main mixer → output.
 package final class AVAudioFilePlaybackBackend: AudioFilePlaybackBackend, @unchecked Sendable {
     typealias OfflineRenderResult = AudioFileOfflineRenderResult
 
@@ -38,6 +38,7 @@ package final class AVAudioFilePlaybackBackend: AudioFilePlaybackBackend, @unche
     var pausedFrame: AVAudioFramePosition = 0
     var currentPlaybackRate: Float = AudioFilePlaybackSpeed.defaultRate
     var currentPitchTranspose: PitchTranspose = .zero
+    var isCurrentPitchTransposeEnabled: Bool = false
     var currentLoopRange: AudioFileLoopRange?
     var activeLoopFrames: AudioFileLoopFrames?
     var longLoopContext: LongLoopContext?
@@ -111,6 +112,12 @@ package final class AVAudioFilePlaybackBackend: AudioFilePlaybackBackend, @unche
         lock.lock()
         defer { lock.unlock() }
         return currentPitchTranspose
+    }
+
+    package var isPitchTransposeEnabled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return isCurrentPitchTransposeEnabled
     }
 
     package var loopRange: AudioFileLoopRange? {
@@ -289,6 +296,7 @@ package final class AVAudioFilePlaybackBackend: AudioFilePlaybackBackend, @unche
         graph?.applyTimePitch(
             rate: currentPlaybackRate,
             transpose: currentPitchTranspose,
+            isTransposeEnabled: isCurrentPitchTransposeEnabled,
             isPlaying: currentState.isPlaying,
             triggerDeclickIfPlaying: true
         )
@@ -305,6 +313,23 @@ package final class AVAudioFilePlaybackBackend: AudioFilePlaybackBackend, @unche
         graph?.applyTimePitch(
             rate: currentPlaybackRate,
             transpose: currentPitchTranspose,
+            isTransposeEnabled: isCurrentPitchTransposeEnabled,
+            isPlaying: currentState.isPlaying,
+            triggerDeclickIfPlaying: true
+        )
+    }
+
+    package func setPitchTransposeEnabled(_ enabled: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard enabled != isCurrentPitchTransposeEnabled else {
+            return
+        }
+        isCurrentPitchTransposeEnabled = enabled
+        graph?.applyTimePitch(
+            rate: currentPlaybackRate,
+            transpose: currentPitchTranspose,
+            isTransposeEnabled: isCurrentPitchTransposeEnabled,
             isPlaying: currentState.isPlaying,
             triggerDeclickIfPlaying: true
         )
@@ -561,6 +586,7 @@ package final class AVAudioFilePlaybackBackend: AudioFilePlaybackBackend, @unche
             for: file,
             playbackRate: currentPlaybackRate,
             pitchTranspose: currentPitchTranspose,
+            isPitchTransposeEnabled: isCurrentPitchTransposeEnabled,
             dspConfiguration: currentDSPConfiguration,
             manualRendering: manualRendering,
             spectralProcessorFactory: spectralProcessorFactory,

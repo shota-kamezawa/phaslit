@@ -291,7 +291,7 @@ struct LivePipelineSwapTests {
     @Test("In-place FFT switch keeps active RealtimePitchShiftStage running without discontinuity errors")
     func inPlaceSwitchWithActivePitchShiftStage() throws {
         let sampleRate = 48_000.0
-        let pitchControlStore = PitchShiftControlStore(initial: PitchTranspose(semitones: 3))
+        let pitchControlStore = PitchShiftControlStore(initial: PitchTranspose(semitones: 3), isBypassed: false)
         let pitchStage = try RealtimePitchShiftStage(
             sampleRate: sampleRate,
             maxFrames: 4096,

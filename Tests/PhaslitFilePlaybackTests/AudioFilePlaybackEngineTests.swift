@@ -757,6 +757,10 @@ struct AudioFilePlaybackEngineTests {
             #expect(engine.state.isPlaying)
             engine.setPlaybackRate(0.75)
             #expect(engine.playbackRate == 0.75)
+            #expect(engine.isPitchTransposeEnabled == false)
+            engine.setPitchTransposeEnabled(true)
+            #expect(engine.isPitchTransposeEnabled == true)
+            #expect(backend.recordedTransposeEnabled == [true])
             engine.setPitchTranspose(PitchTranspose(semitones: -3))
             #expect(engine.pitchTranspose == PitchTranspose(semitones: -3))
             #expect(backend.recordedTransposes == [PitchTranspose(semitones: -3)])
@@ -1282,14 +1286,16 @@ struct AudioFilePlaybackEngineTests {
         let firstMeta = try harness.backend.loadFile(at: first)
         harness.backend.setPlaybackRate(1.25)
         harness.backend.setPitchTranspose(PitchTranspose(semitones: -2))
+        harness.backend.setPitchTransposeEnabled(true)
         let loopRange = try AudioFileLoopRange(start: 0.2, end: 0.8, fileDuration: firstMeta.duration)
         try harness.backend.setLoopRange(loopRange)
         #expect(harness.backend.loopRange == loopRange)
 
-        // Reloading clears loopRange while keeping playbackRate and pitchTranspose.
+        // Reloading clears loopRange while keeping playbackRate, isPitchTransposeEnabled, and pitchTranspose.
         _ = try harness.backend.loadFile(at: second)
         #expect(harness.backend.loopRange == nil)
         #expect(harness.backend.playbackRate == 1.25)
+        #expect(harness.backend.isPitchTransposeEnabled == true)
         #expect(harness.backend.pitchTranspose == PitchTranspose(semitones: -2))
 
         // Out-of-bounds loop range for the shorter second file is rejected.
@@ -1301,6 +1307,7 @@ struct AudioFilePlaybackEngineTests {
         harness.backend.unloadFile()
         #expect(harness.backend.loopRange == nil)
         #expect(harness.backend.playbackRate == 1.25)
+        #expect(harness.backend.isPitchTransposeEnabled == true)
         #expect(harness.backend.pitchTranspose == PitchTranspose(semitones: -2))
     }
 
@@ -1345,18 +1352,32 @@ struct AudioFilePlaybackEngineTests {
         #expect(!restoredMetrics.isTimePitchActive)
         #expect(restoredMetrics.timePitchLatencySeconds == 0.0)
 
-        // Enabling pitch transposition at 1.0x activates TimePitch; resetting to 0 bypasses it again.
+        // Setting semitones while disabled keeps TimePitch bypassed.
         harness.backend.setPitchTranspose(PitchTranspose(semitones: -2))
+        let disabledTransposeMetrics = try #require(harness.backend.latencyMetrics)
+        #expect(!disabledTransposeMetrics.isTimePitchActive)
+        #expect(disabledTransposeMetrics.timePitchLatencySeconds == 0.0)
+
+        // Enabling pitch transposition at 1.0x activates TimePitch, and keeps it active at 0 semitones.
+        harness.backend.setPitchTransposeEnabled(true)
         let transposedMetrics = try #require(harness.backend.latencyMetrics)
         #expect(transposedMetrics.isTimePitchActive)
         #expect(transposedMetrics.timePitchLatencySeconds >= 0.0)
 
         harness.backend.setPitchTranspose(.zero)
-        let resetTransposeMetrics = try #require(harness.backend.latencyMetrics)
-        #expect(!resetTransposeMetrics.isTimePitchActive)
-        #expect(resetTransposeMetrics.timePitchLatencySeconds == 0.0)
+        let zeroEnabledMetrics = try #require(harness.backend.latencyMetrics)
+        #expect(zeroEnabledMetrics.isTimePitchActive)
 
-        // Switch FFT 2048 -> 1024 while playing with active A-B loop; graph rebuilds seamlessly.
+        // Disabling bypasses TimePitch again at 1.0x.
+        harness.backend.setPitchTransposeEnabled(false)
+        let disabledAgainMetrics = try #require(harness.backend.latencyMetrics)
+        #expect(!disabledAgainMetrics.isTimePitchActive)
+        #expect(disabledAgainMetrics.timePitchLatencySeconds == 0.0)
+
+        // Switch FFT 2048 -> 1024 while playing with enabled 0-semitone transpose and active A-B loop;
+        // graph rebuilds seamlessly and preserves enabled state and non-bypassed TimePitch.
+        harness.backend.setPitchTranspose(.zero)
+        harness.backend.setPitchTransposeEnabled(true)
         let loop = try AudioFileLoopRange(start: 0.2, end: 1.2, fileDuration: metadata.duration)
         try harness.backend.setLoopRange(loop)
         try harness.backend.updateDSPConfiguration(.lowLatency)
@@ -1364,12 +1385,27 @@ struct AudioFilePlaybackEngineTests {
         #expect(harness.backend.state.isPlaying)
         #expect(harness.backend.dspConfiguration == .lowLatency)
         #expect(harness.backend.loopRange == loop)
+        #expect(harness.backend.isPitchTransposeEnabled == true)
+        #expect(harness.backend.pitchTranspose == .zero)
+        #expect(harness.backend.graph?.timePitch.bypass == false)
+        #expect(harness.backend.graph?.timePitch.pitch == 0)
 
         let lowMetrics = try #require(harness.backend.latencyMetrics)
         #expect(lowMetrics.fftSize == 1024)
+        #expect(lowMetrics.isTimePitchActive)
         #expect(abs(lowMetrics.dspLatencySeconds - (1024.0 / 48_000.0)) < 1e-6)
         let deltaMs = (stdMetrics.dspLatencySeconds - lowMetrics.dspLatencySeconds) * 1_000.0
         #expect(abs(deltaMs - 21.333_333) < 1e-3)
+
+        // Graph rebuild with disabled non-zero transpose at 1.0x preserves disabled state and bypass.
+        harness.backend.setPitchTranspose(PitchTranspose(semitones: 3))
+        harness.backend.setPitchTransposeEnabled(false)
+        try harness.backend.updateDSPConfiguration(.standard)
+        #expect(harness.backend.isPitchTransposeEnabled == false)
+        #expect(harness.backend.pitchTranspose == PitchTranspose(semitones: 3))
+        #expect(harness.backend.graph?.timePitch.bypass == true)
+        #expect(harness.backend.graph?.timePitch.pitch == 0)
+        try harness.backend.updateDSPConfiguration(.lowLatency)
 
         // Verify audio continues rendering cleanly after live FFT switch.
         let afterSwitch = try harness.backend.renderOffline(frames: 24_000)
@@ -1412,7 +1448,9 @@ struct AudioFilePlaybackEngineTests {
             )
             _ = try harness.backend.loadFile(at: url)
             harness.backend.setPitchTranspose(transpose)
+            harness.backend.setPitchTransposeEnabled(true)
             #expect(harness.backend.pitchTranspose == transpose)
+            #expect(harness.backend.isPitchTransposeEnabled == true)
 
             try harness.backend.play()
             let result = try harness.backend.renderOffline(frames: 48_000)
@@ -1462,6 +1500,7 @@ struct AudioFilePlaybackEngineTests {
             _ = try harness.backend.loadFile(at: url)
             harness.backend.setPlaybackRate(testCase.rate)
             harness.backend.setPitchTranspose(transpose)
+            harness.backend.setPitchTransposeEnabled(true)
             try harness.backend.play()
 
             let result = try harness.backend.renderOffline(frames: 48_000)
@@ -1492,14 +1531,14 @@ struct AudioFilePlaybackEngineTests {
         }
     }
 
-    @Test("TimePitch bypass requires 1.0x and 0 semitones, triggers de-click on toggle, and shifts cleanly live")
+    @Test("TimePitch bypass tracks enabled flag, keeps 0st active when on, and zeroes pitch off at non-1.0x")
     func liveTransposeBypassToggleAndDeclick() throws {
         let harness = try Harness(parameters: SpatialParameters(bypass: true))
         defer { harness.cleanup() }
         let url = try TestAudioFile.write(
             in: harness.directory,
             name: "live-transpose",
-            duration: 3.0,
+            duration: 5.0,
             tones: [
                 TestAudioFile.Tone(frequencyHz: 1_000),
                 TestAudioFile.Tone(frequencyHz: 1_000),
@@ -1508,18 +1547,39 @@ struct AudioFilePlaybackEngineTests {
         _ = try harness.backend.loadFile(at: url)
         try harness.backend.play()
 
-        // Default 1.0x and 0 semitones -> bypassed.
+        // Direct matrix verification of AVAudioFilePlaybackGraph.shouldBypassTimePitch.
+        #expect(AVAudioFilePlaybackGraph.shouldBypassTimePitch(rate: 1.0, isTransposeEnabled: false))
+        #expect(!AVAudioFilePlaybackGraph.shouldBypassTimePitch(rate: 1.0, isTransposeEnabled: true))
+        #expect(!AVAudioFilePlaybackGraph.shouldBypassTimePitch(rate: 0.75, isTransposeEnabled: false))
+        #expect(!AVAudioFilePlaybackGraph.shouldBypassTimePitch(rate: 0.75, isTransposeEnabled: true))
+
+        // Default 1.0x and disabled -> bypassed.
         #expect(harness.backend.latencyMetrics?.isTimePitchActive == false)
+        #expect(harness.backend.graph?.timePitch.bypass == true)
         let declickBefore = harness.backend.graph?.resetHandle.requestedDeclickGeneration ?? 0
         _ = try harness.backend.renderOffline(frames: 8_192)
 
-        // 0 -> +2 semitones toggles bypass OFF and requests de-click.
+        // Changing semitones while disabled keeps TimePitch bypassed without de-click.
         harness.backend.setPitchTranspose(PitchTranspose(semitones: 2))
+        #expect(harness.backend.latencyMetrics?.isTimePitchActive == false)
+        #expect(harness.backend.graph?.timePitch.bypass == true)
+        #expect(harness.backend.graph?.timePitch.pitch == 0)
+        #expect(harness.backend.graph?.resetHandle.requestedDeclickGeneration == declickBefore)
+
+        // Enabling transpose toggles bypass OFF and requests de-click.
+        harness.backend.setPitchTransposeEnabled(true)
         #expect(harness.backend.latencyMetrics?.isTimePitchActive == true)
+        #expect(harness.backend.graph?.timePitch.bypass == false)
+        #expect(harness.backend.graph?.timePitch.pitch == 200)
         let declickAfterEnable = harness.backend.graph?.resetHandle.requestedDeclickGeneration ?? 0
         #expect(declickAfterEnable == declickBefore + 1)
 
-        // +2 -> +5 semitones keeps bypass OFF -> no extra bypass de-click needed.
+        // Stepping across 0 semitones (+2 -> 0 -> -1 -> +5) while enabled keeps bypass OFF with zero extra de-clicks.
+        harness.backend.setPitchTranspose(.zero)
+        #expect(harness.backend.latencyMetrics?.isTimePitchActive == true)
+        #expect(harness.backend.graph?.timePitch.bypass == false)
+        #expect(harness.backend.graph?.timePitch.pitch == 0)
+        harness.backend.setPitchTranspose(PitchTranspose(semitones: -1))
         harness.backend.setPitchTranspose(PitchTranspose(semitones: 5))
         let declickAfterChange = harness.backend.graph?.resetHandle.requestedDeclickGeneration ?? 0
         #expect(declickAfterChange == declickAfterEnable)
@@ -1534,13 +1594,33 @@ struct AudioFilePlaybackEngineTests {
         )
         #expect(shiftedPower > 0.01)
 
-        // Also changing rate while transposed keeps TimePitch active; resetting transpose alone stays active.
+        // At non-1.0x speed, disabling transpose keeps TimePitch active for speed, but forces pitch = 0 cents
+        // so preserved +5 semitones are NOT applied.
         harness.backend.setPlaybackRate(0.75)
-        harness.backend.setPitchTranspose(.zero)
+        harness.backend.setPitchTransposeEnabled(false)
+        #expect(harness.backend.pitchTranspose == PitchTranspose(semitones: 5))
         #expect(harness.backend.latencyMetrics?.isTimePitchActive == true)
+        #expect(harness.backend.graph?.timePitch.bypass == false)
+        #expect(harness.backend.graph?.timePitch.pitch == 0)
         #expect(harness.backend.graph?.resetHandle.requestedDeclickGeneration == declickAfterChange)
 
-        // Returning rate to 1.0x while transpose == 0 re-enables bypass and requests de-click.
+        let slowedDisabled = try harness.backend.renderOffline(frames: 32_000)
+        let unshiftedPower = ToneAnalysis.meanFramePower(
+            slowedDisabled.left,
+            sampleRate: 48_000,
+            frequencyHz: 1_000,
+            range: 12_000..<28_000
+        )
+        let mistakenlyShiftedPower = ToneAnalysis.meanFramePower(
+            slowedDisabled.left,
+            sampleRate: 48_000,
+            frequencyHz: shiftedFreq,
+            range: 12_000..<28_000
+        )
+        #expect(unshiftedPower > 0.01)
+        #expect(ToneAnalysis.decibels(mistakenlyShiftedPower, reference: unshiftedPower) < -20)
+
+        // Returning rate to 1.0x while transpose is disabled re-enables bypass and requests de-click.
         harness.backend.setPlaybackRate(1.0)
         #expect(harness.backend.latencyMetrics?.isTimePitchActive == false)
         #expect(harness.backend.graph?.resetHandle.requestedDeclickGeneration == declickAfterChange + 1)
@@ -1570,6 +1650,7 @@ struct AudioFilePlaybackEngineTests {
             let url = try TestAudioFile.writeMixed(in: harness.directory, duration: 2.0)
             _ = try harness.backend.loadFile(at: url)
             harness.backend.setPitchTranspose(transpose)
+            harness.backend.setPitchTransposeEnabled(true)
             try harness.backend.play()
 
             let result = try harness.backend.renderOffline(frames: 48_000)
@@ -1599,6 +1680,7 @@ struct AudioFilePlaybackEngineTests {
             let url = try TestAudioFile.writeMixed(in: harness.directory, duration: 2.0)
             _ = try harness.backend.loadFile(at: url)
             harness.backend.setPitchTranspose(transpose)
+            harness.backend.setPitchTransposeEnabled(true)
             try harness.backend.play()
 
             let result = try harness.backend.renderOffline(frames: 48_000)

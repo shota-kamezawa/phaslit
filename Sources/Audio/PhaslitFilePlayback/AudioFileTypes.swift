@@ -481,6 +481,8 @@ package protocol AudioFilePlaybackBackend: AnyObject, Sendable {
     var playbackRate: Float { get }
     /// Pitch transposition clamped to `PitchTranspose.semitoneRange` (±12 semitones).
     var pitchTranspose: PitchTranspose { get }
+    /// Whether pitch transposition is currently enabled (`false` = bypassed at `1.0x`, `0` cents otherwise).
+    var isPitchTransposeEnabled: Bool { get }
     /// Active A-B loop interval, or `nil` when looping is disabled.
     var loopRange: AudioFileLoopRange? { get }
     /// Active STFT / DSP configuration used by the playback graph.
@@ -500,6 +502,8 @@ package protocol AudioFilePlaybackBackend: AnyObject, Sendable {
     func setPlaybackRate(_ rate: Float)
     /// Updates pitch transposition independently of playback speed.
     func setPitchTranspose(_ transpose: PitchTranspose)
+    /// Enables or disables pitch transposition while preserving the configured semitone offset.
+    func setPitchTransposeEnabled(_ enabled: Bool)
     /// Applies or clears (`nil`) the active A-B loop interval.
     func setLoopRange(_ range: AudioFileLoopRange?) throws
     /// Updates the STFT / DSP configuration and reinitializes the audio graph safely if active.
@@ -515,6 +519,10 @@ extension AudioFilePlaybackBackend {
         .zero
     }
 
+    package var isPitchTransposeEnabled: Bool {
+        false
+    }
+
     package var dspConfiguration: DSPConfiguration {
         DSPConfiguration()
     }
@@ -524,6 +532,8 @@ extension AudioFilePlaybackBackend {
     }
 
     package func setPitchTranspose(_ transpose: PitchTranspose) {}
+
+    package func setPitchTransposeEnabled(_ enabled: Bool) {}
 
     package func updateDSPConfiguration(_ configuration: DSPConfiguration) throws {}
 }

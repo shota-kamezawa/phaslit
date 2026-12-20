@@ -352,6 +352,8 @@ struct ContentView: View {
 
             TransposeControlView(
                 transpose: viewModel.livePitchTranspose,
+                isTransposeEnabled: viewModel.isLivePitchTransposeEnabled,
+                onToggleEnabled: { viewModel.setLivePitchTransposeEnabled($0) },
                 onChange: { viewModel.setLivePitchTranspose($0) },
                 onStep: { viewModel.stepLivePitchTranspose(by: $0) },
                 onReset: { viewModel.resetLivePitchTranspose() }

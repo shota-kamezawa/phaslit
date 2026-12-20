@@ -38,14 +38,15 @@ struct AVAudioFilePlaybackGraph {
     let processingFormat: AVAudioFormat
     let configurationObserver: (any NSObjectProtocol)?
 
-    static func shouldBypassTimePitch(rate: Float, transpose: PitchTranspose) -> Bool {
-        AudioFilePlaybackSpeed.isDefault(rate) && transpose.isDefault
+    static func shouldBypassTimePitch(rate: Float, isTransposeEnabled: Bool) -> Bool {
+        AudioFilePlaybackSpeed.isDefault(rate) && !isTransposeEnabled
     }
 
     static func build(
         for file: AVAudioFile,
         playbackRate: Float,
         pitchTranspose: PitchTranspose,
+        isPitchTransposeEnabled: Bool,
         dspConfiguration: DSPConfiguration,
         manualRendering: ManualRenderingConfiguration?,
         spectralProcessorFactory: @escaping @Sendable (DSPConfiguration, Double) -> (any StereoSpectralProcessor)?,
@@ -73,8 +74,8 @@ struct AVAudioFilePlaybackGraph {
         let mixer = AVAudioMixerNode()
         let timePitch = AVAudioUnitTimePitch()
         timePitch.rate = playbackRate
-        timePitch.pitch = pitchTranspose.cents
-        timePitch.bypass = shouldBypassTimePitch(rate: playbackRate, transpose: pitchTranspose)
+        timePitch.pitch = isPitchTransposeEnabled ? pitchTranspose.cents : 0
+        timePitch.bypass = shouldBypassTimePitch(rate: playbackRate, isTransposeEnabled: isPitchTransposeEnabled)
 
         let (effect, resetHandle) = SpatialIsolationAudioUnit.makeEffectNode(
             dspConfiguration: dspConfiguration,
@@ -147,13 +148,14 @@ struct AVAudioFilePlaybackGraph {
     func applyTimePitch(
         rate: Float,
         transpose: PitchTranspose,
+        isTransposeEnabled: Bool,
         isPlaying: Bool,
         triggerDeclickIfPlaying: Bool
     ) {
-        let shouldBypass = Self.shouldBypassTimePitch(rate: rate, transpose: transpose)
+        let shouldBypass = Self.shouldBypassTimePitch(rate: rate, isTransposeEnabled: isTransposeEnabled)
         let bypassChanged = timePitch.bypass != shouldBypass
         timePitch.rate = rate
-        timePitch.pitch = transpose.cents
+        timePitch.pitch = isTransposeEnabled ? transpose.cents : 0
         timePitch.bypass = shouldBypass
         if triggerDeclickIfPlaying, isPlaying, bypassChanged {
             resetHandle.requestDeclick()

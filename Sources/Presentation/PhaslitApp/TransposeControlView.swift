@@ -8,31 +8,46 @@ import SwiftUI
 /// to a specific audio engine or mode.
 struct TransposeControlView: View {
     let transpose: PitchTranspose
+    let isTransposeEnabled: Bool
     let isEnabled: Bool
+    let onToggleEnabled: (Bool) -> Void
     let onChange: (PitchTranspose) -> Void
     let onStep: (Int) -> Void
     let onReset: () -> Void
 
     init(
         transpose: PitchTranspose,
+        isTransposeEnabled: Bool = false,
         isEnabled: Bool = true,
+        onToggleEnabled: @escaping (Bool) -> Void,
         onChange: @escaping (PitchTranspose) -> Void,
         onStep: @escaping (Int) -> Void,
         onReset: @escaping () -> Void
     ) {
         self.transpose = transpose
+        self.isTransposeEnabled = isTransposeEnabled
         self.isEnabled = isEnabled
+        self.onToggleEnabled = onToggleEnabled
         self.onChange = onChange
         self.onStep = onStep
         self.onReset = onReset
     }
 
     var body: some View {
+        let formattedValue = PhaslitViewModel.formatPitchTranspose(transpose)
+
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
-                Label("トランスポーズ", systemImage: "tuningfork")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
+                Toggle(isOn: enabledBinding) {
+                    Label("トランスポーズ", systemImage: "tuningfork")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(isTransposeEnabled ? .primary : .secondary)
+                }
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                .disabled(!isEnabled)
+                .help(Self.toggleHelpText(transpose: transpose, isTransposeEnabled: isTransposeEnabled))
+                .accessibilityLabel("トランスポーズの有効／無効")
 
                 Spacer(minLength: 4)
 
@@ -44,11 +59,12 @@ struct TransposeControlView: View {
                 .buttonStyle(.bordered)
                 .controlSize(.mini)
                 .disabled(!isEnabled || !transpose.canDecrease)
-                .help("1 半音下げる")
+                .opacity(isTransposeEnabled ? 1.0 : 0.75)
+                .help("1 半音下げる（OFF 中は自動で ON）")
 
-                Text(PhaslitViewModel.formatPitchTranspose(transpose))
+                Text(formattedValue)
                     .font(.caption.monospacedDigit().weight(.medium))
-                    .foregroundStyle(transpose.isDefault ? .primary : Color.accentColor)
+                    .foregroundStyle(isTransposeEnabled ? Color.accentColor : .secondary)
                     .frame(minWidth: 52, alignment: .center)
 
                 Button {
@@ -59,7 +75,8 @@ struct TransposeControlView: View {
                 .buttonStyle(.bordered)
                 .controlSize(.mini)
                 .disabled(!isEnabled || !transpose.canIncrease)
-                .help("1 半音上げる")
+                .opacity(isTransposeEnabled ? 1.0 : 0.75)
+                .help("1 半音上げる（OFF 中は自動で ON）")
 
                 Button("0") {
                     onReset()
@@ -67,7 +84,8 @@ struct TransposeControlView: View {
                 .buttonStyle(.bordered)
                 .controlSize(.mini)
                 .disabled(!isEnabled || transpose.isDefault)
-                .help("トランスポーズを 0 半音にリセット")
+                .opacity(isTransposeEnabled ? 1.0 : 0.75)
+                .help("半音数を 0 にリセット（ON/OFF 状態は維持）")
             }
 
             Slider(
@@ -77,9 +95,21 @@ struct TransposeControlView: View {
             )
             .controlSize(.small)
             .disabled(!isEnabled)
+            .opacity(isTransposeEnabled ? 1.0 : 0.55)
             .accessibilityLabel("トランスポーズ")
-            .accessibilityValue(PhaslitViewModel.formatPitchTranspose(transpose))
+            .accessibilityValue(isTransposeEnabled ? "\(formattedValue)（有効）" : "\(formattedValue)（無効）")
         }
+    }
+
+    private var enabledBinding: Binding<Bool> {
+        Binding(
+            get: { isTransposeEnabled },
+            set: { newValue in
+                if newValue != isTransposeEnabled {
+                    onToggleEnabled(newValue)
+                }
+            }
+        )
     }
 
     private var sliderBinding: Binding<Double> {
@@ -87,10 +117,20 @@ struct TransposeControlView: View {
             get: { Double(transpose.semitones) },
             set: { newValue in
                 let next = PitchTranspose(semitones: Int(newValue.rounded()))
-                if next != transpose {
+                if next != transpose || !isTransposeEnabled {
                     onChange(next)
                 }
             }
         )
+    }
+
+    static func toggleHelpText(transpose: PitchTranspose, isTransposeEnabled: Bool) -> String {
+        if isTransposeEnabled {
+            return "トランスポーズを無効にする（ピッチシフトをバイパス）"
+        }
+        if transpose.isDefault {
+            return "トランスポーズを有効にする（0 半音のままピッチシフト処理を維持）"
+        }
+        return "トランスポーズを有効にする（\(PhaslitViewModel.formatPitchTranspose(transpose))を適用）"
     }
 }

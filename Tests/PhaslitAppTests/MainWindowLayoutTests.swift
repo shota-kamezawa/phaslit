@@ -135,6 +135,7 @@ struct MainWindowLayoutTests {
         // 1. Live capture mode with active capture, non-zero transpose, expanded frequency filter, and 2D spectrum map.
         viewModel.selectInputMode(.liveCapture)
         viewModel.setLivePitchTranspose(semitones: -2)
+        #expect(viewModel.isLivePitchTransposeEnabled)
         viewModel.start()
         viewModel.isFrequencyFilterExpanded = true
         viewModel.visualizationMode = .map2D
@@ -449,8 +450,16 @@ private final class LayoutTestLiveSession: AudioPassthroughSession, @unchecked S
 private final class LayoutTestLiveBackend: AudioPassthroughBackend, @unchecked Sendable {
     private let pitchControlStore = PitchShiftControlStore()
 
+    var isPitchTransposeEnabled: Bool {
+        !pitchControlStore.isBypassed
+    }
+
     var pitchTranspose: PitchTranspose {
         pitchControlStore.transpose
+    }
+
+    func setPitchTransposeEnabled(_ enabled: Bool) {
+        pitchControlStore.setBypassed(!enabled)
     }
 
     func setPitchTranspose(_ transpose: PitchTranspose) {
@@ -466,6 +475,7 @@ private final class LayoutTestFileBackend: AudioFilePlaybackBackend, @unchecked 
     private let lock = NSLock()
     private var currentState: AudioFilePlaybackState = .idle
     private var currentRate: Float = AudioFilePlaybackSpeed.defaultRate
+    private var isCurrentTransposeEnabled = false
     private var currentTranspose: PitchTranspose = .zero
     private var currentLoopRange: AudioFileLoopRange?
     private var eventHandler: (@Sendable (AudioFilePlaybackEvent) -> Void)?
@@ -486,6 +496,12 @@ private final class LayoutTestFileBackend: AudioFilePlaybackBackend, @unchecked 
         return currentRate
     }
 
+    var isPitchTransposeEnabled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return isCurrentTransposeEnabled
+    }
+
     var pitchTranspose: PitchTranspose {
         lock.lock()
         defer { lock.unlock() }
@@ -502,12 +518,12 @@ private final class LayoutTestFileBackend: AudioFilePlaybackBackend, @unchecked 
         lock.lock()
         let playing = currentState.isPlaying
         let rate = currentRate
-        let transpose = currentTranspose
+        let transposeEnabled = isCurrentTransposeEnabled
         lock.unlock()
         guard playing else {
             return nil
         }
-        let bypassed = AudioFilePlaybackSpeed.isDefault(rate) && transpose.isDefault
+        let bypassed = AudioFilePlaybackSpeed.isDefault(rate) && !transposeEnabled
         return AudioLatencyCalculator.filePlaybackMetrics(
             fftSize: 2048,
             sampleRate: 48_000.0,
@@ -563,6 +579,12 @@ private final class LayoutTestFileBackend: AudioFilePlaybackBackend, @unchecked 
     func setPlaybackRate(_ rate: Float) {
         lock.lock()
         currentRate = AudioFilePlaybackSpeed.clamped(rate)
+        lock.unlock()
+    }
+
+    func setPitchTransposeEnabled(_ enabled: Bool) {
+        lock.lock()
+        isCurrentTransposeEnabled = enabled
         lock.unlock()
     }
 

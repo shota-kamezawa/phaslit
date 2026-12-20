@@ -7,27 +7,33 @@ import Testing
 
 @Suite("PitchShiftControlStore Tests")
 struct PitchShiftControlStoreTests {
-    @Test("Initializes defaults, clamps semitones, and normalizes 0-semitone bypass")
-    func initializationAndNormalization() {
+    @Test("Initializes defaults, clamps semitones, and keeps bypass independent of 0 semitones")
+    func initializationAndIndependentBypass() {
         let defaultStore = PitchShiftControlStore()
         #expect(defaultStore.transpose == .zero)
+        #expect(defaultStore.isBypassed == true)
         #expect(
             defaultStore.load() == PitchShiftControlSnapshot(transpose: .zero, isBypassed: true, resetGeneration: 0))
         #expect(
             defaultStore.tryLoadRealtime()
                 == PitchShiftControlSnapshot(transpose: .zero, isBypassed: true, resetGeneration: 0))
 
-        let activeStore = PitchShiftControlStore(initial: PitchTranspose(semitones: 5))
+        // Bypass defaults to true even with non-zero semitones unless explicitly enabled.
+        let preservedBypassed = PitchShiftControlStore(initial: PitchTranspose(semitones: 5))
+        #expect(preservedBypassed.transpose == PitchTranspose(semitones: 5))
+        #expect(preservedBypassed.isBypassed == true)
+        #expect(preservedBypassed.load().isBypassed == true)
+
+        let activeStore = PitchShiftControlStore(initial: PitchTranspose(semitones: 5), isBypassed: false)
         #expect(activeStore.transpose == PitchTranspose(semitones: 5))
+        #expect(activeStore.isBypassed == false)
         #expect(activeStore.load().isBypassed == false)
 
-        let explicitlyBypassed = PitchShiftControlStore(initial: PitchTranspose(semitones: -4), isBypassed: true)
-        #expect(explicitlyBypassed.transpose == PitchTranspose(semitones: -4))
-        #expect(explicitlyBypassed.load().isBypassed == true)
-
-        // 0 semitones always normalizes to bypassed even if isBypassed: false is passed.
-        let zeroForcedActive = PitchShiftControlStore(initial: .zero, isBypassed: false)
-        #expect(zeroForcedActive.load().isBypassed == true)
+        // 0 semitones stays active (non-bypassed) when isBypassed: false is passed.
+        let zeroActive = PitchShiftControlStore(initial: .zero, isBypassed: false)
+        #expect(zeroActive.transpose == .zero)
+        #expect(zeroActive.isBypassed == false)
+        #expect(zeroActive.load().isBypassed == false)
 
         let clamped = PitchTranspose(semitones: 99)
         #expect(clamped.semitones == PitchTranspose.maxSemitones)
@@ -37,20 +43,21 @@ struct PitchShiftControlStoreTests {
     func roundTripMutationsAndRawPointer() {
         let store = PitchShiftControlStore()
 
+        // Storing semitones without isBypassed preserves the current bypassed state (true).
         store.store(PitchTranspose(semitones: 3))
         let snap1 = PitchShiftControlSnapshot(
-            transpose: PitchTranspose(semitones: 3), isBypassed: false, resetGeneration: 0)
+            transpose: PitchTranspose(semitones: 3), isBypassed: true, resetGeneration: 0)
         #expect(store.load() == snap1)
         #expect(store.tryLoadRealtime() == snap1)
         #expect(PitchShiftControlStore.tryLoadRealtime(from: UnsafePointer(store.pointer)) == snap1)
 
-        store.setBypassed(true)
+        // Enabling preserves stored semitones.
+        store.setBypassed(false)
         let snap2 = PitchShiftControlSnapshot(
-            transpose: PitchTranspose(semitones: 3), isBypassed: true, resetGeneration: 0)
+            transpose: PitchTranspose(semitones: 3), isBypassed: false, resetGeneration: 0)
         #expect(store.load() == snap2)
         #expect(PitchShiftControlStore.tryLoadRealtime(from: UnsafePointer(store.pointer)) == snap2)
 
-        store.setBypassed(false)
         let gen1 = store.requestReset()
         #expect(gen1 == 1)
         let snap3 = PitchShiftControlSnapshot(
@@ -58,16 +65,22 @@ struct PitchShiftControlStoreTests {
         #expect(store.load() == snap3)
         #expect(PitchShiftControlStore.tryLoadRealtime(from: UnsafePointer(store.pointer)) == snap3)
 
-        // Storing 0 semitones preserves resetGeneration and forces bypass.
+        // Storing 0 semitones preserves both resetGeneration and active (non-bypassed) state.
         store.store(.zero)
-        let snap4 = PitchShiftControlSnapshot(transpose: .zero, isBypassed: true, resetGeneration: 1)
+        let snap4 = PitchShiftControlSnapshot(transpose: .zero, isBypassed: false, resetGeneration: 1)
         #expect(store.load() == snap4)
         #expect(PitchShiftControlStore.tryLoadRealtime(from: UnsafePointer(store.pointer)) == snap4)
+
+        // Explicit isBypassed in store(_:isBypassed:) updates both fields atomically.
+        store.store(PitchTranspose(semitones: -2), isBypassed: true)
+        let snap5 = PitchShiftControlSnapshot(
+            transpose: PitchTranspose(semitones: -2), isBypassed: true, resetGeneration: 1)
+        #expect(store.load() == snap5)
     }
 
     @Test("Concurrent reads and writes never produce torn snapshots")
     func concurrentAccessNeverTears() async {
-        let store = PitchShiftControlStore(initial: PitchTranspose(semitones: -5))
+        let store = PitchShiftControlStore(initial: PitchTranspose(semitones: -5), isBypassed: false)
         let profileA = PitchShiftControlSnapshot(
             transpose: PitchTranspose(semitones: -5), isBypassed: false, resetGeneration: 0)
         let profileB = PitchShiftControlSnapshot(

@@ -610,6 +610,7 @@ struct ProcessTapAudioEngineTests {
             currentOutputDeviceProvider: { observedDevice.value }
         )
 
+        #expect(engine.isPitchTransposeEnabled == false)
         #expect(engine.pitchTranspose == .zero)
         #expect(engine.pitchShiftLatencyInfo == nil)
 
@@ -621,8 +622,15 @@ struct ProcessTapAudioEngineTests {
         #expect(!zeroMetrics.isPitchShiftActive)
         #expect(zeroMetrics.pitchShiftLatencySeconds == 0)
 
+        // Changing semitones while disabled keeps the stage bypassed.
         engine.setPitchTranspose(PitchTranspose(semitones: -4))
         #expect(engine.pitchTranspose == PitchTranspose(semitones: -4))
+        #expect(engine.isPitchTransposeEnabled == false)
+        #expect(engine.pitchShiftLatencyInfo?.isActive == false)
+
+        // Enabling activates the stage and includes lookahead latency.
+        engine.setPitchTransposeEnabled(true)
+        #expect(engine.isPitchTransposeEnabled == true)
         let active48k = try #require(engine.pitchShiftLatencyInfo)
         #expect(active48k.isActive == true)
         #expect(abs(active48k.activeLatencySeconds - (4096.0 / 48_000.0)) < 1e-6)
@@ -636,7 +644,7 @@ struct ProcessTapAudioEngineTests {
             ) < 1e-6
         )
 
-        // Output device / sample-rate reconfiguration preserves transpose and updates configured latency.
+        // Output device / sample-rate reconfiguration preserves enabled state and semitones.
         let reconfigured = DispatchSemaphore(value: 0)
         engine.setEventHandler { event in
             if case .reconfigured = event {
@@ -648,6 +656,7 @@ struct ProcessTapAudioEngineTests {
         monitorFactory.monitors[0].emit(.defaultOutputDeviceChanged)
         #expect(reconfigured.wait(timeout: .now() + 2.0) == .success)
 
+        #expect(engine.isPitchTransposeEnabled == true)
         #expect(engine.pitchTranspose == PitchTranspose(semitones: -4))
         let active44k = try #require(engine.pitchShiftLatencyInfo)
         #expect(active44k.isActive == true)
@@ -656,13 +665,28 @@ struct ProcessTapAudioEngineTests {
         #expect(activeMetrics44k.isPitchShiftActive)
         #expect(abs(activeMetrics44k.pitchShiftLatencySeconds - (4096.0 / 44_100.0)) < 1e-6)
 
-        // DSPConfiguration reinitialization also preserves transpose.
+        // DSPConfiguration reinitialization also preserves enabled state and semitones.
         try engine.updateDSPConfiguration(.lowLatency)
+        #expect(engine.isPitchTransposeEnabled == true)
         #expect(engine.pitchTranspose == PitchTranspose(semitones: -4))
         #expect(engine.pitchShiftLatencyInfo?.isActive == true)
         #expect(engine.latencyMetrics?.isPitchShiftActive == true)
 
+        // Returning to 0 semitones while enabled keeps the stage active (non-bypassed).
         engine.setPitchTranspose(.zero)
+        #expect(engine.isPitchTransposeEnabled == true)
+        let zeroActiveInfo = try #require(engine.pitchShiftLatencyInfo)
+        #expect(zeroActiveInfo.isActive == true)
+        #expect(abs(zeroActiveInfo.activeLatencySeconds - (4096.0 / 44_100.0)) < 1e-6)
+        let zeroActiveMetrics = try #require(engine.latencyMetrics)
+        #expect(zeroActiveMetrics.isPitchShiftActive)
+        #expect(abs(zeroActiveMetrics.pitchShiftLatencySeconds - (4096.0 / 44_100.0)) < 1e-6)
+
+        // Disabling bypasses the stage while preserving semitones.
+        engine.setPitchTranspose(PitchTranspose(semitones: 3))
+        engine.setPitchTransposeEnabled(false)
+        #expect(engine.isPitchTransposeEnabled == false)
+        #expect(engine.pitchTranspose == PitchTranspose(semitones: 3))
         let bypassedInfo = try #require(engine.pitchShiftLatencyInfo)
         #expect(bypassedInfo.isActive == false)
         #expect(bypassedInfo.activeLatencySeconds == 0)
@@ -679,11 +703,14 @@ struct ProcessTapAudioEngineTests {
         let backend = MinimalStubPassthroughBackend()
         let engine = ProcessTapAudioEngine(backend: backend)
 
+        #expect(engine.isPitchTransposeEnabled == false)
         #expect(engine.pitchTranspose == .zero)
         #expect(engine.pitchShiftLatencyInfo == nil)
 
         try engine.start(source: .systemAudio)
         #expect(engine.pitchShiftLatencyInfo == nil)
+        engine.setPitchTransposeEnabled(true)
+        #expect(engine.isPitchTransposeEnabled == false)
         engine.setPitchTranspose(PitchTranspose(semitones: 3))
         #expect(engine.pitchTranspose == .zero)
         engine.stop()
@@ -918,6 +945,10 @@ private final class MockPassthroughBackend: AudioPassthroughBackend, @unchecked 
         return _dspConfiguration
     }
 
+    var isPitchTransposeEnabled: Bool {
+        !pitchControlStore.isBypassed
+    }
+
     var pitchTranspose: PitchTranspose {
         pitchControlStore.transpose
     }
@@ -926,6 +957,10 @@ private final class MockPassthroughBackend: AudioPassthroughBackend, @unchecked 
         lock.lock()
         _dspConfiguration = configuration
         lock.unlock()
+    }
+
+    func setPitchTransposeEnabled(_ isEnabled: Bool) {
+        pitchControlStore.setBypassed(!isEnabled)
     }
 
     func setPitchTranspose(_ transpose: PitchTranspose) {

@@ -42,10 +42,14 @@ package protocol AudioPassthroughBackend: Sendable {
     var dspConfiguration: DSPConfiguration { get }
     /// Active semitone pitch transposition applied after STFT spatial processing.
     var pitchTranspose: PitchTranspose { get }
+    /// Whether the live pitch-shift stage is enabled (`false` = bypassed).
+    var isPitchTransposeEnabled: Bool { get }
     /// Updates the STFT / DSP configuration used for subsequent sessions.
     func updateDSPConfiguration(_ configuration: DSPConfiguration)
     /// Updates live pitch transposition lock-free for active and subsequent sessions.
     func setPitchTranspose(_ transpose: PitchTranspose)
+    /// Enables or bypasses live pitch transposition lock-free while preserving the semitone value.
+    func setPitchTransposeEnabled(_ enabled: Bool)
     func startSession(for source: AudioCaptureSource) throws -> any AudioPassthroughSession
 }
 
@@ -58,9 +62,15 @@ extension AudioPassthroughBackend {
         .zero
     }
 
+    package var isPitchTransposeEnabled: Bool {
+        false
+    }
+
     package func updateDSPConfiguration(_ configuration: DSPConfiguration) {}
 
     package func setPitchTranspose(_ transpose: PitchTranspose) {}
+
+    package func setPitchTransposeEnabled(_ enabled: Bool) {}
 }
 
 /// Manages the lifecycle of Core Audio Process Tap passthrough playback.
@@ -174,6 +184,11 @@ package final class ProcessTapAudioEngine: @unchecked Sendable {
         backend.pitchTranspose
     }
 
+    /// Whether the live pitch-shift stage is enabled (`false` = bypassed).
+    package var isPitchTransposeEnabled: Bool {
+        backend.isPitchTransposeEnabled
+    }
+
     /// Latest latency metrics for the active capture session, or `nil` when not running.
     package var latencyMetrics: LiveCaptureLatencyMetrics? {
         lock.lock()
@@ -201,6 +216,11 @@ package final class ProcessTapAudioEngine: @unchecked Sendable {
     /// Updates live pitch transposition lock-free without restarting the capture session.
     package func setPitchTranspose(_ transpose: PitchTranspose) {
         backend.setPitchTranspose(transpose)
+    }
+
+    /// Enables or bypasses live pitch transposition lock-free without restarting the capture session.
+    package func setPitchTransposeEnabled(_ enabled: Bool) {
+        backend.setPitchTransposeEnabled(enabled)
     }
 
     /// Updates the STFT / DSP configuration (such as FFT / hop size).
