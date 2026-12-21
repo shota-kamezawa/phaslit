@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import io
 import json
-import os
 import subprocess
 import tempfile
 import unittest
@@ -92,9 +91,8 @@ let package = Package(
         self.assertEqual(targets[3].path, "Tests/PhaslitDSPTests")
 
     def test_missing_manifest_raises(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            with self.assertRaises(arch.PackageParseError):
-                arch.parse_targets_static(tmp)
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaises(arch.PackageParseError):
+            arch.parse_targets_static(tmp)
 
 
 class CheckTargetDependenciesTests(unittest.TestCase):
@@ -249,7 +247,7 @@ class MainEntrypointTests(unittest.TestCase):
     def test_nonexistent_root_returns_error(self) -> None:
         stderr_buf = io.StringIO()
         with redirect_stderr(stderr_buf):
-            code = arch.main(["--root", os.path.join(tempfile.gettempdir(), "phaslit-does-not-exist-xyz")])
+            code = arch.main(["--root", str(Path(tempfile.gettempdir()) / "phaslit-does-not-exist-xyz")])
         self.assertEqual(code, 1)
         self.assertIn("does not exist", stderr_buf.getvalue())
 
@@ -290,7 +288,7 @@ class ParseTargetsDumpPackageTests(unittest.TestCase):
             stderr="",
         )
         with mock.patch.object(arch.subprocess, "run", return_value=completed):
-            targets = arch.parse_targets_dump_package("/tmp/repo")
+            targets = arch.parse_targets_dump_package("/work/repo")
 
         by_name = {t.name: t for t in targets}
         self.assertEqual(by_name["PhaslitDSP"].kind, "target")
@@ -308,18 +306,22 @@ class ParseTargetsDumpPackageTests(unittest.TestCase):
         self.assertEqual(by_name["PhaslitDSPTests"].path, "Tests/PhaslitDSPTests")
 
     def test_error_paths_raise_package_parse_error(self) -> None:
-        with mock.patch.object(arch.subprocess, "run", side_effect=OSError("missing swift")):
-            with self.assertRaises(arch.PackageParseError):
-                arch.parse_targets_dump_package("/tmp/repo")
+        with (
+            mock.patch.object(arch.subprocess, "run", side_effect=OSError("missing swift")),
+            self.assertRaises(arch.PackageParseError),
+        ):
+            arch.parse_targets_dump_package("/work/repo")
 
         called_err = subprocess.CalledProcessError(
             returncode=1,
             cmd=["swift", "package", "dump-package"],
             stderr="invalid manifest",
         )
-        with mock.patch.object(arch.subprocess, "run", side_effect=called_err):
-            with self.assertRaises(arch.PackageParseError):
-                arch.parse_targets_dump_package("/tmp/repo")
+        with (
+            mock.patch.object(arch.subprocess, "run", side_effect=called_err),
+            self.assertRaises(arch.PackageParseError),
+        ):
+            arch.parse_targets_dump_package("/work/repo")
 
         for bad_stdout in (
             "{not-json",
@@ -333,9 +335,11 @@ class ParseTargetsDumpPackageTests(unittest.TestCase):
                 stdout=bad_stdout,
                 stderr="",
             )
-            with mock.patch.object(arch.subprocess, "run", return_value=completed):
-                with self.assertRaises(arch.PackageParseError):
-                    arch.parse_targets_dump_package("/tmp/repo")
+            with (
+                mock.patch.object(arch.subprocess, "run", return_value=completed),
+                self.assertRaises(arch.PackageParseError),
+            ):
+                arch.parse_targets_dump_package("/work/repo")
 
 
 if __name__ == "__main__":

@@ -7,7 +7,10 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import Callable, Sequence
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Sequence
 
 PRUNED_DIRS: frozenset[str] = frozenset({".git", ".build", "build"})
 
@@ -16,9 +19,7 @@ def discover_shell_scripts(root_dir: Path) -> list[Path]:
     found: list[Path] = []
     for dirpath, dirnames, filenames in os.walk(root_dir):
         dirnames[:] = sorted(d for d in dirnames if d not in PRUNED_DIRS)
-        for filename in sorted(filenames):
-            if filename.endswith(".sh"):
-                found.append(Path(dirpath) / filename)
+        found.extend(Path(dirpath) / filename for filename in sorted(filenames) if filename.endswith(".sh"))
     return found
 
 

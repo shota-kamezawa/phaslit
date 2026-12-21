@@ -10,6 +10,7 @@ arbitre = "3.1.0"
 dprint = "0.67.1"
 gitleaks = "8.30.1"
 lefthook = "2.3.3"
+ruff = "0.17.8"
 shellcheck = "0.12.0"
 
 [tasks."check:secrets"]
@@ -40,21 +41,29 @@ run = "python3 scripts/lint-shell.py"
 description = "Swift フォーマット & リント検査"
 run = "python3 scripts/lint-swift.py"
 
+[tasks."lint:python"]
+description = "Python 静的リント & フォーマット検査（ruff）"
+run = "python3 scripts/lint-python.py"
+
 [tasks."lint:dprint"]
-description = "dprint による Swift 以外のファイルのフォーマット検査"
+description = "dprint による Swift / Python 以外のファイルのフォーマット検査"
 run = "dprint check"
 
 [tasks."format:swift"]
 description = "Swift ソースコードの自動フォーマット"
 run = "python3 scripts/format-swift.py"
 
+[tasks."format:python"]
+description = "Python の安全な自動修正 & フォーマット（ruff）"
+run = "python3 scripts/format-python.py"
+
 [tasks."format:dprint"]
-description = "dprint による Swift 以外のファイルの自動フォーマット"
+description = "dprint による Swift / Python 以外のファイルの自動フォーマット"
 run = "dprint fmt"
 
 [tasks.format]
-description = "Swift および Swift 以外のファイルを一括で自動フォーマット"
-depends = ["format:swift", "format:dprint"]
+description = "Swift・Python・その他ファイルを一括で自動フォーマット"
+depends = ["format:swift", "format:python", "format:dprint"]
 
 [tasks."test:scripts"]
 description = "Python 開発スクリプトの単体テストを実行"
@@ -90,4 +99,13 @@ run = "python3 scripts/generate-screenshots.py"
 
 [tasks.check]
 description = "ローカル静的検証・スクリプトテストを一括実行"
-depends = ["check:compliance", "check:arch", "lint:actions", "lint:shell", "lint:swift", "lint:dprint", "test:scripts"]
+depends = [
+  "check:compliance",
+  "check:arch",
+  "lint:actions",
+  "lint:shell",
+  "lint:swift",
+  "lint:python",
+  "lint:dprint",
+  "test:scripts",
+]

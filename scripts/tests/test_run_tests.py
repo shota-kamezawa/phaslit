@@ -101,7 +101,7 @@ class BuildSwiftTestCommandTests(unittest.TestCase):
         )
 
     def test_omits_plugin_flags_when_plugin_dir_absent_or_no_swiftc(self) -> None:
-        root = Path("/tmp/repo")
+        root = Path("/work/repo")
         self.assertEqual(
             run_tests.build_swift_test_command(root, ["--parallel"], swiftc_path=None),
             ["swift", "test", "--package-path", str(root), "--parallel"],
@@ -118,14 +118,14 @@ class MainTests(unittest.TestCase):
 
         code = run_tests.main(
             ["--verbose"],
-            root_dir=Path("/tmp/project"),
+            root_dir=Path("/work/project"),
             which=lambda _name: None,
             runner=fake_runner,
         )
         self.assertEqual(code, 42)
         self.assertEqual(
             recorded,
-            [["swift", "test", "--package-path", "/tmp/project", "--verbose"]],
+            [["swift", "test", "--package-path", "/work/project", "--verbose"]],
         )
 
 

@@ -20,23 +20,21 @@ class ParseArgsTests(unittest.TestCase):
 
     def test_custom_output_dir(self) -> None:
         self.assertEqual(
-            screenshots.parse_args(["--output-dir", "/tmp/out"], Path("/repo/docs/images")),
-            Path("/tmp/out"),
+            screenshots.parse_args(["--output-dir", "/work/out"], Path("/repo/docs/images")),
+            Path("/work/out"),
         )
 
     def test_missing_output_dir_value_exits_two(self) -> None:
         err = io.StringIO()
-        with redirect_stderr(err):
-            with self.assertRaises(SystemExit) as ctx:
-                screenshots.parse_args(["--output-dir"], Path("/repo/docs/images"))
+        with redirect_stderr(err), self.assertRaises(SystemExit) as ctx:
+            screenshots.parse_args(["--output-dir"], Path("/repo/docs/images"))
         self.assertEqual(ctx.exception.code, 2)
         self.assertIn("requires a directory path", err.getvalue())
 
     def test_unknown_arg_exits_two(self) -> None:
         err = io.StringIO()
-        with redirect_stderr(err):
-            with self.assertRaises(SystemExit) as ctx:
-                screenshots.parse_args(["--bogus"], Path("/repo/docs/images"))
+        with redirect_stderr(err), self.assertRaises(SystemExit) as ctx:
+            screenshots.parse_args(["--bogus"], Path("/repo/docs/images"))
         self.assertEqual(ctx.exception.code, 2)
 
 

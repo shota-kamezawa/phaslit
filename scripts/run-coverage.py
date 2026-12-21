@@ -10,7 +10,10 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Mapping
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 PREFERRED_TARGET_ORDER: tuple[str, ...] = (
     "CPhaslitAtomics",
@@ -128,17 +131,15 @@ def parse_args(argv: list[str] | None = None) -> CoverageOptions:
 
 def has_partial_test_filter(test_args: tuple[str, ...] | list[str]) -> bool:
     """Return True when swift test arguments restrict which tests run."""
-    for arg in test_args:
-        if arg in ("--filter", "--skip") or arg.startswith(("--filter=", "--skip=")):
-            return True
-    return False
+    return any(arg in ("--filter", "--skip") or arg.startswith(("--filter=", "--skip=")) for arg in test_args)
 
 
 def find_llvm_cov() -> str | None:
-    if shutil.which("xcrun"):
+    xcrun_path = shutil.which("xcrun")
+    if xcrun_path:
         try:
-            proc = subprocess.run(
-                ["xcrun", "--find", "llvm-cov"],
+            proc = subprocess.run(  # noqa: S603  # 解決済み xcrun バイナリの固定コマンド実行
+                [xcrun_path, "--find", "llvm-cov"],
                 check=True,
                 capture_output=True,
                 text=True,
@@ -193,7 +194,7 @@ def load_coverage_payload(
             cmd.extend(["-object", str(binary)])
 
         try:
-            proc = subprocess.run(
+            proc = subprocess.run(  # noqa: S603  # 解決済み llvm-cov によるプロファイル出力
                 cmd,
                 check=True,
                 capture_output=True,
@@ -210,7 +211,7 @@ def load_coverage_payload(
         raise CoverageError(f"Coverage JSON not found at {codecov_json}")
 
     try:
-        with codecov_json.open("r", encoding="utf-8") as fh:
+        with codecov_json.open(encoding="utf-8") as fh:
             return json.load(fh)
     except ValueError as exc:
         raise CoverageError(f"Invalid coverage JSON at {codecov_json}: {exc}") from exc
@@ -219,8 +220,8 @@ def load_coverage_payload(
 def load_package_target_paths(package_root: str) -> list[tuple[str, str]]:
     """Resolve (real_path, target_name) for non-test targets via `swift package dump-package`."""
     try:
-        proc = subprocess.run(
-            ["swift", "package", "--package-path", package_root, "dump-package"],
+        proc = subprocess.run(  # noqa: S603  # 固定の swift package コマンド実行
+            ["swift", "package", "--package-path", package_root, "dump-package"],  # noqa: S607  # PATH 上の swift を使用
             check=True,
             capture_output=True,
             text=True,
@@ -236,8 +237,8 @@ def load_package_target_paths(package_root: str) -> list[tuple[str, str]]:
         name = target.get("name")
         if not name:
             continue
-        rel_path = target.get("path") or os.path.join("Sources", name)
-        abs_path = os.path.realpath(os.path.join(package_root, rel_path))
+        rel_path = target.get("path") or str(Path("Sources") / name)
+        abs_path = os.path.realpath(Path(package_root) / rel_path)
         resolved.append((abs_path, str(name)))
 
     # Match most specific (deepest) target path first.
@@ -312,7 +313,7 @@ def aggregate_coverage(
     package_target_paths: list[tuple[str, str]],
 ) -> tuple[dict[str, dict[str, int]], dict[str, dict[str, Any]], dict[str, int]]:
     real_root = os.path.realpath(root_dir)
-    sources_dir = os.path.join(real_root, "Sources")
+    sources_dir = str(Path(real_root) / "Sources")
 
     data_entries = payload.get("data", [])
     if not data_entries:
@@ -333,10 +334,10 @@ def aggregate_coverage(
                 continue
 
             rel_from_sources = os.path.relpath(file_real, sources_dir)
-            parts = rel_from_sources.split(os.sep)
+            parts = list(Path(rel_from_sources).parts)
             if not parts:
                 continue
-            display_path = os.path.join("Sources", rel_from_sources).replace(os.sep, "/")
+            display_path = (Path("Sources") / rel_from_sources).as_posix()
 
             summary = file_item.get("summary", {})
             if display_path not in file_buckets:
@@ -668,7 +669,7 @@ def main(
     run_tests_script = resolved_root / "scripts" / "run-tests.py"
 
     try:
-        proc = subprocess.run(
+        proc = subprocess.run(  # noqa: S603  # 自リポジトリの run-tests.py を実行
             [sys.executable, str(run_tests_script), "--show-codecov-path"],
             check=True,
             capture_output=True,
@@ -694,7 +695,7 @@ def main(
             *CLANG_COVERAGE_FLAGS,
             *options.test_args,
         ]
-        result = subprocess.run(test_cmd)
+        result = subprocess.run(test_cmd)  # noqa: S603  # 自リポジトリの run-tests.py を実行
         if result.returncode != 0:
             return result.returncode
 
@@ -744,7 +745,7 @@ def main(
 
     summary_path = env.get("GITHUB_STEP_SUMMARY", "")
     if summary_path:
-        with open(summary_path, "a", encoding="utf-8") as sf:
+        with Path(summary_path).open("a", encoding="utf-8") as sf:
             sf.write(
                 format_github_step_summary(
                     targets,

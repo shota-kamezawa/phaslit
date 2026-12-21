@@ -8,15 +8,18 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import Callable, Mapping, Sequence
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Mapping, Sequence
 
 USAGE_TEXT = """\
 Usage: python3 scripts/ci-helpers.py <subcommand> [args...]
 
 Subcommands:
-  swift-version-hash                           Print `swift --version` and write SHA-256 hash to GITHUB_OUTPUT.
-  prepare-mise-update-pr [--output <path>]     Generate PR body for mise tool updates from `git diff -- mise.toml`.
-  prepare-dprint-update-pr [--output <path>]   Generate PR body for dprint plugin updates from `git diff -- dprint.json`.
+  swift-version-hash                          Print `swift --version` and write SHA-256 hash to GITHUB_OUTPUT.
+  prepare-mise-update-pr [--output <path>]    Generate PR body for mise updates from `git diff -- mise.toml`.
+  prepare-dprint-update-pr [--output <path>]  Generate PR body for dprint updates from `git diff -- dprint.json`.
 """
 
 
@@ -45,13 +48,17 @@ def _render_update_pr_body(
         "```\n"
         "\n"
         "> [!NOTE]\n"
-        "> この PR は `GITHUB_TOKEN` で作成されているため、`pull_request` トリガーの CI は承認待ち（`action_required`）になります。内容を確認後、PR 画面の **Approve and run** から CI を実行してください。\n"
+        "> この PR は `GITHUB_TOKEN` で作成されているため、`pull_request` トリガーの CI は承認待ち"
+        "（`action_required`）になります。内容を確認後、PR 画面の **Approve and run** から CI を実行してください。\n"
     )
 
 
 def render_mise_update_pr_body(diff_output: str) -> str:
     return _render_update_pr_body(
-        summary="`mise upgrade --bump --no-global` により `mise.toml` および `mise.lock`（`linux-x64` / `macos-arm64` / `macos-x64`）を更新しました。",
+        summary=(
+            "`mise upgrade --bump --no-global` により `mise.toml` および `mise.lock`"
+            "（`linux-x64` / `macos-arm64` / `macos-x64`）を更新しました。"
+        ),
         target_file="mise.toml",
         empty_diff_note="(mise.toml に差分はありません。mise.lock のみ更新されました)",
         diff_output=diff_output,
@@ -61,7 +68,10 @@ def render_mise_update_pr_body(diff_output: str) -> str:
 def render_dprint_update_pr_body(diff_output: str) -> str:
     """Render PR body for `dprint config update` changes in `dprint.json`."""
     return _render_update_pr_body(
-        summary="`dprint config update --yes --minimum-dependency-age P3D` により `dprint.json` のプラグインバージョンおよびチェックサムを更新しました。",
+        summary=(
+            "`dprint config update --yes --minimum-dependency-age P3D` により `dprint.json` の"
+            "プラグインバージョンおよびチェックサムを更新しました。"
+        ),
         target_file="dprint.json",
         empty_diff_note="(dprint.json に差分はありません)",
         diff_output=diff_output,

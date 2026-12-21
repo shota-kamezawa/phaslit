@@ -9,7 +9,10 @@ import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Mapping, Sequence
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Mapping, Sequence
 
 README_ICON_SPECS: tuple[tuple[str, str], ...] = (
     ("phaslit-app-icon-light.png", "Default"),

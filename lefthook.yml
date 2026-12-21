@@ -9,6 +9,10 @@ pre-commit:
             glob: "*.swift"
             run: mise run format:swift {staged_files}
             stage_fixed: true
+          - name: format:python
+            glob: "*.py"
+            run: mise run format:python {staged_files}
+            stage_fixed: true
           - name: format:dprint
             run: mise run format:dprint -- --allow-no-files {staged_files}
             stage_fixed: true
@@ -31,6 +35,15 @@ pre-commit:
           - name: lint:swift
             glob: "*.swift"
             run: mise run lint:swift {staged_files}
+          - name: lint:swift-config
+            glob: ".swift-format"
+            run: mise run lint:swift
+          - name: lint:python
+            glob: "*.py"
+            run: mise run lint:python {staged_files}
+          - name: lint:python-config
+            glob: "ruff.toml"
+            run: mise run lint:python
           - name: lint:dprint
             glob: "dprint.json"
             run: mise run lint:dprint
@@ -40,6 +53,7 @@ pre-commit:
               - "mise.toml"
               - "lefthook.yml"
               - "dprint.json"
+              - "ruff.toml"
               - ".github/workflows/*.yml"
             run: mise run test:scripts
 

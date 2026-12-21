@@ -13,7 +13,10 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Mapping, Sequence
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Mapping, Sequence
 
 SEMVER_PATTERN = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
 POSITIVE_INT_PATTERN = re.compile(r"^[1-9][0-9]*$")
@@ -173,8 +176,10 @@ def render_release_notes(
         "\n"
         f"- 配布バイナリは **Apple Silicon（arm64）向け単体ビルド**（ビルド番号: `{build_number}`）です。"
         "Intel Mac の場合はソースからビルドしてください。\n"
-        "- 本アプリは **アドホック署名（Apple Notarization なし）** のため、初回起動時に macOS の Gatekeeper 警告が表示されることがあります。"
-        "起動できない場合は、`/Applications` に配置後に以下を実行するか、システム設定「プライバシーとセキュリティ」から「このまま開く」を選択してください。\n"
+        "- 本アプリは **アドホック署名（Apple Notarization なし）** のため、初回起動時に macOS の"
+        " Gatekeeper 警告が表示されることがあります。"
+        "起動できない場合は、`/Applications` に配置後に以下を実行するか、"
+        "システム設定「プライバシーとセキュリティ」から「このまま開く」を選択してください。\n"
         "\n"
         "```bash\n"
         "xattr -dr com.apple.quarantine /Applications/Phaslit.app\n"
@@ -188,7 +193,8 @@ def render_release_notes(
         "\n"
         "### ビルド来歴検証（Artifact Attestation）\n"
         "\n"
-        "[GitHub CLI](https://cli.github.com/) を使用して、このアーカイブが本リポジトリの GitHub Actions ワークフローでビルドされたことを検証できます。\n"
+        "[GitHub CLI](https://cli.github.com/) を使用して、このアーカイブが本リポジトリの"
+        " GitHub Actions ワークフローでビルドされたことを検証できます。\n"
         "\n"
         "```bash\n"
         f"gh attestation verify {archive_name} --repo {target_repo}\n"
