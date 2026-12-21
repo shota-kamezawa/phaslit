@@ -29,6 +29,13 @@ struct PhaslitApp: App {
             height: MainWindowLayoutMetrics.defaultHeight
         )
         .windowResizability(.contentMinSize)
+        .commands {
+            CommandGroup(replacing: .appInfo) {
+                Button("About Phaslit") {
+                    AboutPanelConfiguration.showStandardAboutPanel()
+                }
+            }
+        }
 
         MenuBarExtra {
             MenuBarMenuContentView(

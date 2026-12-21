@@ -20,12 +20,19 @@ REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
 
 def _populate_resources(
-    root: Path, *, include_plist: bool = True, include_icon_bundle: bool = True, include_icns: bool = True
+    root: Path,
+    *,
+    include_plist: bool = True,
+    include_license: bool = True,
+    include_icon_bundle: bool = True,
+    include_icns: bool = True,
 ) -> None:
     resources = root / "Resources"
     resources.mkdir(parents=True, exist_ok=True)
     if include_plist:
         (resources / "Info.plist").write_text("<plist/>", encoding="utf-8")
+    if include_license:
+        (root / "LICENSE").write_text("MIT License\n", encoding="utf-8")
     if include_icon_bundle:
         icon_bundle = resources / "AppIcon.icon"
         (icon_bundle / "Assets").mkdir(parents=True, exist_ok=True)
@@ -144,6 +151,24 @@ class MainTests(unittest.TestCase):
             self.assertFalse(called)
             self.assertIn("Info.plist not found", err.getvalue())
 
+    def test_missing_license_fails_before_running_swift(self) -> None:
+        called = False
+
+        def fake_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            nonlocal called
+            called = True
+            return subprocess.CompletedProcess(cmd, 0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _populate_resources(root, include_license=False)
+            err = io.StringIO()
+            with redirect_stderr(err):
+                code = build_app.main(["debug"], root_dir=root, runner=fake_runner)
+            self.assertEqual(code, 1)
+            self.assertFalse(called)
+            self.assertIn("LICENSE not found", err.getvalue())
+
     def test_missing_icon_bundle_fails_before_running_swift(self) -> None:
         called = False
 
@@ -213,6 +238,7 @@ class MainTests(unittest.TestCase):
                     icons_present_before_sign = (
                         (resources_dir / "Assets.car").is_file()
                         and (resources_dir / "AppIcon.icns").is_file()
+                        and (resources_dir / "LICENSE").is_file()
                         and (app_bundle / "Contents" / "Info.plist").is_file()
                     )
                 return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
@@ -227,6 +253,7 @@ class MainTests(unittest.TestCase):
             self.assertTrue(icons_present_before_sign)
             self.assertEqual((app_bundle / "Contents" / "Info.plist").read_text(encoding="utf-8"), "<plist/>")
             self.assertEqual((app_bundle / "Contents" / "PkgInfo").read_bytes(), b"APPL????")
+            self.assertEqual((resources_dir / "LICENSE").read_text(encoding="utf-8"), "MIT License\n")
             self.assertEqual((resources_dir / "Assets.car").read_bytes(), b"CAR_DATA")
             self.assertEqual((resources_dir / "AppIcon.icns").read_bytes(), b"icnsCUSTOM_FALLBACK")
             # Partial plist must stay outside the assembled bundle
@@ -281,6 +308,7 @@ class MainTests(unittest.TestCase):
             app_bundle = root / "build" / "Phaslit.app"
             resources_dir = app_bundle / "Contents" / "Resources"
             self.assertFalse((resources_dir / "Assets.car").exists())
+            self.assertEqual((resources_dir / "LICENSE").read_text(encoding="utf-8"), "MIT License\n")
             self.assertEqual((resources_dir / "AppIcon.icns").read_bytes(), b"icnsCUSTOM_FALLBACK")
             self.assertIn("fallback", out.getvalue())
             self.assertEqual(
@@ -448,6 +476,11 @@ class RepositoryIconAssetsTests(unittest.TestCase):
         icns_path = REPO_ROOT / "Resources" / "AppIcon.icns"
         self.assertTrue(icns_path.is_file())
         self.assertEqual(icns_path.read_bytes()[:4], b"icns")
+
+    def test_repository_license_exists_for_bundling(self) -> None:
+        license_path = REPO_ROOT / "LICENSE"
+        self.assertTrue(license_path.is_file())
+        self.assertIn("MIT License", license_path.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":
