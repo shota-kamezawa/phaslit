@@ -34,7 +34,7 @@ jobs:
         uses: github/gh-actions-lock@verify/v0.5.1
 
       - name: Setup mise tools
-        uses: jdx/mise-action@v5.3.0
+        uses: jdx/mise-action@v5.6.2
         with:
           minimum_release_age: "3d"
 
@@ -85,7 +85,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup mise (tasks only)
-        uses: jdx/mise-action@v5.3.0
+        uses: jdx/mise-action@v5.6.2
         with:
           install: false
           cache: false
