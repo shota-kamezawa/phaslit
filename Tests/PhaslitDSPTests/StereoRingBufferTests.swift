@@ -1,4 +1,5 @@
 import Testing
+
 @testable import PhaslitDSP
 
 @Suite("StereoRingBuffer Tests")
