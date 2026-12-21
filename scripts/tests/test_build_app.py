@@ -60,9 +60,8 @@ class ParseArgsTests(unittest.TestCase):
 
     def test_help_exits_zero(self) -> None:
         buf = io.StringIO()
-        with redirect_stdout(buf):
-            with self.assertRaises(SystemExit) as ctx:
-                build_app.parse_args(["--help"])
+        with redirect_stdout(buf), self.assertRaises(SystemExit) as ctx:
+            build_app.parse_args(["--help"])
         self.assertEqual(ctx.exception.code, 0)
         self.assertIn("Usage:", buf.getvalue())
 
@@ -70,9 +69,8 @@ class ParseArgsTests(unittest.TestCase):
         for argv in (["staging"], ["debug", "extra"]):
             with self.subTest(argv=argv):
                 buf = io.StringIO()
-                with redirect_stderr(buf):
-                    with self.assertRaises(SystemExit) as ctx:
-                        build_app.parse_args(argv)
+                with redirect_stderr(buf), self.assertRaises(SystemExit) as ctx:
+                    build_app.parse_args(argv)
                 self.assertEqual(ctx.exception.code, 1)
 
 
@@ -429,7 +427,8 @@ class RepositoryIconAssetsTests(unittest.TestCase):
         icon_bundle = REPO_ROOT / "Resources" / "AppIcon.icon"
         manifest = json.loads((icon_bundle / "icon.json").read_text(encoding="utf-8"))
 
-        # Default sRGB omits color-space-for-untagged-svg-colors; actool/ictool only accepts "display-p3" when specified.
+        # Default sRGB omits color-space-for-untagged-svg-colors;
+        # actool/ictool only accepts "display-p3" when specified.
         self.assertIn(manifest.get("color-space-for-untagged-svg-colors"), (None, "display-p3"))
         # Omit Xcode 27+ feature gates (e.g. "specular-location") so Xcode 26 actool can also compile the bundle.
         self.assertNotIn("features", manifest)
@@ -459,7 +458,7 @@ class RepositoryIconAssetsTests(unittest.TestCase):
                     referenced_assets.add(image_name)
                     svg_path = icon_bundle / "Assets" / image_name
                     self.assertTrue(svg_path.is_file(), f"Missing asset {svg_path}")
-                    root = ET.fromstring(svg_path.read_text(encoding="utf-8"))
+                    root = ET.fromstring(svg_path.read_text(encoding="utf-8"))  # noqa: S314  # リポジトリ内 SVG 検証
                     self.assertEqual(root.attrib.get("viewBox"), "0 0 1024 1024")
                     self.assertEqual(root.attrib.get("width"), "1024")
                     self.assertEqual(root.attrib.get("height"), "1024")

@@ -9,7 +9,10 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Sequence
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
 
 PRIVATE_API_PATTERN_STR = r"PrivateFrameworks|(^|[^A-Za-z0-9_])(dlopen|dlsym)([^A-Za-z0-9_]|$)"
 PRIVATE_API_PATTERN = re.compile(PRIVATE_API_PATTERN_STR, re.ASCII)
@@ -56,8 +59,8 @@ def parse_args(argv: Sequence[str]) -> ComplianceOptions:
 
 
 def is_git_work_tree(root_dir: Path) -> bool:
-    proc = subprocess.run(
-        ["git", "-C", str(root_dir), "rev-parse", "--is-inside-work-tree"],
+    proc = subprocess.run(  # noqa: S603  # 固定の git サブコマンド実行
+        ["git", "-C", str(root_dir), "rev-parse", "--is-inside-work-tree"],  # noqa: S607  # PATH 上の git を使用
         capture_output=True,
         text=True,
     )
@@ -77,8 +80,7 @@ def find_private_api_in_repository(root_dir: Path) -> list[str]:
         files: list[Path] = []
         for dirpath, dirnames, filenames in os.walk(target_dir):
             dirnames.sort()
-            for filename in sorted(filenames):
-                files.append(Path(dirpath) / filename)
+            files.extend(Path(dirpath) / filename for filename in sorted(filenames))
         for file_path in files:
             if file_path.is_symlink() and not file_path.is_file():
                 continue
@@ -97,8 +99,8 @@ def find_private_api_in_repository(root_dir: Path) -> list[str]:
 
 
 def find_private_api_in_staged(root_dir: Path) -> list[str]:
-    proc = subprocess.run(
-        [
+    proc = subprocess.run(  # noqa: S603  # 固定の git grep コマンド実行
+        [  # noqa: S607  # PATH 上の git を使用
             "git",
             "-C",
             str(root_dir),
@@ -141,7 +143,7 @@ def find_audio_assets(root_dir: Path, mode: str) -> list[str]:
     else:
         cmd = ["git", "-C", str(root_dir), "ls-files", "-z"]
 
-    proc = subprocess.run(cmd, capture_output=True)
+    proc = subprocess.run(cmd, capture_output=True)  # noqa: S603  # 固定の git コマンド実行
     if proc.returncode != 0:
         err = proc.stderr.decode("utf-8", errors="replace").strip()
         raise ComplianceError(f"git file listing failed (exit={proc.returncode}): {err}")
@@ -180,12 +182,14 @@ def main(
     if api_matches:
         if options.mode == "staged":
             print(
-                "Error: ステージ済みの Sources/ または Resources/ 内に禁止された非公開 API 参照（PrivateFrameworks / dlopen / dlsym）が検出されました:",
+                "Error: ステージ済みの Sources/ または Resources/ 内に禁止された非公開 API 参照"
+                "（PrivateFrameworks / dlopen / dlsym）が検出されました:",
                 file=sys.stderr,
             )
         else:
             print(
-                "Error: Sources/ または Resources/ 内に禁止された非公開 API 参照（PrivateFrameworks / dlopen / dlsym）が検出されました:",
+                "Error: Sources/ または Resources/ 内に禁止された非公開 API 参照"
+                "（PrivateFrameworks / dlopen / dlsym）が検出されました:",
                 file=sys.stderr,
             )
         for line in api_matches:

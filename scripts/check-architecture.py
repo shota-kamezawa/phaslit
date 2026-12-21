@@ -365,11 +365,11 @@ def parse_dependency_entry(entry: list[Token]) -> str:
 
 
 def parse_targets_static(root_dir: str) -> list[ParsedTarget]:
-    manifest_path = os.path.join(root_dir, "Package.swift")
-    if not os.path.isfile(manifest_path):
+    manifest_path = Path(root_dir) / "Package.swift"
+    if not manifest_path.is_file():
         raise PackageParseError(f"Package.swift not found: {manifest_path}")
 
-    with open(manifest_path, "r", encoding="utf-8") as fh:
+    with manifest_path.open(encoding="utf-8") as fh:
         source = fh.read()
 
     tokens = tokenize_swift(source)
@@ -447,8 +447,7 @@ def parse_targets_static(root_dir: str) -> list[ParsedTarget]:
                 or deps_toks[-1].value != "]"
             ):
                 raise PackageParseError(f"Target `{target_name}` has a non-array `dependencies` in Package.swift")
-            for dep_entry in split_top_level_commas(deps_toks[1:-1]):
-                deps.append(parse_dependency_entry(dep_entry))
+            deps.extend(parse_dependency_entry(dep_entry) for dep_entry in split_top_level_commas(deps_toks[1:-1]))
 
         parsed.append(
             ParsedTarget(
@@ -464,8 +463,8 @@ def parse_targets_static(root_dir: str) -> list[ParsedTarget]:
 
 def parse_targets_dump_package(root_dir: str) -> list[ParsedTarget]:
     try:
-        proc = subprocess.run(
-            ["swift", "package", "--package-path", root_dir, "dump-package"],
+        proc = subprocess.run(  # noqa: S603  # 固定の swift package コマンド実行
+            ["swift", "package", "--package-path", root_dir, "dump-package"],  # noqa: S607  # PATH 上の swift を使用
             check=True,
             capture_output=True,
             text=True,
@@ -510,9 +509,9 @@ def parse_targets_dump_package(root_dir: str) -> list[ParsedTarget]:
         for dep in item.get("dependencies", []):
             if not isinstance(dep, dict):
                 raise PackageParseError(f"Unsupported dependency entry in dump-package JSON for `{name}`: {dep!r}")
-            if "byName" in dep and dep["byName"]:
+            if dep.get("byName"):
                 deps.append(str(dep["byName"][0]))
-            elif "target" in dep and dep["target"]:
+            elif dep.get("target"):
                 deps.append(str(dep["target"][0]))
             elif "product" in dep and len(dep["product"]) >= 2:
                 deps.append(f"product:{dep['product'][1]}/{dep['product'][0]}")
@@ -590,8 +589,8 @@ def check_target_dependencies(root_dir: str, parsed_targets: list[ParsedTarget])
                 f"(actual: `{target.path}`, expected: `{spec.path}`)"
             )
 
-        abs_target_dir = os.path.join(root_dir, target.path)
-        if not os.path.isdir(abs_target_dir):
+        abs_target_dir = Path(root_dir) / target.path
+        if not abs_target_dir.is_dir():
             violations.append(f"[dependency] ターゲット `{name}` のソースディレクトリが存在しません: `{target.path}`")
 
         for dep in target.dependencies:
@@ -601,14 +600,14 @@ def check_target_dependencies(root_dir: str, parsed_targets: list[ParsedTarget])
                 violations.append(f"[dependency] `{name}` -> `{dep}`: {reason} (許可依存: {allowed_list})")
 
     # Verify filesystem layout under Sources/ matches Sources/<Layer>/<Target>
-    sources_dir = os.path.join(root_dir, "Sources")
-    if os.path.isdir(sources_dir):
+    sources_dir = Path(root_dir) / "Sources"
+    if sources_dir.is_dir():
         registered_paths = {t.path for t in non_test_targets.values()}
-        for layer_entry in sorted(os.listdir(sources_dir)):
+        for layer_path in sorted(sources_dir.iterdir(), key=lambda p: p.name):
+            layer_entry = layer_path.name
             if layer_entry.startswith("."):
                 continue
-            layer_path = os.path.join(sources_dir, layer_entry)
-            if not os.path.isdir(layer_path):
+            if not layer_path.is_dir():
                 violations.append(
                     f"[dependency] Sources/ 直下に不正なファイルがあります: `Sources/{layer_entry}` "
                     "(Sources/<Layer>/<Target> 構成を維持してください)"
@@ -620,17 +619,18 @@ def check_target_dependencies(root_dir: str, parsed_targets: list[ParsedTarget])
                     f"(許可レイヤー: {', '.join(LAYER_RANK.keys())})"
                 )
                 continue
-            for target_entry in sorted(os.listdir(layer_path)):
+            for abs_entry in sorted(layer_path.iterdir(), key=lambda p: p.name):
+                target_entry = abs_entry.name
                 if target_entry.startswith("."):
                     continue
                 rel_target_path = f"Sources/{layer_entry}/{target_entry}"
-                abs_entry = os.path.join(layer_path, target_entry)
-                if not os.path.isdir(abs_entry):
+                if not abs_entry.is_dir():
                     violations.append(f"[dependency] レイヤー直下に不正なファイルがあります: `{rel_target_path}`")
                     continue
                 if rel_target_path not in registered_paths:
                     violations.append(
-                        f"[dependency] Package.swift に未登録のディレクトリが Sources/ 配下にあります: `{rel_target_path}`"
+                        "[dependency] Package.swift に未登録のディレクトリが Sources/ 配下にあります: "
+                        f"`{rel_target_path}`"
                     )
 
     return violations, len(non_test_targets)
@@ -762,10 +762,11 @@ def strip_c_comments(source: str) -> str:
 
 
 def extract_imported_modules(file_path: str) -> list[tuple[int, str]]:
-    with open(file_path, "r", encoding="utf-8") as fh:
+    path = Path(file_path)
+    with path.open(encoding="utf-8") as fh:
         content = fh.read()
 
-    ext = os.path.splitext(file_path)[1].lower()
+    ext = path.suffix.lower()
     found: list[tuple[int, str]] = []
 
     if ext == ".swift":
@@ -778,9 +779,9 @@ def extract_imported_modules(file_path: str) -> list[tuple[int, str]]:
     elif ext in (".c", ".h", ".m", ".mm"):
         cleaned = strip_c_comments(content)
         for lineno, line in enumerate(cleaned.splitlines(), start=1):
-            for match in (C_INCLUDE_RE.match(line), OBJC_AT_IMPORT_RE.match(line)):
-                if match:
-                    found.append((lineno, match.group(1)))
+            found.extend(
+                (lineno, match.group(1)) for match in (C_INCLUDE_RE.match(line), OBJC_AT_IMPORT_RE.match(line)) if match
+            )
 
     return found
 
@@ -789,17 +790,17 @@ def check_forbidden_imports(root_dir: str) -> list[str]:
     violations: list[str] = []
 
     for rule in IMPORT_RULES:
-        abs_dir = os.path.join(root_dir, rule.rel_dir)
-        if not os.path.isdir(abs_dir):
+        abs_dir = Path(root_dir) / rule.rel_dir
+        if not abs_dir.is_dir():
             continue
 
         for dirpath, dirnames, filenames in os.walk(abs_dir):
             dirnames.sort()
             for filename in sorted(filenames):
-                ext = os.path.splitext(filename)[1].lower()
+                ext = Path(filename).suffix.lower()
                 if ext not in (".swift", ".c", ".h", ".m", ".mm"):
                     continue
-                abs_file = os.path.join(dirpath, filename)
+                abs_file = str(Path(dirpath) / filename)
                 rel_file = os.path.relpath(abs_file, root_dir).replace(os.sep, "/")
                 for lineno, module in extract_imported_modules(abs_file):
                     if module in rule.forbidden_frameworks:
@@ -821,15 +822,15 @@ def check_doc_budgets(root_dir: str) -> tuple[list[str], list[str]]:
     summaries: list[str] = []
 
     for budget in DOC_BUDGETS:
-        abs_path = os.path.join(root_dir, budget.rel_path)
-        if not os.path.isfile(abs_path):
+        abs_path = Path(root_dir) / budget.rel_path
+        if not abs_path.is_file():
             if budget.required:
                 violations.append(f"[doc-budget] 必須ドキュメントが見つかりません: `{budget.rel_path}`")
             else:
                 summaries.append(f"{budget.rel_path}: skipped (not found)")
             continue
 
-        with open(abs_path, "r", encoding="utf-8", newline=None) as fh:
+        with abs_path.open(encoding="utf-8", newline=None) as fh:
             content = fh.read()
 
         line_count = len(content.splitlines())
@@ -886,13 +887,14 @@ def main(argv: list[str] | None = None) -> int:
     default_root = Path(__file__).resolve().parent.parent
     args = build_arg_parser(default_root).parse_args(argv)
 
-    root_dir = os.path.abspath(args.root)
-    if not os.path.isdir(root_dir):
+    root_path = Path(args.root).resolve()
+    if not root_path.is_dir():
         print(
             f"Error: Target root directory does not exist: {args.root}",
             file=sys.stderr,
         )
         return 1
+    root_dir = str(root_path)
 
     use_dump_package = bool(args.dump_package)
     all_violations: list[str] = []

@@ -10,7 +10,10 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Callable, Sequence
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Sequence
 
 APP_NAME = "Phaslit"
 PRODUCT_NAME = "PhaslitApp"

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import io
 import json
-import os
 import stat
 import tempfile
 import unittest
@@ -65,9 +64,8 @@ class ParseArgsTests(unittest.TestCase):
 
     def test_help_exits_zero(self) -> None:
         stdout_buf = io.StringIO()
-        with redirect_stdout(stdout_buf):
-            with self.assertRaises(SystemExit) as ctx:
-                cov.parse_args(["--help"])
+        with redirect_stdout(stdout_buf), self.assertRaises(SystemExit) as ctx:
+            cov.parse_args(["--help"])
         self.assertEqual(ctx.exception.code, 0)
         self.assertIn("Usage:", stdout_buf.getvalue())
         self.assertIn("--no-threshold", stdout_buf.getvalue())

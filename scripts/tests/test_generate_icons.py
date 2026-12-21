@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import io
-import os
 import stat
 import subprocess
 import tempfile
@@ -37,21 +36,21 @@ class ParseArgsTests(unittest.TestCase):
         opts = icons.parse_args(
             [
                 "--icon",
-                "/tmp/Custom.icon",
+                "/work/Custom.icon",
                 "--readme-dir",
-                "/tmp/readme",
+                "/work/readme",
                 "--icns-output",
-                "/tmp/out.icns",
+                "/work/out.icns",
                 "--ictool",
-                "/tmp/ictool",
+                "/work/ictool",
                 "--readme-only",
             ],
             root,
         )
-        self.assertEqual(opts.icon_bundle, Path("/tmp/Custom.icon"))
-        self.assertEqual(opts.readme_dir, Path("/tmp/readme"))
-        self.assertEqual(opts.icns_output, Path("/tmp/out.icns"))
-        self.assertEqual(opts.ictool_override, Path("/tmp/ictool"))
+        self.assertEqual(opts.icon_bundle, Path("/work/Custom.icon"))
+        self.assertEqual(opts.readme_dir, Path("/work/readme"))
+        self.assertEqual(opts.icns_output, Path("/work/out.icns"))
+        self.assertEqual(opts.ictool_override, Path("/work/ictool"))
         self.assertTrue(opts.generate_readme)
         self.assertFalse(opts.generate_icns)
 
@@ -61,9 +60,8 @@ class ParseArgsTests(unittest.TestCase):
 
     def test_conflicting_only_flags_exit_two(self) -> None:
         err = io.StringIO()
-        with redirect_stderr(err):
-            with self.assertRaises(SystemExit) as ctx:
-                icons.parse_args(["--readme-only", "--icns-only"], Path("/repo"))
+        with redirect_stderr(err), self.assertRaises(SystemExit) as ctx:
+            icons.parse_args(["--readme-only", "--icns-only"], Path("/repo"))
         self.assertEqual(ctx.exception.code, 2)
         self.assertIn("cannot be used together", err.getvalue())
 
@@ -71,23 +69,20 @@ class ParseArgsTests(unittest.TestCase):
         for flag in ("--icon", "--readme-dir", "--icns-output", "--ictool"):
             with self.subTest(flag=flag):
                 err = io.StringIO()
-                with redirect_stderr(err):
-                    with self.assertRaises(SystemExit) as ctx:
-                        icons.parse_args([flag], Path("/repo"))
+                with redirect_stderr(err), self.assertRaises(SystemExit) as ctx:
+                    icons.parse_args([flag], Path("/repo"))
                 self.assertEqual(ctx.exception.code, 2)
                 self.assertIn("requires a path value", err.getvalue())
 
         err = io.StringIO()
-        with redirect_stderr(err):
-            with self.assertRaises(SystemExit) as ctx:
-                icons.parse_args(["--bogus"], Path("/repo"))
+        with redirect_stderr(err), self.assertRaises(SystemExit) as ctx:
+            icons.parse_args(["--bogus"], Path("/repo"))
         self.assertEqual(ctx.exception.code, 2)
 
     def test_help_exits_zero(self) -> None:
         out = io.StringIO()
-        with redirect_stdout(out):
-            with self.assertRaises(SystemExit) as ctx:
-                icons.parse_args(["--help"], Path("/repo"))
+        with redirect_stdout(out), self.assertRaises(SystemExit) as ctx:
+            icons.parse_args(["--help"], Path("/repo"))
         self.assertEqual(ctx.exception.code, 0)
         self.assertIn("Usage: python3 scripts/generate-icons.py", out.getvalue())
 
@@ -400,7 +395,7 @@ class MainTests(unittest.TestCase):
 
             # Missing ictool
             ictool_exe = self._setup_repo(root)
-            os.unlink(ictool_exe)
+            ictool_exe.unlink()
             err = io.StringIO()
 
             def failing_xcode_select(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:

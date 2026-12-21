@@ -77,9 +77,8 @@ class ParseArgsTests(unittest.TestCase):
 
     def test_help_exits_zero(self) -> None:
         buf = io.StringIO()
-        with redirect_stdout(buf):
-            with self.assertRaises(SystemExit) as ctx:
-                scov.parse_args(["--help"])
+        with redirect_stdout(buf), self.assertRaises(SystemExit) as ctx:
+            scov.parse_args(["--help"])
         self.assertEqual(ctx.exception.code, 0)
         self.assertIn("Usage:", buf.getvalue())
         self.assertIn("--show-missing", buf.getvalue())
@@ -88,9 +87,8 @@ class ParseArgsTests(unittest.TestCase):
         for bad_argv in (["-p"], ["--pattern"], ["-k"], ["--test-name-pattern"], ["--bogus"]):
             with self.subTest(argv=bad_argv):
                 err = io.StringIO()
-                with redirect_stderr(err):
-                    with self.assertRaises(SystemExit) as ctx:
-                        scov.parse_args(bad_argv)
+                with redirect_stderr(err), self.assertRaises(SystemExit) as ctx:
+                    scov.parse_args(bad_argv)
                 self.assertEqual(ctx.exception.code, 2)
                 self.assertIn("Error:", err.getvalue())
 
@@ -211,9 +209,11 @@ class LineTracingTests(unittest.TestCase):
         self.assertEqual(sorted(exec_lines - hit), [4])
 
     def test_falls_back_to_trace_when_no_monitoring_tool_id_available(self) -> None:
-        with mock.patch.object(scov, "_acquire_monitoring_tool_id", return_value=None):
-            with mock.patch.object(scov, "_run_with_trace", return_value=("ok", {})) as trace_mock:
-                result, hits = scov.run_with_line_tracing(set(), lambda: "ok")
+        with (
+            mock.patch.object(scov, "_acquire_monitoring_tool_id", return_value=None),
+            mock.patch.object(scov, "_run_with_trace", return_value=("ok", {})) as trace_mock,
+        ):
+            result, hits = scov.run_with_line_tracing(set(), lambda: "ok")
         self.assertEqual(result, "ok")
         self.assertEqual(hits, {})
         trace_mock.assert_called_once()

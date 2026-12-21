@@ -13,8 +13,8 @@ compliance = load_script_module("check_compliance", "check-compliance.py")
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(
-        ["git", "-C", str(repo), *args],
+    subprocess.run(  # noqa: S603  # テスト用一時リポジトリへの固定 git 操作
+        ["git", "-C", str(repo), *args],  # noqa: S607  # PATH 上の git を使用
         check=True,
         capture_output=True,
         text=True,
@@ -37,17 +37,15 @@ class ParseArgsTests(unittest.TestCase):
 
     def test_help_exits_zero(self) -> None:
         buf = io.StringIO()
-        with redirect_stdout(buf):
-            with self.assertRaises(SystemExit) as ctx:
-                compliance.parse_args(["--help"])
+        with redirect_stdout(buf), self.assertRaises(SystemExit) as ctx:
+            compliance.parse_args(["--help"])
         self.assertEqual(ctx.exception.code, 0)
         self.assertIn("Usage:", buf.getvalue())
 
     def test_unknown_arg_exits_two(self) -> None:
         buf = io.StringIO()
-        with redirect_stderr(buf):
-            with self.assertRaises(SystemExit) as ctx:
-                compliance.parse_args(["--unknown"])
+        with redirect_stderr(buf), self.assertRaises(SystemExit) as ctx:
+            compliance.parse_args(["--unknown"])
         self.assertEqual(ctx.exception.code, 2)
         self.assertIn("Unknown argument", buf.getvalue())
 

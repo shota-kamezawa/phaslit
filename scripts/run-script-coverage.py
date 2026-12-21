@@ -13,7 +13,10 @@ import unittest
 from dataclasses import dataclass
 from io import StringIO
 from pathlib import Path
-from typing import Callable, Iterable, Mapping, Sequence, TextIO, TypeVar
+from typing import TYPE_CHECKING, TextIO, TypeVar
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable, Mapping, Sequence
 
 MIN_TOTAL_LINE_COVERAGE: float = 85.0
 MIN_FILE_LINE_COVERAGE: float = 80.0
@@ -214,14 +217,12 @@ def _is_type_checking_guard(node: ast.If) -> bool:
     test = node.test
     if isinstance(test, ast.Name) and test.id == "TYPE_CHECKING":
         return True
-    if (
+    return (
         isinstance(test, ast.Attribute)
         and test.attr == "TYPE_CHECKING"
         and isinstance(test.value, ast.Name)
         and test.value.id == "typing"
-    ):
-        return True
-    return False
+    )
 
 
 def _add_stmt_range(excluded: set[int], stmt: ast.stmt) -> None:
@@ -274,9 +275,7 @@ def collect_executable_lines(source: str, filename: str) -> set[int]:
         for _, _, line in co.co_lines():
             if line is not None and line > 0:
                 exec_lines.add(line)
-        for const in co.co_consts:
-            if isinstance(const, type(code)):
-                stack.append(const)
+        stack.extend(const for const in co.co_consts if isinstance(const, type(code)))
 
     exec_lines -= collect_excluded_lines(source)
     return exec_lines
@@ -323,7 +322,7 @@ def _run_with_sys_monitoring(
     filename_cache: dict[str, set[int] | None] = {}
 
     def on_line(code: object, lineno: int) -> object:
-        co_filename = getattr(code, "co_filename")
+        co_filename = code.co_filename
         bucket = filename_cache.get(co_filename, False)
         if bucket is False:
             resolved = os.path.realpath(co_filename)
@@ -522,17 +521,17 @@ def evaluate_thresholds(
                 )
             )
 
-    for configured_key in sorted(overrides.keys()):
-        if configured_key not in seen_paths and configured_key not in seen_basenames:
-            violations.append(
-                ThresholdViolation(
-                    scope=configured_key,
-                    actual_pct=None,
-                    covered=None,
-                    count=None,
-                    minimum_pct=overrides[configured_key],
-                )
-            )
+    violations.extend(
+        ThresholdViolation(
+            scope=configured_key,
+            actual_pct=None,
+            covered=None,
+            count=None,
+            minimum_pct=overrides[configured_key],
+        )
+        for configured_key in sorted(overrides.keys())
+        if configured_key not in seen_paths and configured_key not in seen_basenames
+    )
 
     return violations
 
@@ -654,8 +653,7 @@ def format_github_step_summary(
                 "| :--- | ---: |",
             ]
         )
-        for f in files:
-            lines_out.append(f"| `{f.rel_path}` | {fmt_metric_md(f.covered, f.count)} |")
+        lines_out.extend(f"| `{f.rel_path}` | {fmt_metric_md(f.covered, f.count)} |" for f in files)
         lines_out.append(f"| **Total** | **{fmt_metric_md(total_covered, total_count)}** |")
 
     if violations:
@@ -766,7 +764,7 @@ def main(
 
     summary_path = env.get("GITHUB_STEP_SUMMARY", "")
     if summary_path:
-        with open(summary_path, "a", encoding="utf-8") as sf:
+        with Path(summary_path).open("a", encoding="utf-8") as sf:
             sf.write(
                 format_github_step_summary(
                     file_reports,

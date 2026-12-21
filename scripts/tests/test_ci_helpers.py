@@ -144,7 +144,7 @@ class PrepareDprintUpdatePRTests(unittest.TestCase):
         err = io.StringIO()
         with redirect_stderr(err):
             code = ci_helpers.main(
-                ["prepare-dprint-update-pr", "--output", "/tmp/unused.md"],
+                ["prepare-dprint-update-pr", "--output", "/work/unused.md"],
                 environ={},
                 runner=fake_runner,
             )
