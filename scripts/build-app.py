@@ -22,8 +22,8 @@ USAGE_TEXT = """\
 Usage: python3 scripts/build-app.py [debug|release]
 
 Builds PhaslitApp via SwiftPM, assembles build/Phaslit.app (including Liquid
-Glass Assets.car when actool is available and the compatibility AppIcon.icns),
-and applies ad-hoc code signing with strict verification.
+Glass Assets.car when actool is available, compatibility AppIcon.icns, and
+LICENSE), and applies ad-hoc code signing with strict verification.
 """
 
 
@@ -131,6 +131,7 @@ def install_app_icons(
 def assemble_app_bundle(
     executable_src: Path,
     info_plist_src: Path,
+    license_src: Path,
     app_bundle: Path,
 ) -> Path:
     contents_dir = app_bundle / "Contents"
@@ -146,6 +147,7 @@ def assemble_app_bundle(
     shutil.copy2(executable_src, app_executable)
     app_executable.chmod(app_executable.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     shutil.copy2(info_plist_src, contents_dir / "Info.plist")
+    shutil.copy2(license_src, resources_dir / "LICENSE")
     (contents_dir / "PkgInfo").write_bytes(b"APPL????")
     return app_bundle
 
@@ -164,12 +166,16 @@ def main(
     resolved_root = Path(__file__).resolve().parent.parent if root_dir is None else root_dir
     resources_src_dir = resolved_root / "Resources"
     info_plist_src = resources_src_dir / "Info.plist"
+    license_src = resolved_root / "LICENSE"
     app_icon_bundle_src = resources_src_dir / f"{APP_ICON_NAME}.icon"
     app_icon_icns_src = resources_src_dir / f"{APP_ICON_NAME}.icns"
     app_bundle = resolved_root / "build" / f"{APP_NAME}.app"
 
     if not info_plist_src.is_file():
         print(f"Error: Info.plist not found at {info_plist_src}", file=sys.stderr)
+        return 1
+    if not license_src.is_file():
+        print(f"Error: LICENSE not found at {license_src}", file=sys.stderr)
         return 1
     if not (app_icon_bundle_src / "icon.json").is_file():
         print(
@@ -225,7 +231,7 @@ def main(
         return 1
 
     print(f"==> Assembling {app_bundle}...")
-    assemble_app_bundle(executable_src, info_plist_src, app_bundle)
+    assemble_app_bundle(executable_src, info_plist_src, license_src, app_bundle)
 
     icon_code = install_app_icons(
         app_icon_bundle_src,
