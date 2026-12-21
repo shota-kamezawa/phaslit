@@ -35,6 +35,9 @@ pre-commit:
           - name: lint:swift
             glob: "*.swift"
             run: mise run lint:swift {staged_files}
+          - name: lint:swift-config
+            glob: ".swift-format"
+            run: mise run lint:swift
           - name: lint:python
             glob: "*.py"
             run: mise run lint:python {staged_files}

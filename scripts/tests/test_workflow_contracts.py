@@ -369,6 +369,7 @@ class LefthookContractTests(unittest.TestCase):
         ):
             self.assertIn(expected_glob, lefthook_text)
 
+        self.assertIn("mise run lint:swift\n", lefthook_text)
         self.assertIn("mise run format:python {staged_files}", lefthook_text)
         self.assertIn("mise run lint:python {staged_files}", lefthook_text)
         self.assertIn("mise run lint:python\n", lefthook_text)

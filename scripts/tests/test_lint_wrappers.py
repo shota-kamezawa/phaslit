@@ -77,45 +77,155 @@ class LintShellTests(unittest.TestCase):
 
 
 class LintSwiftTests(unittest.TestCase):
-    def test_runs_default_targets_when_no_args(self) -> None:
+    def test_runs_default_targets_and_format_check_when_no_args(self) -> None:
         recorded: list[list[str]] = []
 
-        def fake_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
-            recorded.append(cmd)
-            return subprocess.CompletedProcess(cmd, 0)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "Sources").mkdir()
+            (root / "Tests").mkdir()
+            src_file = root / "Sources" / "A.swift"
+            test_file = root / "Tests" / "B.swift"
+            pkg_file = root / "Package.swift"
+            content_map = {
+                str(src_file): "let a = 1\n",
+                str(test_file): "let b = 2\n",
+                str(pkg_file): "let pkg = 3\n",
+            }
+            for path_str, text in content_map.items():
+                Path(path_str).write_text(text, encoding="utf-8")
 
-        root = Path("/work/phaslit")
-        code = lint_swift.main([], root_dir=root, runner=fake_runner)
+            def fake_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+                recorded.append(cmd)
+                if cmd[:3] == ["swift", "format", "format"]:
+                    return subprocess.CompletedProcess(cmd, 0, stdout=content_map[cmd[3]], stderr="")
+                return subprocess.CompletedProcess(cmd, 0)
+
+            err = io.StringIO()
+            code = lint_swift.main([], root_dir=root, runner=fake_runner, stderr=err)
+
         self.assertEqual(code, 0)
+        self.assertEqual(err.getvalue(), "")
         self.assertEqual(
-            recorded,
+            recorded[0],
             [
-                [
-                    "swift",
-                    "format",
-                    "lint",
-                    "--strict",
-                    "-r",
-                    str(root / "Sources"),
-                    str(root / "Tests"),
-                    str(root / "Package.swift"),
-                ]
+                "swift",
+                "format",
+                "lint",
+                "--strict",
+                "-r",
+                str(root / "Sources"),
+                str(root / "Tests"),
+                str(root / "Package.swift"),
             ],
         )
+        self.assertEqual(
+            sorted(recorded[1:]),
+            sorted(
+                [
+                    ["swift", "format", "format", str(src_file)],
+                    ["swift", "format", "format", str(test_file)],
+                    ["swift", "format", "format", str(pkg_file)],
+                ]
+            ),
+        )
 
-    def test_forwards_explicit_files_and_propagates_exit_code(self) -> None:
+    def test_forwards_explicit_files_and_dirs_and_propagates_lint_exit_code(self) -> None:
         recorded: list[list[str]] = []
 
-        def fake_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
-            recorded.append(cmd)
-            return subprocess.CompletedProcess(cmd, 2)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target_dir = root / "Sources"
+            target_dir.mkdir()
+            nested_file = target_dir / "Nested.swift"
+            explicit_file = root / "Standalone.swift"
+            content_map = {
+                str(nested_file): "let n = 1\n",
+                str(explicit_file): "let s = 2\n",
+            }
+            for path_str, text in content_map.items():
+                Path(path_str).write_text(text, encoding="utf-8")
 
-        code = lint_swift.main(["Sources/Foo.swift", "Tests/Bar.swift"], runner=fake_runner)
+            def fake_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+                recorded.append(cmd)
+                if cmd[:3] == ["swift", "format", "format"]:
+                    return subprocess.CompletedProcess(cmd, 0, stdout=content_map[cmd[3]], stderr="")
+                return subprocess.CompletedProcess(cmd, 2)
+
+            err = io.StringIO()
+            code = lint_swift.main([str(target_dir), str(explicit_file)], runner=fake_runner, stderr=err)
+
         self.assertEqual(code, 2)
+        self.assertEqual(err.getvalue(), "")
         self.assertEqual(
-            recorded,
-            [["swift", "format", "lint", "--strict", "Sources/Foo.swift", "Tests/Bar.swift"]],
+            recorded[0],
+            ["swift", "format", "lint", "--strict", str(target_dir), str(explicit_file)],
         )
+        self.assertEqual(
+            sorted(recorded[1:]),
+            sorted(
+                [
+                    ["swift", "format", "format", str(nested_file)],
+                    ["swift", "format", "format", str(explicit_file)],
+                ]
+            ),
+        )
+
+    def test_detects_format_drift_and_prints_unified_diff(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            swift_file = Path(tmp) / "Drift.swift"
+            swift_file.write_text("import Testing\n@testable import Foo\n", encoding="utf-8")
+
+            def fake_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+                if cmd[:3] == ["swift", "format", "format"]:
+                    return subprocess.CompletedProcess(
+                        cmd,
+                        0,
+                        stdout="import Testing\n\n@testable import Foo\n",
+                        stderr="",
+                    )
+                return subprocess.CompletedProcess(cmd, 0)
+
+            err = io.StringIO()
+            code = lint_swift.main([str(swift_file)], runner=fake_runner, stderr=err)
+
+        self.assertEqual(code, 1)
+        output = err.getvalue()
+        self.assertIn(f"--- {swift_file}", output)
+        self.assertIn(f"+++ {swift_file} (formatted)", output)
+        self.assertIn("Swift formatting drift detected in 1 file(s). Run 'mise run format:swift' to fix.", output)
+
+    def test_reports_formatter_nonzero_exit_code(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            swift_file = Path(tmp) / "Bad.swift"
+            swift_file.write_text("let x = (\n", encoding="utf-8")
+
+            def fake_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+                if cmd[:3] == ["swift", "format", "format"]:
+                    return subprocess.CompletedProcess(cmd, 3, stdout="", stderr="parse failure")
+                return subprocess.CompletedProcess(cmd, 0)
+
+            err = io.StringIO()
+            code = lint_swift.main([str(swift_file)], runner=fake_runner, stderr=err)
+
+        self.assertEqual(code, 3)
+        self.assertIn(f"Error formatting {swift_file}: parse failure", err.getvalue())
+
+    def test_reports_missing_explicit_file_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            missing_file = Path(tmp) / "Missing.swift"
+
+            def fake_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+                return subprocess.CompletedProcess(cmd, 0)
+
+            err = io.StringIO()
+            code = lint_swift.main([str(missing_file)], runner=fake_runner, stderr=err)
+
+        self.assertEqual(code, 1)
+        self.assertIn(f"Error formatting {missing_file}:", err.getvalue())
+
+    def test_check_formatting_returns_zero_for_empty_list(self) -> None:
+        self.assertEqual(lint_swift.check_formatting([]), 0)
 
 
 class FormatSwiftTests(unittest.TestCase):
