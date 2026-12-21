@@ -364,9 +364,14 @@ class LefthookContractTests(unittest.TestCase):
             '"mise.toml"',
             '"lefthook.yml"',
             '"dprint.json"',
+            '"ruff.toml"',
             '".github/workflows/*.yml"',
         ):
             self.assertIn(expected_glob, lefthook_text)
+
+        self.assertIn("mise run format:python {staged_files}", lefthook_text)
+        self.assertIn("mise run lint:python {staged_files}", lefthook_text)
+        self.assertIn("mise run lint:python\n", lefthook_text)
 
 
 class ScriptsHygieneContractTests(unittest.TestCase):

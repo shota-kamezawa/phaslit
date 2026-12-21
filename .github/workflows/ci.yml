@@ -58,6 +58,9 @@ jobs:
       - name: Lint shell scripts with shellcheck
         run: mise run lint:shell
 
+      - name: Lint and check formatting of Python scripts with ruff
+        run: mise run lint:python
+
       - name: Cache dprint plugins
         uses: actions/cache@v6.1.0
         with:
