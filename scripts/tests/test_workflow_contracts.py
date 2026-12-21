@@ -136,18 +136,17 @@ def extract_workflow_run_steps(workflow_path: Path) -> list[WorkflowRunStep]:
                         )
                     )
                     continue
-                else:
-                    script = rest.strip("\"'")
-                    results.append(
-                        WorkflowRunStep(
-                            workflow_file=workflow_path.name,
-                            job_id=current_job,
-                            step_name=current_step_name,
-                            run_script=script,
-                        )
+                script = rest.strip("\"'")
+                results.append(
+                    WorkflowRunStep(
+                        workflow_file=workflow_path.name,
+                        job_id=current_job,
+                        step_name=current_step_name,
+                        run_script=script,
                     )
-                    idx += 1
-                    continue
+                )
+                idx += 1
+                continue
 
         idx += 1
 
@@ -262,6 +261,15 @@ class DprintConfigContractTests(unittest.TestCase):
                     msg=f"dprint.json plugin must be '<name>@<X.Y.Z>@<sha256>': {spec!r}",
                 )
 
+    def test_dprint_json_does_not_include_ruff_plugin_or_section(self) -> None:
+        config = self._load_config()
+        self.assertNotIn("ruff", config)
+        plugins = config.get("plugins")
+        self.assertIsInstance(plugins, list)
+        assert isinstance(plugins, list)
+        for spec in plugins:
+            self.assertNotIn("@dprint/ruff", str(spec))
+
     def test_pinned_plugin_validator_accepts_npm_and_wasm_url_specs(self) -> None:
         checksum = "a" * 64
         for spec in (
@@ -289,6 +297,50 @@ class DprintConfigContractTests(unittest.TestCase):
         for label, spec in invalid_specs:
             with self.subTest(case=label):
                 self.assertFalse(is_pinned_dprint_plugin(spec))
+
+
+class RuffConfigContractTests(unittest.TestCase):
+    def test_ruff_toml_is_valid_and_defines_strict_settings(self) -> None:
+        with (REPO_ROOT / "ruff.toml").open("rb") as fh:
+            config = tomllib.load(fh)
+        self.assertEqual(config.get("target-version"), "py311")
+        self.assertEqual(config.get("line-length"), 120)
+        self.assertEqual(config.get("indent-width"), 4)
+        self.assertIn("*.md", config.get("extend-exclude", []))
+
+        lint = config.get("lint")
+        self.assertIsInstance(lint, dict)
+        assert isinstance(lint, dict)
+
+        selected = set(lint.get("select", []))
+        required_rules = {
+            "B",
+            "C4",
+            "E",
+            "F",
+            "I",
+            "ISC",
+            "PERF",
+            "PIE",
+            "PTH",
+            "RET",
+            "RUF",
+            "S",
+            "SIM",
+            "TC",
+            "UP",
+            "W",
+        }
+        self.assertTrue(required_rules.issubset(selected), msg=f"Missing rules: {sorted(required_rules - selected)}")
+        self.assertNotIn("PT", selected)
+
+        ignored = set(lint.get("ignore", []))
+        for code in ("ISC001", "RUF001", "RUF002", "RUF003"):
+            self.assertIn(code, ignored)
+
+        per_file = lint.get("per-file-ignores", {})
+        self.assertIsInstance(per_file, dict)
+        self.assertIn("S101", per_file.get("scripts/tests/**", []))
 
 
 class LefthookContractTests(unittest.TestCase):
@@ -423,8 +475,8 @@ class CIResultExtractedStepTests(unittest.TestCase):
         script = self._extract_ci_result_script()
         env = dict(os.environ)
         env["NEEDS_JSON"] = json.dumps(payload)
-        return subprocess.run(
-            ["bash", "-euo", "pipefail", "-c", script],
+        return subprocess.run(  # noqa: S603  # CI ワークフロー抽出スクリプトの契約テスト実行
+            ["bash", "-euo", "pipefail", "-c", script],  # noqa: S607  # PATH 上の bash を使用
             env=env,
             capture_output=True,
             text=True,

@@ -12,6 +12,8 @@ from _loader import load_script_module
 lint_shell = load_script_module("lint_shell", "lint-shell.py")
 lint_swift = load_script_module("lint_swift", "lint-swift.py")
 format_swift = load_script_module("format_swift", "format-swift.py")
+lint_python = load_script_module("lint_python", "lint-python.py")
+format_python = load_script_module("format_python", "format-python.py")
 
 
 class LintShellTests(unittest.TestCase):
@@ -82,7 +84,7 @@ class LintSwiftTests(unittest.TestCase):
             recorded.append(cmd)
             return subprocess.CompletedProcess(cmd, 0)
 
-        root = Path("/tmp/phaslit")
+        root = Path("/work/phaslit")
         code = lint_swift.main([], root_dir=root, runner=fake_runner)
         self.assertEqual(code, 0)
         self.assertEqual(
@@ -124,7 +126,7 @@ class FormatSwiftTests(unittest.TestCase):
             recorded.append(cmd)
             return subprocess.CompletedProcess(cmd, 0)
 
-        root = Path("/tmp/phaslit")
+        root = Path("/work/phaslit")
         code = format_swift.main([], root_dir=root, runner=fake_runner)
         self.assertEqual(code, 0)
         self.assertEqual(
@@ -155,6 +157,91 @@ class FormatSwiftTests(unittest.TestCase):
         self.assertEqual(
             recorded,
             [["swift", "format", "format", "--in-place", "Sources/Foo.swift", "Tests/Bar.swift"]],
+        )
+
+
+class LintPythonTests(unittest.TestCase):
+    def test_runs_default_root_when_no_args(self) -> None:
+        recorded: list[list[str]] = []
+
+        def fake_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            recorded.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0)
+
+        root = Path("/work/phaslit")
+        code = lint_python.main([], root_dir=root, runner=fake_runner)
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            recorded,
+            [
+                ["ruff", "check", str(root)],
+                ["ruff", "format", "--check", str(root)],
+            ],
+        )
+
+    def test_forwards_explicit_files_and_propagates_first_nonzero_exit_code(self) -> None:
+        recorded: list[list[str]] = []
+        return_codes = iter([1, 2])
+
+        def fake_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            recorded.append(cmd)
+            return subprocess.CompletedProcess(cmd, next(return_codes))
+
+        code = lint_python.main(["scripts/a.py", "scripts/b.py"], runner=fake_runner)
+        self.assertEqual(code, 1)
+        self.assertEqual(
+            recorded,
+            [
+                ["ruff", "check", "scripts/a.py", "scripts/b.py"],
+                ["ruff", "format", "--check", "scripts/a.py", "scripts/b.py"],
+            ],
+        )
+
+    def test_propagates_format_check_failure_when_lint_passes(self) -> None:
+        return_codes = iter([0, 1])
+
+        def fake_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            return subprocess.CompletedProcess(cmd, next(return_codes))
+
+        code = lint_python.main(["scripts/a.py"], runner=fake_runner)
+        self.assertEqual(code, 1)
+
+
+class FormatPythonTests(unittest.TestCase):
+    def test_runs_default_root_when_no_args(self) -> None:
+        recorded: list[list[str]] = []
+
+        def fake_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            recorded.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0)
+
+        root = Path("/work/phaslit")
+        code = format_python.main([], root_dir=root, runner=fake_runner)
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            recorded,
+            [
+                ["ruff", "check", "--fix-only", str(root)],
+                ["ruff", "format", str(root)],
+            ],
+        )
+
+    def test_formats_only_explicit_files_and_propagates_exit_code(self) -> None:
+        recorded: list[list[str]] = []
+        return_codes = iter([0, 3])
+
+        def fake_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            recorded.append(cmd)
+            return subprocess.CompletedProcess(cmd, next(return_codes))
+
+        code = format_python.main(["scripts/a.py", "scripts/b.py"], runner=fake_runner)
+        self.assertEqual(code, 3)
+        self.assertEqual(
+            recorded,
+            [
+                ["ruff", "check", "--fix-only", "scripts/a.py", "scripts/b.py"],
+                ["ruff", "format", "scripts/a.py", "scripts/b.py"],
+            ],
         )
 
 

@@ -1,0 +1,39 @@
+target-version = "py311"
+line-length = 120
+indent-width = 4
+# Markdown は dprint の管轄のため除外（Python と ruff.toml 自己検証のみ対象）
+extend-exclude = ["*.md"]
+
+[lint]
+select = [
+  "B",
+  "C4",
+  "E",
+  "F",
+  "I",
+  "ISC",
+  "PERF",
+  "PIE",
+  "PTH",
+  "RET",
+  "RUF",
+  "S",
+  "SIM",
+  "TC",
+  "UP",
+  "W",
+]
+ignore = [
+  # ruff format と競合する公式非推奨ルール
+  "ISC001",
+  # 日本語コメント・文字列での全角・曖昧 Unicode 誤検知を回避
+  "RUF001",
+  "RUF002",
+  "RUF003",
+]
+
+[lint.per-file-ignores]
+"scripts/tests/**" = [
+  # テストコードでの assert 使用を許容
+  "S101",
+]
