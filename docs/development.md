@@ -117,6 +117,7 @@ mise run icons --icns-only
 - **採用・実行（GitHub Issues）**:
   - 次期バージョンのスコープ確定時（Epic 作成時）に、採用候補を Issue 化してバージョン Epic（`epic`）の Sub-issue（`effort/S`・`effort/M`）へ紐づけます（原則 1 Sub-issue = 1 Pull Request）。
   - バグ報告や即対応する小改修は Discussion を経由せず直接 Issue を起票します。
+  - Web UI からの Issue・PR 作成時は [`.github/ISSUE_TEMPLATE/`](../.github/ISSUE_TEMPLATE/) および [`.github/pull_request_template.md`](../.github/pull_request_template.md) を利用します。
 - **Discussion のクローズ基準**:
   - 採用して Issue 化した時点で、作成 Issue へのリンクをコメントして即クローズ（`Resolved`）します。
   - 見送り（不採用）が決まった場合は、理由をコメントしてクローズ（`Outdated`）します。
