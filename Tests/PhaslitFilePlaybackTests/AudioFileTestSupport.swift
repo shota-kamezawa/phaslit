@@ -228,6 +228,7 @@ final class MockFilePlaybackBackend: AudioFilePlaybackBackend, @unchecked Sendab
     private var transpose: PitchTranspose = .zero
     private var activeLoopRange: AudioFileLoopRange?
     private var currentDSPConfiguration: DSPConfiguration = .standard
+    private var currentOutputDeviceSelection: AudioOutputDeviceSelection = .systemDefault
     private var handler: (@Sendable (AudioFilePlaybackEvent) -> Void)?
 
     private(set) var loadCount = 0
@@ -241,6 +242,7 @@ final class MockFilePlaybackBackend: AudioFilePlaybackBackend, @unchecked Sendab
     private(set) var recordedTransposeEnabled: [Bool] = []
     private(set) var recordedTransposes: [PitchTranspose] = []
     private(set) var recordedLoopRanges: [AudioFileLoopRange?] = []
+    private(set) var recordedOutputDeviceSelections: [AudioOutputDeviceSelection] = []
     var nextLoadError: AudioFilePlaybackError?
     var nextPlayError: AudioFilePlaybackError?
     var metadataToLoad = MockFilePlaybackBackend.makeMetadata()
@@ -304,6 +306,12 @@ final class MockFilePlaybackBackend: AudioFilePlaybackBackend, @unchecked Sendab
         return currentDSPConfiguration
     }
 
+    var outputDeviceSelection: AudioOutputDeviceSelection {
+        lock.lock()
+        defer { lock.unlock() }
+        return currentOutputDeviceSelection
+    }
+
     var latencyMetrics: FilePlaybackLatencyMetrics? {
         lock.lock()
         defer { lock.unlock() }
@@ -325,6 +333,13 @@ final class MockFilePlaybackBackend: AudioFilePlaybackBackend, @unchecked Sendab
     func updateDSPConfiguration(_ configuration: DSPConfiguration) throws {
         lock.lock()
         currentDSPConfiguration = configuration
+        lock.unlock()
+    }
+
+    func setOutputDeviceSelection(_ selection: AudioOutputDeviceSelection) {
+        lock.lock()
+        currentOutputDeviceSelection = selection
+        recordedOutputDeviceSelections.append(selection)
         lock.unlock()
     }
 

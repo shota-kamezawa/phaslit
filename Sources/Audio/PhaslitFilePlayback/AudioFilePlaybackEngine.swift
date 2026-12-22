@@ -18,7 +18,8 @@ package final class AudioFilePlaybackEngine: @unchecked Sendable {
         dspConfiguration: DSPConfiguration = DSPConfiguration(),
         parameterStore: SpatialParameterStore,
         smoothingFactor: Float = SpatialIsolationProcessor.defaultSmoothingFactor,
-        spectrumBuffer: SpatialSpectrumBuffer? = nil
+        spectrumBuffer: SpatialSpectrumBuffer? = nil,
+        outputDeviceSelection: AudioOutputDeviceSelection = .systemDefault
     ) {
         self.init(
             backend: AVAudioFilePlaybackBackend(
@@ -37,7 +38,8 @@ package final class AudioFilePlaybackEngine: @unchecked Sendable {
                         spectrumAnalyzer: analyzer,
                         fftSize: configuration.fftSize
                     )
-                }
+                },
+                outputDeviceSelection: outputDeviceSelection
             )
         )
     }
@@ -53,6 +55,11 @@ package final class AudioFilePlaybackEngine: @unchecked Sendable {
 
     package var loadedFile: AudioFileMetadata? {
         backend.state.loadedFile
+    }
+
+    /// Active output device resolved for the current playback session, or `nil` when not playing.
+    package var activeOutputDevice: AudioOutputDevice? {
+        backend.state.activeOutputDevice
     }
 
     /// Current playback position in seconds.
@@ -88,6 +95,11 @@ package final class AudioFilePlaybackEngine: @unchecked Sendable {
     /// Active STFT / DSP configuration used by the playback graph.
     package var dspConfiguration: DSPConfiguration {
         backend.dspConfiguration
+    }
+
+    /// Active output device selection (defaults to `.systemDefault`).
+    package var outputDeviceSelection: AudioOutputDeviceSelection {
+        backend.outputDeviceSelection
     }
 
     /// Current output pipeline latency metrics, or `nil` when playback is inactive.
@@ -145,6 +157,11 @@ package final class AudioFilePlaybackEngine: @unchecked Sendable {
     /// Updates the STFT / DSP configuration and reinitializes the audio graph safely if active.
     package func updateDSPConfiguration(_ configuration: DSPConfiguration) throws {
         try backend.updateDSPConfiguration(configuration)
+    }
+
+    /// Updates the target output device selection.
+    package func setOutputDeviceSelection(_ selection: AudioOutputDeviceSelection) {
+        backend.setOutputDeviceSelection(selection)
     }
 
     /// Stops playback and releases audio I/O resources while preserving the loaded file.

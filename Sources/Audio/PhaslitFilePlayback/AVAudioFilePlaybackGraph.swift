@@ -1,5 +1,8 @@
 import AVFAudio
+import AudioToolbox
+import CoreAudio
 import Foundation
+import PhaslitCoreAudioHAL
 import PhaslitDSP
 
 /// Offline rendering configuration that runs the full `AVAudioEngine` graph without audio hardware.
@@ -29,17 +32,44 @@ struct AudioFileOfflineRenderResult {
 /// stereo L/R phase coherence for spatial covariance estimation during pitch transposition and matches
 /// the live-capture processing order.
 struct AVAudioFilePlaybackGraph {
+    /// Applies a resolved Core Audio output `AudioDeviceID` to an `AVAudioOutputNode`.
+    typealias OutputDeviceApplier = @Sendable (AVAudioOutputNode, AudioDeviceID) throws -> Void
+
     let engine: AVAudioEngine
     let player: AVAudioPlayerNode
     let timePitch: AVAudioUnitTimePitch
     let effect: AVAudioUnitEffect
     let dspConfiguration: DSPConfiguration
+    let outputDeviceID: AudioDeviceID?
     let resetHandle: PipelineResetHandle
     let processingFormat: AVAudioFormat
     let configurationObserver: (any NSObjectProtocol)?
 
     static func shouldBypassTimePitch(rate: Float, isTransposeEnabled: Bool) -> Bool {
         AudioFilePlaybackSpeed.isDefault(rate) && !isTransposeEnabled
+    }
+
+    /// Applies `deviceID` to `outputNode.audioUnit` using the public `kAudioOutputUnitProperty_CurrentDevice` API.
+    static func applyOutputDevice(_ deviceID: AudioDeviceID, to outputNode: AVAudioOutputNode) throws {
+        guard let audioUnit = outputNode.audioUnit else {
+            throw AudioFilePlaybackError.engineSetupFailed(
+                description: "AVAudioOutputNode audioUnit is unavailable"
+            )
+        }
+        var mutableDeviceID = deviceID
+        let status = AudioUnitSetProperty(
+            audioUnit,
+            kAudioOutputUnitProperty_CurrentDevice,
+            kAudioUnitScope_Global,
+            0,
+            &mutableDeviceID,
+            UInt32(MemoryLayout<AudioDeviceID>.size)
+        )
+        guard status == noErr else {
+            throw AudioFilePlaybackError.engineSetupFailed(
+                description: "Failed to set output device \(deviceID) (OSStatus \(status))"
+            )
+        }
     }
 
     static func build(
@@ -49,10 +79,37 @@ struct AVAudioFilePlaybackGraph {
         isPitchTransposeEnabled: Bool,
         dspConfiguration: DSPConfiguration,
         manualRendering: ManualRenderingConfiguration?,
+        outputDeviceID: AudioDeviceID? = nil,
+        applyOutputDevice: Bool? = nil,
+        observeConfigurationChanges: Bool? = nil,
+        outputDeviceApplier: @escaping OutputDeviceApplier = { outputNode, deviceID in
+            try AVAudioFilePlaybackGraph.applyOutputDevice(deviceID, to: outputNode)
+        },
         spectralProcessorFactory: @escaping @Sendable (DSPConfiguration, Double) -> (any StereoSpectralProcessor)?,
         onConfigurationChange: @escaping @Sendable (ObjectIdentifier) -> Void
     ) throws -> AVAudioFilePlaybackGraph {
         let engine = AVAudioEngine()
+        var observer: (any NSObjectProtocol)?
+        var completed = false
+        defer {
+            if !completed {
+                if let observer {
+                    NotificationCenter.default.removeObserver(observer)
+                }
+                engine.stop()
+                engine.reset()
+            }
+        }
+
+        let shouldApplyOutputDevice = applyOutputDevice ?? (manualRendering == nil)
+        if shouldApplyOutputDevice, let outputDeviceID {
+            do {
+                try outputDeviceApplier(engine.outputNode, outputDeviceID)
+            } catch {
+                throw AudioFilePlaybackError.wrap(error)
+            }
+        }
+
         let sampleRate: Double
         if let manualRendering {
             sampleRate = manualRendering.sampleRate
@@ -109,8 +166,8 @@ struct AVAudioFilePlaybackGraph {
             engine.connect(engine.mainMixerNode, to: engine.outputNode, format: processingFormat)
         }
 
-        var observer: (any NSObjectProtocol)?
-        if manualRendering == nil {
+        let shouldObserveConfigurationChanges = observeConfigurationChanges ?? (manualRendering == nil)
+        if shouldObserveConfigurationChanges {
             let engineID = ObjectIdentifier(engine)
             observer = NotificationCenter.default.addObserver(
                 forName: .AVAudioEngineConfigurationChange,
@@ -121,12 +178,14 @@ struct AVAudioFilePlaybackGraph {
             }
         }
 
+        completed = true
         return AVAudioFilePlaybackGraph(
             engine: engine,
             player: player,
             timePitch: timePitch,
             effect: effect,
             dspConfiguration: dspConfiguration,
+            outputDeviceID: shouldApplyOutputDevice ? outputDeviceID : nil,
             resetHandle: resetHandle,
             processingFormat: processingFormat,
             configurationObserver: observer

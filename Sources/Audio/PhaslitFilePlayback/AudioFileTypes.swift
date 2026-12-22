@@ -462,6 +462,13 @@ package enum AudioFilePlaybackState: Equatable, Sendable {
             return file
         }
     }
+
+    package var activeOutputDevice: AudioOutputDevice? {
+        if case .playing(_, let outputDevice) = self {
+            return outputDevice
+        }
+        return nil
+    }
 }
 
 /// Asynchronous lifecycle notifications emitted by `AudioFilePlaybackEngine`.
@@ -469,6 +476,12 @@ package enum AudioFilePlaybackEvent: Equatable, Sendable {
     case stateChanged(AudioFilePlaybackState)
     case playbackFinished(file: AudioFileMetadata)
     case outputDeviceReconfigured(outputDevice: AudioOutputDevice)
+    /// Emitted when an explicitly selected output device was unavailable at start or unplugged during playback
+    /// and playback automatically fell back to the system default output device.
+    case outputDeviceFallbackToSystemDefault(
+        unavailableDeviceUID: String?,
+        fallbackDevice: AudioOutputDevice
+    )
     case playbackError(AudioFilePlaybackError)
 }
 
@@ -487,6 +500,8 @@ package protocol AudioFilePlaybackBackend: AnyObject, Sendable {
     var loopRange: AudioFileLoopRange? { get }
     /// Active STFT / DSP configuration used by the playback graph.
     var dspConfiguration: DSPConfiguration { get }
+    /// Active output device selection (defaults to `.systemDefault`).
+    var outputDeviceSelection: AudioOutputDeviceSelection { get }
     /// Current output pipeline latency metrics, or `nil` when playback is inactive.
     var latencyMetrics: FilePlaybackLatencyMetrics? { get }
 
@@ -508,6 +523,8 @@ package protocol AudioFilePlaybackBackend: AnyObject, Sendable {
     func setLoopRange(_ range: AudioFileLoopRange?) throws
     /// Updates the STFT / DSP configuration and reinitializes the audio graph safely if active.
     func updateDSPConfiguration(_ configuration: DSPConfiguration) throws
+    /// Updates the target output device selection while preserving playback state, position, loop, speed, and transpose.
+    func setOutputDeviceSelection(_ selection: AudioOutputDeviceSelection)
     /// Stops playback and releases audio I/O resources while keeping the loaded file metadata.
     func releasePlaybackResources()
     /// Stops everything and releases the file and engine, returning to `.idle`.
@@ -527,6 +544,10 @@ extension AudioFilePlaybackBackend {
         DSPConfiguration()
     }
 
+    package var outputDeviceSelection: AudioOutputDeviceSelection {
+        .systemDefault
+    }
+
     package var latencyMetrics: FilePlaybackLatencyMetrics? {
         nil
     }
@@ -536,4 +557,6 @@ extension AudioFilePlaybackBackend {
     package func setPitchTransposeEnabled(_ enabled: Bool) {}
 
     package func updateDSPConfiguration(_ configuration: DSPConfiguration) throws {}
+
+    package func setOutputDeviceSelection(_ selection: AudioOutputDeviceSelection) {}
 }

@@ -1,4 +1,5 @@
 import AVFAudio
+import CoreAudio
 import Foundation
 import PhaslitCoreAudioHAL
 import PhaslitDSP
@@ -20,20 +21,31 @@ package final class AVAudioFilePlaybackBackend: AudioFilePlaybackBackend, @unche
     }
 
     package static let defaultMaxBufferedLoopDuration: TimeInterval = 10.0
+    package static let defaultReconfigurationDebounceInterval: TimeInterval = 0.15
 
     let spectralProcessorFactory: @Sendable (DSPConfiguration, Double) -> (any StereoSpectralProcessor)?
     let manualRendering: ManualRenderingConfiguration?
-    let outputDeviceProvider: @Sendable () -> AudioOutputDevice?
+    let managesOutputDevice: Bool
+    let outputDeviceCatalog: any AudioOutputDeviceCataloging
+    let outputDeviceObserverFactory: any AudioOutputDeviceObserverFactory
+    let isOutputDeviceAlive: @Sendable (AudioDeviceID) -> Bool
+    let outputDeviceApplier: AVAudioFilePlaybackGraph.OutputDeviceApplier
+    let reconfigurationDebounceInterval: TimeInterval
     let maxBufferedLoopDuration: TimeInterval
     let completionQueue = DispatchQueue(label: "io.github.shota-kamezawa.phaslit.audio-file-playback")
 
     let lock = NSLock()
     var currentDSPConfiguration: DSPConfiguration
+    var currentOutputDeviceSelection: AudioOutputDeviceSelection
+    var activeOutputDevice: AudioOutputDevice?
+    var outputDeviceObserver: (any AudioOutputDeviceObserving)?
     var file: AVAudioFile?
     var graph: AVAudioFilePlaybackGraph?
     var currentState: AudioFilePlaybackState = .idle
     var eventHandler: (@Sendable (AudioFilePlaybackEvent) -> Void)?
     var playbackGeneration: UInt64 = 0
+    var reconfigurationGeneration: UInt64 = 0
+    var pendingReconfigurationWorkItem: DispatchWorkItem?
     var scheduledStartFrame: AVAudioFramePosition = 0
     var pausedFrame: AVAudioFramePosition = 0
     var currentPlaybackRate: Float = AudioFilePlaybackSpeed.defaultRate
@@ -47,15 +59,26 @@ package final class AVAudioFilePlaybackBackend: AudioFilePlaybackBackend, @unche
         dspConfiguration: DSPConfiguration = DSPConfiguration(),
         spectralProcessorFactory: @escaping @Sendable (Double) -> (any StereoSpectralProcessor)? = { _ in nil },
         manualRendering: ManualRenderingConfiguration? = nil,
-        outputDeviceProvider: @escaping @Sendable () -> AudioOutputDevice? = {
-            try? CoreAudioHAL.defaultOutputDevice()
-        },
+        outputDeviceSelection: AudioOutputDeviceSelection = .systemDefault,
+        outputDeviceCatalog: any AudioOutputDeviceCataloging = CoreAudioOutputDeviceCatalog(),
+        outputDeviceObserverFactory: any AudioOutputDeviceObserverFactory = CoreAudioOutputDeviceObserverFactory(),
+        isOutputDeviceAlive: @escaping @Sendable (AudioDeviceID) -> Bool = CoreAudioHAL.isDeviceAlive,
+        reconfigurationDebounceInterval: TimeInterval =
+            AVAudioFilePlaybackBackend.defaultReconfigurationDebounceInterval,
         maxBufferedLoopDuration: TimeInterval = AVAudioFilePlaybackBackend.defaultMaxBufferedLoopDuration
     ) {
         self.currentDSPConfiguration = dspConfiguration
+        self.currentOutputDeviceSelection = outputDeviceSelection
         self.spectralProcessorFactory = { _, sampleRate in spectralProcessorFactory(sampleRate) }
         self.manualRendering = manualRendering
-        self.outputDeviceProvider = outputDeviceProvider
+        self.managesOutputDevice = manualRendering == nil
+        self.outputDeviceCatalog = outputDeviceCatalog
+        self.outputDeviceObserverFactory = outputDeviceObserverFactory
+        self.isOutputDeviceAlive = isOutputDeviceAlive
+        self.outputDeviceApplier = { outputNode, deviceID in
+            try AVAudioFilePlaybackGraph.applyOutputDevice(deviceID, to: outputNode)
+        }
+        self.reconfigurationDebounceInterval = max(0, reconfigurationDebounceInterval)
         self.maxBufferedLoopDuration = max(0, maxBufferedLoopDuration)
     }
 
@@ -65,19 +88,64 @@ package final class AVAudioFilePlaybackBackend: AudioFilePlaybackBackend, @unche
             @escaping @Sendable (DSPConfiguration, Double) ->
             (any StereoSpectralProcessor)?,
         manualRendering: ManualRenderingConfiguration? = nil,
-        outputDeviceProvider: @escaping @Sendable () -> AudioOutputDevice? = {
-            try? CoreAudioHAL.defaultOutputDevice()
-        },
+        outputDeviceSelection: AudioOutputDeviceSelection = .systemDefault,
+        outputDeviceCatalog: any AudioOutputDeviceCataloging = CoreAudioOutputDeviceCatalog(),
+        outputDeviceObserverFactory: any AudioOutputDeviceObserverFactory = CoreAudioOutputDeviceObserverFactory(),
+        isOutputDeviceAlive: @escaping @Sendable (AudioDeviceID) -> Bool = CoreAudioHAL.isDeviceAlive,
+        reconfigurationDebounceInterval: TimeInterval =
+            AVAudioFilePlaybackBackend.defaultReconfigurationDebounceInterval,
         maxBufferedLoopDuration: TimeInterval = AVAudioFilePlaybackBackend.defaultMaxBufferedLoopDuration
     ) {
         self.currentDSPConfiguration = dspConfiguration
+        self.currentOutputDeviceSelection = outputDeviceSelection
         self.spectralProcessorFactory = configuredSpectralProcessorFactory
         self.manualRendering = manualRendering
-        self.outputDeviceProvider = outputDeviceProvider
+        self.managesOutputDevice = manualRendering == nil
+        self.outputDeviceCatalog = outputDeviceCatalog
+        self.outputDeviceObserverFactory = outputDeviceObserverFactory
+        self.isOutputDeviceAlive = isOutputDeviceAlive
+        self.outputDeviceApplier = { outputNode, deviceID in
+            try AVAudioFilePlaybackGraph.applyOutputDevice(deviceID, to: outputNode)
+        }
+        self.reconfigurationDebounceInterval = max(0, reconfigurationDebounceInterval)
+        self.maxBufferedLoopDuration = max(0, maxBufferedLoopDuration)
+    }
+
+    /// Test-only initializer allowing output device resolution, application, and HAL observation
+    /// to be verified deterministically on top of an offline `AVAudioEngine` without hardware I/O.
+    internal init(
+        dspConfiguration: DSPConfiguration = DSPConfiguration(),
+        configuredSpectralProcessorFactory:
+            @escaping @Sendable (DSPConfiguration, Double) ->
+            (any StereoSpectralProcessor)? = { _, _ in nil },
+        manualRendering: ManualRenderingConfiguration?,
+        managesOutputDevice: Bool,
+        outputDeviceSelection: AudioOutputDeviceSelection = .systemDefault,
+        outputDeviceCatalog: any AudioOutputDeviceCataloging = CoreAudioOutputDeviceCatalog(),
+        outputDeviceObserverFactory: any AudioOutputDeviceObserverFactory = NoOpAudioOutputDeviceObserverFactory(),
+        isOutputDeviceAlive: @escaping @Sendable (AudioDeviceID) -> Bool = { _ in true },
+        outputDeviceApplier: @escaping AVAudioFilePlaybackGraph.OutputDeviceApplier = { outputNode, deviceID in
+            try AVAudioFilePlaybackGraph.applyOutputDevice(deviceID, to: outputNode)
+        },
+        reconfigurationDebounceInterval: TimeInterval = 0.01,
+        maxBufferedLoopDuration: TimeInterval = AVAudioFilePlaybackBackend.defaultMaxBufferedLoopDuration
+    ) {
+        self.currentDSPConfiguration = dspConfiguration
+        self.currentOutputDeviceSelection = outputDeviceSelection
+        self.spectralProcessorFactory = configuredSpectralProcessorFactory
+        self.manualRendering = manualRendering
+        self.managesOutputDevice = managesOutputDevice
+        self.outputDeviceCatalog = outputDeviceCatalog
+        self.outputDeviceObserverFactory = outputDeviceObserverFactory
+        self.isOutputDeviceAlive = isOutputDeviceAlive
+        self.outputDeviceApplier = outputDeviceApplier
+        self.reconfigurationDebounceInterval = max(0, reconfigurationDebounceInterval)
         self.maxBufferedLoopDuration = max(0, maxBufferedLoopDuration)
     }
 
     deinit {
+        pendingReconfigurationWorkItem?.cancel()
+        outputDeviceObserver?.stop()
         graph?.dismantle()
     }
 
@@ -132,6 +200,12 @@ package final class AVAudioFilePlaybackBackend: AudioFilePlaybackBackend, @unche
         return currentDSPConfiguration
     }
 
+    package var outputDeviceSelection: AudioOutputDeviceSelection {
+        lock.lock()
+        defer { lock.unlock() }
+        return currentOutputDeviceSelection
+    }
+
     package var latencyMetrics: FilePlaybackLatencyMetrics? {
         lock.lock()
         defer { lock.unlock() }
@@ -164,7 +238,10 @@ package final class AVAudioFilePlaybackBackend: AudioFilePlaybackBackend, @unche
         let metadata = loaded.metadata
 
         return transact { events in
+            cancelPendingReconfigurationLocked()
+            stopOutputDeviceObserverLocked()
             detachGraphLocked()
+            activeOutputDevice = nil
             playbackGeneration &+= 1
             file = loaded.file
             pausedFrame = 0
@@ -186,14 +263,26 @@ package final class AVAudioFilePlaybackBackend: AudioFilePlaybackBackend, @unche
                 return
             }
 
+            cancelPendingReconfigurationLocked()
             do {
                 let startFrame = resolvedPlayStartFrameLocked(file: file)
-                try startPlaybackLocked(file: file, from: startFrame)
+                let fallback = try startPlaybackLocked(file: file, from: startFrame)
+                if let fallback {
+                    events.append(
+                        .outputDeviceFallbackToSystemDefault(
+                            unavailableDeviceUID: fallback.unavailableDeviceUID,
+                            fallbackDevice: fallback.fallbackDevice
+                        )
+                    )
+                }
+                startOutputDeviceObserverLocked()
             } catch {
+                stopOutputDeviceObserverLocked()
                 detachGraphLocked()
+                activeOutputDevice = nil
                 throw error
             }
-            setStateLocked(.playing(file: metadata, outputDevice: outputDeviceLocked()), events: &events)
+            setStateLocked(.playing(file: metadata, outputDevice: activeOutputDevice), events: &events)
         }
     }
 
@@ -202,10 +291,13 @@ package final class AVAudioFilePlaybackBackend: AudioFilePlaybackBackend, @unche
             guard case .playing(let metadata, _) = currentState, let file else {
                 return
             }
+            cancelPendingReconfigurationLocked()
+            stopOutputDeviceObserverLocked()
             pausedFrame = currentFrameLocked(file: file)
             playbackGeneration &+= 1
             activeLoopFrames = nil
             longLoopContext = nil
+            activeOutputDevice = nil
             graph?.player.pause()
             graph?.engine.pause()
             setStateLocked(.paused(file: metadata), events: &events)
@@ -217,9 +309,12 @@ package final class AVAudioFilePlaybackBackend: AudioFilePlaybackBackend, @unche
             guard let metadata = currentState.loadedFile else {
                 return
             }
+            cancelPendingReconfigurationLocked()
+            stopOutputDeviceObserverLocked()
             playbackGeneration &+= 1
             activeLoopFrames = nil
             longLoopContext = nil
+            activeOutputDevice = nil
             if let graph {
                 graph.player.stop()
                 graph.engine.stop()
@@ -251,9 +346,12 @@ package final class AVAudioFilePlaybackBackend: AudioFilePlaybackBackend, @unche
                 if let loopFrames = resolvedCurrentLoopFramesLocked(file: file) {
                     let startFrame = targetFrame >= loopFrames.endFrame ? loopFrames.startFrame : targetFrame
                     do {
-                        try startPlaybackLocked(file: file, from: startFrame)
+                        _ = try startPlaybackLocked(file: file, from: startFrame)
                     } catch {
+                        cancelPendingReconfigurationLocked()
+                        stopOutputDeviceObserverLocked()
                         detachGraphLocked()
+                        activeOutputDevice = nil
                         pausedFrame = startFrame
                         setStateLocked(.stopped(file: metadata), events: &events)
                         throw AudioFilePlaybackError.seekFailed(
@@ -267,9 +365,12 @@ package final class AVAudioFilePlaybackBackend: AudioFilePlaybackBackend, @unche
                     return
                 }
                 do {
-                    try startPlaybackLocked(file: file, from: targetFrame)
+                    _ = try startPlaybackLocked(file: file, from: targetFrame)
                 } catch {
+                    cancelPendingReconfigurationLocked()
+                    stopOutputDeviceObserverLocked()
                     detachGraphLocked()
+                    activeOutputDevice = nil
                     pausedFrame = targetFrame
                     setStateLocked(.stopped(file: metadata), events: &events)
                     throw AudioFilePlaybackError.seekFailed(
@@ -351,7 +452,7 @@ package final class AVAudioFilePlaybackBackend: AudioFilePlaybackBackend, @unche
                     finishPlaybackLocked(metadata: metadata, events: &events)
                     return
                 }
-                try startPlaybackLocked(file: file, from: targetFrame)
+                _ = try startPlaybackLocked(file: file, from: targetFrame)
                 return
             }
 
@@ -389,7 +490,7 @@ package final class AVAudioFilePlaybackBackend: AudioFilePlaybackBackend, @unche
             let nowFrame = currentFrameLocked(file: file)
             let startFrame = nowFrame >= loopFrames.endFrame ? loopFrames.startFrame : nowFrame
             do {
-                try startPlaybackLocked(file: file, from: startFrame)
+                _ = try startPlaybackLocked(file: file, from: startFrame)
             } catch {
                 currentLoopRange = previousLoopRange
                 throw error
@@ -422,15 +523,31 @@ package final class AVAudioFilePlaybackBackend: AudioFilePlaybackBackend, @unche
             }
 
             if wasPlaying {
+                cancelPendingReconfigurationLocked()
+                if resolvedCurrentLoopFramesLocked(file: file) == nil, resumeFrame >= file.length {
+                    detachGraphLocked()
+                    finishPlaybackLocked(metadata: metadata, events: &events)
+                    return
+                }
                 pausedFrame = resumeFrame
                 playbackGeneration &+= 1
                 detachGraphLocked()
                 do {
-                    try startPlaybackLocked(file: file, from: resumeFrame)
-                    setStateLocked(.playing(file: metadata, outputDevice: outputDeviceLocked()), events: &events)
+                    let fallback = try startPlaybackLocked(file: file, from: resumeFrame)
+                    if let fallback {
+                        events.append(
+                            .outputDeviceFallbackToSystemDefault(
+                                unavailableDeviceUID: fallback.unavailableDeviceUID,
+                                fallbackDevice: fallback.fallbackDevice
+                            )
+                        )
+                    }
+                    setStateLocked(.playing(file: metadata, outputDevice: activeOutputDevice), events: &events)
                 } catch {
                     currentDSPConfiguration = previousConfiguration
+                    stopOutputDeviceObserverLocked()
                     detachGraphLocked()
+                    activeOutputDevice = nil
                     setStateLocked(.stopped(file: metadata), events: &events)
                     throw AudioFilePlaybackError.wrap(error)
                 }
@@ -442,15 +559,51 @@ package final class AVAudioFilePlaybackBackend: AudioFilePlaybackBackend, @unche
         }
     }
 
+    package func setOutputDeviceSelection(_ selection: AudioOutputDeviceSelection) {
+        transact { events in
+            guard currentOutputDeviceSelection != selection else {
+                return
+            }
+            currentOutputDeviceSelection = selection
+            guard managesOutputDevice else {
+                return
+            }
+            cancelPendingReconfigurationLocked()
+
+            switch currentState {
+            case .playing(let metadata, _):
+                reconfigurePlaybackLocked(
+                    metadata: metadata,
+                    emitReconfiguredEvent: true,
+                    events: &events
+                )
+
+            case .paused:
+                // Dismantle the old graph so resuming with `play()` rebuilds on the newly selected device
+                // while preserving `pausedFrame`, A-B loop range, playback speed, and pitch transpose.
+                playbackGeneration &+= 1
+                activeOutputDevice = nil
+                detachGraphLocked()
+
+            case .stopped, .idle:
+                activeOutputDevice = nil
+                detachGraphLocked()
+            }
+        }
+    }
+
     package func releasePlaybackResources() {
         transact { events in
             guard let file, let metadata = currentState.loadedFile else {
                 return
             }
+            cancelPendingReconfigurationLocked()
+            stopOutputDeviceObserverLocked()
             pausedFrame = currentFrameLocked(file: file)
             playbackGeneration &+= 1
             activeLoopFrames = nil
             longLoopContext = nil
+            activeOutputDevice = nil
             detachGraphLocked()
             if case .stopped = currentState {
                 return
@@ -461,8 +614,11 @@ package final class AVAudioFilePlaybackBackend: AudioFilePlaybackBackend, @unche
 
     package func unloadFile() {
         transact { events in
+            cancelPendingReconfigurationLocked()
+            stopOutputDeviceObserverLocked()
             playbackGeneration &+= 1
             detachGraphLocked()
+            activeOutputDevice = nil
             file = nil
             pausedFrame = 0
             scheduledStartFrame = 0
@@ -525,19 +681,6 @@ package final class AVAudioFilePlaybackBackend: AudioFilePlaybackBackend, @unche
         events.append(.stateChanged(newState))
     }
 
-    func outputDeviceLocked() -> AudioOutputDevice? {
-        guard manualRendering == nil, let graph, let device = outputDeviceProvider() else {
-            return nil
-        }
-        return AudioOutputDevice(
-            id: device.id,
-            uid: device.uid,
-            name: device.name,
-            sampleRate: graph.processingFormat.sampleRate,
-            transportType: device.transportType
-        )
-    }
-
     // MARK: - Position & Graph Lifecycle
 
     func currentFrameLocked(file: AVAudioFile) -> AVAudioFramePosition {
@@ -578,7 +721,10 @@ package final class AVAudioFilePlaybackBackend: AudioFilePlaybackBackend, @unche
         return pausedFrame >= file.length ? 0 : max(pausedFrame, 0)
     }
 
-    func ensureGraphLocked(for file: AVAudioFile) throws -> AVAudioFilePlaybackGraph {
+    func ensureGraphLocked(
+        for file: AVAudioFile,
+        outputDeviceID: AudioDeviceID?
+    ) throws -> AVAudioFilePlaybackGraph {
         if let graph {
             return graph
         }
@@ -589,6 +735,10 @@ package final class AVAudioFilePlaybackBackend: AudioFilePlaybackBackend, @unche
             isPitchTransposeEnabled: isCurrentPitchTransposeEnabled,
             dspConfiguration: currentDSPConfiguration,
             manualRendering: manualRendering,
+            outputDeviceID: managesOutputDevice ? outputDeviceID : nil,
+            applyOutputDevice: managesOutputDevice,
+            observeConfigurationChanges: managesOutputDevice,
+            outputDeviceApplier: outputDeviceApplier,
             spectralProcessorFactory: spectralProcessorFactory,
             onConfigurationChange: { [weak self] engineID in
                 guard let self else {

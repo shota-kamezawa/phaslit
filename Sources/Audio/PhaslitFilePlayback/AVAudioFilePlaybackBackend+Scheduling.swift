@@ -1,11 +1,59 @@
 import AVFAudio
+import CoreAudio
 import Foundation
+import PhaslitCoreAudioHAL
 
 extension AVAudioFilePlaybackBackend {
+    struct OutputDeviceFallbackNotice {
+        let unavailableDeviceUID: String?
+        let fallbackDevice: AudioOutputDevice
+    }
+
     // MARK: - Playback & A-B Loop Scheduling
 
-    func startPlaybackLocked(file: AVAudioFile, from frame: AVAudioFramePosition) throws {
-        let graph = try ensureGraphLocked(for: file)
+    @discardableResult
+    func startPlaybackLocked(
+        file: AVAudioFile,
+        from frame: AVAudioFramePosition
+    ) throws -> OutputDeviceFallbackNotice? {
+        var resolution: AudioOutputDeviceResolution?
+        if managesOutputDevice, graph == nil || activeOutputDevice == nil {
+            do {
+                let resolved = try AudioOutputDeviceCatalog.resolveOutputDevice(
+                    for: currentOutputDeviceSelection,
+                    using: outputDeviceCatalog,
+                    isAlive: isOutputDeviceAlive
+                )
+                resolution = resolved
+                if let existingGraph = graph,
+                    existingGraph.outputDeviceID != resolved.device.id
+                        || (manualRendering == nil
+                            && resolved.device.sampleRate > 0
+                            && abs(existingGraph.processingFormat.sampleRate - resolved.device.sampleRate) >= 1e-3)
+                {
+                    detachGraphLocked()
+                }
+            } catch {
+                throw AudioFilePlaybackError.wrap(error)
+            }
+        }
+
+        let graph = try ensureGraphLocked(for: file, outputDeviceID: resolution?.device.id)
+        if let resolution {
+            let resolvedDevice = AudioOutputDevice(
+                id: resolution.device.id,
+                uid: resolution.device.uid,
+                name: resolution.device.name,
+                outputChannelCount: resolution.device.outputChannelCount,
+                sampleRate: graph.processingFormat.sampleRate,
+                transportType: resolution.device.transportType,
+                isDefault: resolution.device.isDefault
+            )
+            activeOutputDevice = resolvedDevice
+        } else if !managesOutputDevice {
+            activeOutputDevice = nil
+        }
+
         graph.applyTimePitch(
             rate: currentPlaybackRate,
             transpose: currentPitchTranspose,
@@ -17,6 +65,15 @@ extension AVAudioFilePlaybackBackend {
         graph.player.stop()
         try schedulePlaybackLocked(graph: graph, file: file, from: frame)
         graph.player.play()
+
+        if let resolution, resolution.didFallbackToSystemDefault, let resolvedDevice = activeOutputDevice {
+            currentOutputDeviceSelection = .systemDefault
+            return OutputDeviceFallbackNotice(
+                unavailableDeviceUID: resolution.unavailableDeviceUID,
+                fallbackDevice: resolvedDevice
+            )
+        }
+        return nil
     }
 
     private func schedulePlaybackLocked(
@@ -254,12 +311,196 @@ extension AVAudioFilePlaybackBackend {
         return output
     }
 
+    // MARK: - Output Device Observation & Reconfiguration
+
+    func startOutputDeviceObserverLocked() {
+        guard managesOutputDevice, outputDeviceObserver == nil else {
+            return
+        }
+        let observer = outputDeviceObserverFactory.makeObserver { [weak self] event in
+            guard let self else {
+                return
+            }
+            completionQueue.async { [weak self] in
+                self?.handleOutputDeviceObserverEvent(event)
+            }
+        }
+        outputDeviceObserver = observer
+        observer.start()
+    }
+
+    func stopOutputDeviceObserverLocked() {
+        guard let observer = outputDeviceObserver else {
+            return
+        }
+        outputDeviceObserver = nil
+        observer.stop()
+    }
+
+    func cancelPendingReconfigurationLocked() {
+        pendingReconfigurationWorkItem?.cancel()
+        pendingReconfigurationWorkItem = nil
+        reconfigurationGeneration &+= 1
+    }
+
+    func scheduleReconfigurationLocked() {
+        guard managesOutputDevice, currentState.isPlaying else {
+            return
+        }
+        pendingReconfigurationWorkItem?.cancel()
+        reconfigurationGeneration &+= 1
+        let targetGeneration = reconfigurationGeneration
+        let workItem = DispatchWorkItem { [weak self] in
+            self?.performScheduledReconfiguration(generation: targetGeneration)
+        }
+        pendingReconfigurationWorkItem = workItem
+        if reconfigurationDebounceInterval > 0 {
+            completionQueue.asyncAfter(deadline: .now() + reconfigurationDebounceInterval, execute: workItem)
+        } else {
+            completionQueue.async(execute: workItem)
+        }
+    }
+
+    func handleOutputDeviceObserverEvent(_ event: AudioOutputDeviceChangeEvent) {
+        lock.lock()
+        guard managesOutputDevice, currentState.isPlaying else {
+            lock.unlock()
+            return
+        }
+        let selection = currentOutputDeviceSelection
+        let currentDevice = activeOutputDevice
+        lock.unlock()
+
+        let needsReconfiguration: Bool
+        switch event {
+        case .defaultOutputDeviceChanged:
+            // Pinned output devices ignore macOS system default output changes.
+            guard selection.isSystemDefault else {
+                return
+            }
+            if let currentDevice,
+                let latestDefault = try? outputDeviceCatalog.fetchDefaultOutputDevice(),
+                latestDefault.id == currentDevice.id,
+                latestDefault.uid == currentDevice.uid,
+                isOutputDeviceAlive(latestDefault.id)
+            {
+                needsReconfiguration = false
+            } else {
+                needsReconfiguration = true
+            }
+
+        case .deviceListChanged:
+            if case .device(let targetUID) = selection {
+                let trimmedUID = targetUID.trimmingCharacters(in: .whitespacesAndNewlines)
+                if let currentDevice,
+                    let devices = try? outputDeviceCatalog.fetchOutputDevices(),
+                    let matched = devices.first(where: { $0.uid == trimmedUID }),
+                    matched.id == currentDevice.id,
+                    isOutputDeviceAlive(matched.id)
+                {
+                    needsReconfiguration = false
+                } else {
+                    needsReconfiguration = true
+                }
+            } else {
+                if let currentDevice,
+                    isOutputDeviceAlive(currentDevice.id),
+                    let latestDefault = try? outputDeviceCatalog.fetchDefaultOutputDevice(),
+                    latestDefault.id == currentDevice.id,
+                    latestDefault.uid == currentDevice.uid
+                {
+                    needsReconfiguration = false
+                } else {
+                    needsReconfiguration = true
+                }
+            }
+        }
+
+        guard needsReconfiguration else {
+            return
+        }
+
+        lock.lock()
+        guard managesOutputDevice,
+            currentState.isPlaying,
+            currentOutputDeviceSelection == selection,
+            activeOutputDevice?.id == currentDevice?.id
+        else {
+            lock.unlock()
+            return
+        }
+        scheduleReconfigurationLocked()
+        lock.unlock()
+    }
+
+    func performScheduledReconfiguration(generation: UInt64) {
+        transact { events in
+            guard generation == reconfigurationGeneration,
+                managesOutputDevice,
+                case .playing(let metadata, _) = currentState,
+                file != nil
+            else {
+                return
+            }
+            pendingReconfigurationWorkItem = nil
+            reconfigurePlaybackLocked(
+                metadata: metadata,
+                emitReconfiguredEvent: true,
+                events: &events
+            )
+        }
+    }
+
+    func reconfigurePlaybackLocked(
+        metadata: AudioFileMetadata,
+        emitReconfiguredEvent: Bool,
+        events: inout [AudioFilePlaybackEvent]
+    ) {
+        guard let file else {
+            return
+        }
+        let resumeFrame = currentFrameLocked(file: file)
+        if resolvedCurrentLoopFramesLocked(file: file) == nil, resumeFrame >= file.length {
+            finishPlaybackLocked(metadata: metadata, events: &events)
+            return
+        }
+        pausedFrame = resumeFrame
+        playbackGeneration &+= 1
+        detachGraphLocked()
+
+        do {
+            let fallback = try startPlaybackLocked(file: file, from: resumeFrame)
+            let resolvedDevice = activeOutputDevice
+            if let fallback {
+                events.append(
+                    .outputDeviceFallbackToSystemDefault(
+                        unavailableDeviceUID: fallback.unavailableDeviceUID,
+                        fallbackDevice: fallback.fallbackDevice
+                    )
+                )
+            }
+            setStateLocked(.playing(file: metadata, outputDevice: resolvedDevice), events: &events)
+            if fallback == nil, emitReconfiguredEvent, let resolvedDevice {
+                events.append(.outputDeviceReconfigured(outputDevice: resolvedDevice))
+            }
+        } catch {
+            stopOutputDeviceObserverLocked()
+            detachGraphLocked()
+            activeOutputDevice = nil
+            setStateLocked(.stopped(file: metadata), events: &events)
+            events.append(.playbackError(AudioFilePlaybackError.wrap(error)))
+        }
+    }
+
     // MARK: - Completion & Configuration Change
 
     func finishPlaybackLocked(metadata: AudioFileMetadata, events: inout [AudioFilePlaybackEvent]) {
+        cancelPendingReconfigurationLocked()
+        stopOutputDeviceObserverLocked()
         playbackGeneration &+= 1
         activeLoopFrames = nil
         longLoopContext = nil
+        activeOutputDevice = nil
         if let graph {
             graph.player.stop()
             graph.engine.stop()
@@ -283,34 +524,28 @@ extension AVAudioFilePlaybackBackend {
 
     func handleConfigurationChange(engineID: ObjectIdentifier) {
         transact { events in
-            guard let graph, ObjectIdentifier(graph.engine) == engineID,
+            guard managesOutputDevice,
+                let graph, ObjectIdentifier(graph.engine) == engineID,
                 let file, let metadata = currentState.loadedFile
             else {
                 return
             }
-            let wasPlaying = currentState.isPlaying
+
+            if currentState.isPlaying {
+                // Route through the same debounced reconfiguration pipeline as `AudioOutputDeviceObserver`
+                // so simultaneous HAL and `AVAudioEngineConfigurationChange` notifications coalesce into
+                // a single graph rebuild without races or duplicate reconfigurations.
+                scheduleReconfigurationLocked()
+                return
+            }
+
             let wasPaused = currentState.isPaused
             pausedFrame = currentFrameLocked(file: file)
             playbackGeneration &+= 1
+            activeOutputDevice = nil
             detachGraphLocked()
-
-            guard wasPlaying else {
-                if wasPaused {
-                    setStateLocked(.paused(file: metadata), events: &events)
-                }
-                return
-            }
-            do {
-                try startPlaybackLocked(file: file, from: pausedFrame)
-                let device = outputDeviceLocked()
-                setStateLocked(.playing(file: metadata, outputDevice: device), events: &events)
-                if let device {
-                    events.append(.outputDeviceReconfigured(outputDevice: device))
-                }
-            } catch {
-                detachGraphLocked()
-                setStateLocked(.stopped(file: metadata), events: &events)
-                events.append(.playbackError(AudioFilePlaybackError.wrap(error)))
+            if wasPaused {
+                setStateLocked(.paused(file: metadata), events: &events)
             }
         }
     }
