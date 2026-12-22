@@ -5,6 +5,8 @@ import PhaslitCoreAudioHAL
 package enum InputMonitorReconfigurationReason: Equatable, Sendable {
     /// System default audio output device changed (may switch between single-device and aggregate topologies).
     case defaultOutputDeviceChanged
+    /// User or application explicitly changed the target output device selection.
+    case outputDeviceSelectionChanged
     /// The active output hardware device was unplugged or invalidated.
     case outputDeviceDisconnected
     /// The active input hardware device's nominal sample rate changed.
@@ -108,6 +110,12 @@ package enum InputMonitorEngineEvent: Equatable, Sendable {
         reason: InputMonitorReconfigurationReason,
         error: InputMonitorError
     )
+    /// Emitted when an explicitly selected output device was unavailable or unplugged and
+    /// monitoring automatically fell back to the system default output device.
+    case outputDeviceFallbackToSystemDefault(
+        unavailableDeviceUID: String?,
+        fallbackDevice: AudioOutputDevice
+    )
 }
 
 /// Independent low-latency hardware input monitoring engine (`PhaslitAudio`).
@@ -148,6 +156,8 @@ package final class InputMonitorAudioEngine: @unchecked Sendable {
     private var activeMonitor: (any InputMonitorSessionMonitoring)?
     private var activeInputDevice: AudioInputDevice?
     private var activeOutputDevice: AudioOutputDevice?
+    private var currentOutputDeviceSelection: AudioOutputDeviceSelection
+    private var pendingOutputDeviceFallback: PendingOutputDeviceFallback?
     private var currentState: InputMonitorEngineState = .stopped
     private var currentBufferSize: InputMonitorBufferSize
     private var sessionGeneration: UInt64 = 0
@@ -160,6 +170,7 @@ package final class InputMonitorAudioEngine: @unchecked Sendable {
         deviceCatalog: any AudioInputDeviceCataloging = CoreAudioInputDeviceCatalog(),
         controlStore: InputMonitorControlStore = InputMonitorControlStore(),
         bufferSize: InputMonitorBufferSize = .default,
+        outputDeviceSelection: AudioOutputDeviceSelection = .systemDefault,
         monitorFactory: (any InputMonitorSessionMonitorFactory)? = nil,
         reconfigurationDebounceInterval: TimeInterval = InputMonitorAudioEngine.defaultReconfigurationDebounceInterval,
         reconfigurationRetryDelay: TimeInterval = InputMonitorAudioEngine.defaultReconfigurationRetryDelay,
@@ -173,6 +184,7 @@ package final class InputMonitorAudioEngine: @unchecked Sendable {
         self.deviceCatalog = deviceCatalog
         self.controlStore = controlStore
         self.currentBufferSize = bufferSize
+        self.currentOutputDeviceSelection = outputDeviceSelection
         if let monitorFactory {
             self.monitorFactory = monitorFactory
         } else if backend is CoreAudioInputMonitorBackend {
@@ -208,6 +220,43 @@ package final class InputMonitorAudioEngine: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return currentState
+    }
+
+    /// Active output device selection (defaults to `.systemDefault`).
+    package var outputDeviceSelection: AudioOutputDeviceSelection {
+        lock.lock()
+        defer { lock.unlock() }
+        return currentOutputDeviceSelection
+    }
+
+    /// Updates the target output device selection.
+    ///
+    /// When stopped, stores the selection for the next `start(...)`. When running or
+    /// reconfiguring, schedules a debounced reconfiguration while preserving the active input
+    /// device, buffer size, and lock-free gain / channel routing / mute parameters.
+    package func setOutputDeviceSelection(_ selection: AudioOutputDeviceSelection) {
+        lock.lock()
+        guard currentOutputDeviceSelection != selection else {
+            lock.unlock()
+            return
+        }
+        currentOutputDeviceSelection = selection
+        pendingOutputDeviceFallback = nil
+        guard currentState.isActive, let inputDevice = activeInputDevice else {
+            lock.unlock()
+            return
+        }
+        let generation = sessionGeneration
+        let bufferSize = currentBufferSize
+        lock.unlock()
+
+        scheduleReconfiguration(
+            generation: generation,
+            inputDevice: inputDevice,
+            bufferSize: bufferSize,
+            reason: .outputDeviceSelectionChanged,
+            tearDownSessionImmediately: false
+        )
     }
 
     /// Configured I/O buffer size preset (`64` / `128` / `256` / `512` samples).
@@ -375,6 +424,7 @@ package final class InputMonitorAudioEngine: @unchecked Sendable {
         lock.lock()
         let wasActive = currentState != .stopped
         let targetBufferSize = bufferSize ?? currentBufferSize
+        let requestedSelection = currentOutputDeviceSelection
         sessionGeneration &+= 1
         let targetGeneration = sessionGeneration
         let detached = detachActiveResourcesLocked()
@@ -389,13 +439,15 @@ package final class InputMonitorAudioEngine: @unchecked Sendable {
             session = try backend.startSession(
                 inputDevice: targetInputDevice,
                 bufferSize: targetBufferSize,
-                controlStore: controlStore
+                controlStore: controlStore,
+                outputDeviceSelection: requestedSelection
             )
         } catch {
             failureHandler?(.stateChanged(.stopped))
             throw InputMonitorError.wrap(error)
         }
 
+        let resolution = session.outputDeviceResolution
         let newState = InputMonitorEngineState.running(
             inputDevice: session.inputDevice,
             outputDevice: session.outputDevice,
@@ -408,6 +460,11 @@ package final class InputMonitorAudioEngine: @unchecked Sendable {
             session.teardown()
             return session.outputDevice
         }
+        let selectionChangedDuringStart = currentOutputDeviceSelection != requestedSelection
+        if resolution.didFallbackToSystemDefault, !selectionChangedDuringStart {
+            currentOutputDeviceSelection = .systemDefault
+        }
+        let sessionFollowsDefault = resolution.didFallbackToSystemDefault || requestedSelection.isSystemDefault
         activeSession = session
         activeInputDevice = session.inputDevice
         activeOutputDevice = session.outputDevice
@@ -419,9 +476,27 @@ package final class InputMonitorAudioEngine: @unchecked Sendable {
         attachMonitor(
             generation: targetGeneration,
             inputDevice: session.inputDevice,
-            outputDevice: session.outputDevice
+            outputDevice: session.outputDevice,
+            followDefaultOutputDevice: sessionFollowsDefault
         )
+        if resolution.didFallbackToSystemDefault, !selectionChangedDuringStart {
+            handler?(
+                .outputDeviceFallbackToSystemDefault(
+                    unavailableDeviceUID: resolution.unavailableDeviceUID,
+                    fallbackDevice: session.outputDevice
+                )
+            )
+        }
         handler?(.stateChanged(newState))
+        if selectionChangedDuringStart {
+            scheduleReconfiguration(
+                generation: targetGeneration,
+                inputDevice: session.inputDevice,
+                bufferSize: targetBufferSize,
+                reason: .outputDeviceSelectionChanged,
+                tearDownSessionImmediately: false
+            )
+        }
         return session.outputDevice
     }
 
@@ -522,11 +597,13 @@ package final class InputMonitorAudioEngine: @unchecked Sendable {
     private func attachMonitor(
         generation: UInt64,
         inputDevice: AudioInputDevice,
-        outputDevice: AudioOutputDevice
+        outputDevice: AudioOutputDevice,
+        followDefaultOutputDevice: Bool
     ) {
         let monitor = monitorFactory.startMonitoring(
             inputDevice: inputDevice,
-            outputDevice: outputDevice
+            outputDevice: outputDevice,
+            followDefaultOutputDevice: followDefaultOutputDevice
         ) { [weak self] event in
             self?.handleMonitorEvent(event, generation: generation)
         }
@@ -551,6 +628,7 @@ package final class InputMonitorAudioEngine: @unchecked Sendable {
         case .defaultOutputDeviceChanged:
             lock.lock()
             guard sessionGeneration == generation,
+                currentOutputDeviceSelection.isSystemDefault,
                 let inputDevice = activeInputDevice,
                 let currentOutput = activeOutputDevice
             else {
@@ -592,6 +670,13 @@ package final class InputMonitorAudioEngine: @unchecked Sendable {
             guard currentOutput.id == deviceID else {
                 lock.unlock()
                 return
+            }
+            if case .device(let pinnedUID) = currentOutputDeviceSelection {
+                currentOutputDeviceSelection = .systemDefault
+                let trimmed = pinnedUID.trimmingCharacters(in: .whitespacesAndNewlines)
+                pendingOutputDeviceFallback = PendingOutputDeviceFallback(
+                    unavailableDeviceUID: trimmed.isEmpty ? nil : trimmed
+                )
             }
             let bufferSize = currentBufferSize
             lock.unlock()
@@ -641,6 +726,10 @@ package final class InputMonitorAudioEngine: @unchecked Sendable {
                 lock.unlock()
                 return
             }
+            if case .reconfiguring(_, _, reason: .outputDeviceDisconnected) = currentState {
+                lock.unlock()
+                return
+            }
             let bufferSize = currentBufferSize
             let alreadyReconfiguring = currentState.isReconfiguring
             let previousRate = currentOutput.sampleRate
@@ -686,6 +775,10 @@ package final class InputMonitorAudioEngine: @unchecked Sendable {
                 let currentOutput = activeOutputDevice,
                 currentOutput.id == deviceID
             else {
+                lock.unlock()
+                return
+            }
+            if case .reconfiguring(_, _, reason: .outputDeviceDisconnected) = currentState {
                 lock.unlock()
                 return
             }
@@ -784,6 +877,7 @@ package final class InputMonitorAudioEngine: @unchecked Sendable {
             lock.unlock()
             return
         }
+        let requestedSelection = currentOutputDeviceSelection
         let oldSession = activeSession
         let oldMonitor = activeMonitor
         activeSession = nil
@@ -810,8 +904,10 @@ package final class InputMonitorAudioEngine: @unchecked Sendable {
             let newSession = try backend.startSession(
                 inputDevice: inputDevice,
                 bufferSize: bufferSize,
-                controlStore: controlStore
+                controlStore: controlStore,
+                outputDeviceSelection: requestedSelection
             )
+            let resolution = newSession.outputDeviceResolution
             let newState = InputMonitorEngineState.running(
                 inputDevice: newSession.inputDevice,
                 outputDevice: newSession.outputDevice,
@@ -824,6 +920,15 @@ package final class InputMonitorAudioEngine: @unchecked Sendable {
                 newSession.teardown()
                 return
             }
+            let selectionChangedDuringReconfig = currentOutputDeviceSelection != requestedSelection
+            let consumedPendingFallback = pendingOutputDeviceFallback
+            pendingOutputDeviceFallback = nil
+            if resolution.didFallbackToSystemDefault, !selectionChangedDuringReconfig {
+                currentOutputDeviceSelection = .systemDefault
+            }
+            let sessionFollowsDefault = resolution.didFallbackToSystemDefault || requestedSelection.isSystemDefault
+            let shouldRescheduleForNewSelection =
+                selectionChangedDuringReconfig && pendingReconfigurationWorkItem == nil
             activeSession = newSession
             activeInputDevice = newSession.inputDevice
             activeOutputDevice = newSession.outputDevice
@@ -835,7 +940,8 @@ package final class InputMonitorAudioEngine: @unchecked Sendable {
             attachMonitor(
                 generation: generation,
                 inputDevice: newSession.inputDevice,
-                outputDevice: newSession.outputDevice
+                outputDevice: newSession.outputDevice,
+                followDefaultOutputDevice: sessionFollowsDefault
             )
             handler?(
                 .reconfigured(
@@ -845,7 +951,33 @@ package final class InputMonitorAudioEngine: @unchecked Sendable {
                     isAggregateDevice: newSession.isAggregateDevice
                 )
             )
+            if !selectionChangedDuringReconfig {
+                if let consumedPendingFallback {
+                    handler?(
+                        .outputDeviceFallbackToSystemDefault(
+                            unavailableDeviceUID: consumedPendingFallback.unavailableDeviceUID,
+                            fallbackDevice: newSession.outputDevice
+                        )
+                    )
+                } else if resolution.didFallbackToSystemDefault {
+                    handler?(
+                        .outputDeviceFallbackToSystemDefault(
+                            unavailableDeviceUID: resolution.unavailableDeviceUID,
+                            fallbackDevice: newSession.outputDevice
+                        )
+                    )
+                }
+            }
             handler?(.stateChanged(newState))
+            if shouldRescheduleForNewSelection {
+                scheduleReconfiguration(
+                    generation: generation,
+                    inputDevice: newSession.inputDevice,
+                    bufferSize: bufferSize,
+                    reason: .outputDeviceSelectionChanged,
+                    tearDownSessionImmediately: false
+                )
+            }
         } catch {
             let monitorError = InputMonitorError.wrap(error)
             if monitorError.isRetryableOnReconfiguration, attempt < maxReconfigurationRetries {
@@ -923,6 +1055,10 @@ package final class InputMonitorAudioEngine: @unchecked Sendable {
 
     // MARK: - Private Helpers
 
+    private struct PendingOutputDeviceFallback {
+        let unavailableDeviceUID: String?
+    }
+
     private struct DetachedResources {
         let session: (any InputMonitorSession)?
         let monitor: (any InputMonitorSessionMonitoring)?
@@ -939,6 +1075,7 @@ package final class InputMonitorAudioEngine: @unchecked Sendable {
         activeMonitor = nil
         activeInputDevice = nil
         activeOutputDevice = nil
+        pendingOutputDeviceFallback = nil
         pendingReconfigurationWorkItem = nil
         return detached
     }
