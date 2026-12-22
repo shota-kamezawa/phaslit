@@ -368,6 +368,12 @@ final class FilePlaybackController {
                 )
             )
 
+        case .outputDeviceFallbackToSystemDefault(_, let fallbackDevice):
+            onClearError?()
+            onStatusNotice?(
+                PhaslitFormatting.formatOutputDeviceFallbackNotice(fallbackDevice: fallbackDevice)
+            )
+
         case .playbackError(let error):
             onStatusNotice?(nil)
             onPresentError?(error)

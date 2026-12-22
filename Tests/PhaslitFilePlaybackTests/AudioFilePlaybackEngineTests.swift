@@ -755,6 +755,11 @@ struct AudioFilePlaybackEngineTests {
 
             try engine.play()
             #expect(engine.state.isPlaying)
+            #expect(engine.outputDeviceSelection == .systemDefault)
+            #expect(engine.activeOutputDevice == nil)
+            engine.setOutputDeviceSelection(.device(uid: "usb-dac-01"))
+            #expect(engine.outputDeviceSelection == .device(uid: "usb-dac-01"))
+            #expect(backend.recordedOutputDeviceSelections == [.device(uid: "usb-dac-01")])
             engine.setPlaybackRate(0.75)
             #expect(engine.playbackRate == 0.75)
             #expect(engine.isPitchTransposeEnabled == false)

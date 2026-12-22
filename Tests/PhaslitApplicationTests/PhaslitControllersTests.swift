@@ -235,6 +235,20 @@ struct PhaslitControllersTests {
         )
         #expect(lastNotice?.contains("Headphones") == true)
 
+        controller.handleEvent(
+            .outputDeviceFallbackToSystemDefault(
+                unavailableDeviceUID: "USB-DAC-01",
+                fallbackDevice: AudioOutputDevice(
+                    id: 9,
+                    uid: "sys-def",
+                    name: "Built-in Output",
+                    sampleRate: 48_000
+                )
+            )
+        )
+        #expect(lastNotice?.contains("Built-in Output") == true)
+        #expect(lastNotice?.contains("システムデフォルト") == true)
+
         controller.handleEvent(.playbackError(.noFileLoaded))
         #expect(lastNotice == nil)
         #expect(lastError != nil)
