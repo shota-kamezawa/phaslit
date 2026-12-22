@@ -342,6 +342,208 @@ struct CoreAudioPassthroughBackendTests {
             )
         }
     }
+
+    @Test("resolveOutputDevice selects explicit alive UID and falls back to system default when missing or dead")
+    func resolveOutputDeviceDirect() throws {
+        let speakers = AudioOutputDevice(
+            id: 100,
+            uid: "BuiltInSpeakers",
+            name: "MacBook Speakers",
+            outputChannelCount: 2,
+            sampleRate: 48_000,
+            isDefault: true
+        )
+        let usbDAC = AudioOutputDevice(
+            id: 250,
+            uid: "USB-DAC-01",
+            name: "USB DAC",
+            outputChannelCount: 2,
+            sampleRate: 48_000,
+            isDefault: false
+        )
+
+        // 1. System default
+        do {
+            let state = MockPassthroughHALState()
+            state.outputDevice = speakers
+            let backend = CoreAudioPassthroughBackend(hal: state.hal)
+            let resolved = try backend.resolveOutputDevice(for: .systemDefault)
+            #expect(resolved.device == speakers)
+            #expect(!resolved.didFallbackToSystemDefault)
+            #expect(resolved.unavailableDeviceUID == nil)
+        }
+
+        // 2. Explicit UID alive
+        do {
+            let state = MockPassthroughHALState()
+            state.outputDevice = speakers
+            state.availableOutputDevices = [speakers, usbDAC]
+            let backend = CoreAudioPassthroughBackend(hal: state.hal)
+            let resolved = try backend.resolveOutputDevice(for: .device(uid: "USB-DAC-01"))
+            #expect(resolved.device == usbDAC)
+            #expect(!resolved.didFallbackToSystemDefault)
+            #expect(resolved.unavailableDeviceUID == nil)
+        }
+
+        // 3. Explicit UID missing -> fallback
+        do {
+            let state = MockPassthroughHALState()
+            state.outputDevice = speakers
+            state.availableOutputDevices = [speakers]
+            let backend = CoreAudioPassthroughBackend(hal: state.hal)
+            let resolved = try backend.resolveOutputDevice(for: .device(uid: "Missing-DAC"))
+            #expect(resolved.device == speakers)
+            #expect(resolved.didFallbackToSystemDefault)
+            #expect(resolved.unavailableDeviceUID == "Missing-DAC")
+        }
+
+        // 4. Explicit UID dead -> fallback
+        do {
+            let state = MockPassthroughHALState()
+            state.outputDevice = speakers
+            state.availableOutputDevices = [speakers, usbDAC]
+            state.deadDeviceIDs = [250]
+            let backend = CoreAudioPassthroughBackend(hal: state.hal)
+            let resolved = try backend.resolveOutputDevice(for: .device(uid: "USB-DAC-01"))
+            #expect(resolved.device == speakers)
+            #expect(resolved.didFallbackToSystemDefault)
+            #expect(resolved.unavailableDeviceUID == "USB-DAC-01")
+        }
+
+        // 5. Whitespace-only UID -> fallback with nil unavailableDeviceUID
+        do {
+            let state = MockPassthroughHALState()
+            state.outputDevice = speakers
+            state.availableOutputDevices = [speakers, usbDAC]
+            let backend = CoreAudioPassthroughBackend(hal: state.hal)
+            let resolved = try backend.resolveOutputDevice(for: .device(uid: "   "))
+            #expect(resolved.device == speakers)
+            #expect(resolved.didFallbackToSystemDefault)
+            #expect(resolved.unavailableDeviceUID == nil)
+        }
+
+        // 6. Fallback default dead -> throws outputDeviceUnavailable
+        do {
+            let state = MockPassthroughHALState()
+            state.outputDevice = speakers
+            state.availableOutputDevices = []
+            state.outputDeviceAlive = false
+            let backend = CoreAudioPassthroughBackend(hal: state.hal)
+            #expect(throws: AudioCaptureError.outputDeviceUnavailable(name: "MacBook Speakers")) {
+                _ = try backend.resolveOutputDevice(for: .device(uid: "Missing-DAC"))
+            }
+        }
+    }
+
+    @Test("Resolves explicit output device UID when alive and falls back to system default when missing or dead")
+    func explicitOutputDeviceSelectionAndFallback() throws {
+        let speakers = AudioOutputDevice(
+            id: 100,
+            uid: "BuiltInSpeakers",
+            name: "MacBook Speakers",
+            outputChannelCount: 2,
+            sampleRate: 48_000,
+            isDefault: true
+        )
+        let usbDAC = AudioOutputDevice(
+            id: 250,
+            uid: "USB-DAC-01",
+            name: "USB DAC",
+            outputChannelCount: 2,
+            sampleRate: 48_000,
+            isDefault: false
+        )
+
+        // 1. Explicit UID present and alive -> targets USB DAC with no fallback.
+        do {
+            let state = MockPassthroughHALState()
+            state.outputDevice = speakers
+            state.availableOutputDevices = [speakers, usbDAC]
+            let backend = CoreAudioPassthroughBackend(hal: state.hal)
+
+            let session = try backend.startSession(for: .systemAudio, outputDeviceSelection: .device(uid: "USB-DAC-01"))
+            #expect(session.outputDevice.id == 250)
+            #expect(session.outputDevice.uid == "USB-DAC-01")
+            #expect(!session.outputDeviceResolution.didFallbackToSystemDefault)
+            #expect(session.outputDeviceResolution.unavailableDeviceUID == nil)
+            let subDevices = state.lastAggregateDescription?[kAudioAggregateDeviceSubDeviceListKey] as? [[String: Any]]
+            #expect(subDevices?.first?[kAudioSubDeviceUIDKey] as? String == "USB-DAC-01")
+            session.teardown()
+        }
+
+        // 2. Explicit UID missing -> falls back to system default and reports unavailable UID.
+        do {
+            let state = MockPassthroughHALState()
+            state.outputDevice = speakers
+            state.availableOutputDevices = [speakers]
+            let backend = CoreAudioPassthroughBackend(hal: state.hal)
+
+            let session = try backend.startSession(
+                for: .systemAudio,
+                outputDeviceSelection: .device(uid: "Missing-DAC")
+            )
+            #expect(session.outputDevice.id == 100)
+            #expect(session.outputDevice.uid == "BuiltInSpeakers")
+            #expect(session.outputDeviceResolution.didFallbackToSystemDefault)
+            #expect(session.outputDeviceResolution.unavailableDeviceUID == "Missing-DAC")
+            session.teardown()
+        }
+
+        // 3. Explicit UID present in catalog but not alive -> falls back to system default.
+        do {
+            let state = MockPassthroughHALState()
+            state.outputDevice = speakers
+            state.availableOutputDevices = [speakers, usbDAC]
+            state.deadDeviceIDs = [250]
+            let backend = CoreAudioPassthroughBackend(hal: state.hal)
+
+            let session = try backend.startSession(for: .systemAudio, outputDeviceSelection: .device(uid: "USB-DAC-01"))
+            #expect(session.outputDevice.id == 100)
+            #expect(session.outputDeviceResolution.didFallbackToSystemDefault)
+            #expect(session.outputDeviceResolution.unavailableDeviceUID == "USB-DAC-01")
+            session.teardown()
+        }
+
+        // 4. Explicit UID missing and fallback default is also not alive -> throws outputDeviceUnavailable.
+        do {
+            let state = MockPassthroughHALState()
+            state.outputDevice = speakers
+            state.availableOutputDevices = []
+            state.outputDeviceAlive = false
+            let backend = CoreAudioPassthroughBackend(hal: state.hal)
+
+            #expect(throws: AudioCaptureError.outputDeviceUnavailable(name: "MacBook Speakers")) {
+                _ = try backend.startSession(for: .systemAudio, outputDeviceSelection: .device(uid: "Missing-DAC"))
+            }
+            #expect(state.events.isEmpty)
+        }
+
+        // 5. Explicit UID session start failure rolls back IOProc, aggregate, and tap in reverse order.
+        do {
+            let state = MockPassthroughHALState()
+            state.outputDevice = speakers
+            state.availableOutputDevices = [speakers, usbDAC]
+            state.startDeviceStatus = OSStatus(-10863)
+            let backend = CoreAudioPassthroughBackend(hal: state.hal)
+
+            #expect(throws: AudioCaptureError.ioStartFailed(status: OSStatus(-10863))) {
+                _ = try backend.startSession(for: .systemAudio, outputDeviceSelection: .device(uid: "USB-DAC-01"))
+            }
+            let subDevices = state.lastAggregateDescription?[kAudioAggregateDeviceSubDeviceListKey] as? [[String: Any]]
+            #expect(subDevices?.first?[kAudioSubDeviceUIDKey] as? String == "USB-DAC-01")
+            #expect(
+                state.events == [
+                    "createTap",
+                    "createAggregate",
+                    "createIOProc",
+                    "startDevice",
+                    "destroyIOProc:300",
+                    "destroyAggregate:300",
+                    "destroyTap:200",
+                ]
+            )
+        }
+    }
 }
 
 // MARK: - Test Doubles
@@ -353,7 +555,9 @@ private final class MockPassthroughHALState: @unchecked Sendable {
         name: "Mock Output",
         sampleRate: 48_000
     )
+    var availableOutputDevices: [AudioOutputDevice] = []
     var outputDeviceAlive = true
+    var deadDeviceIDs: Set<AudioDeviceID> = []
     var outputDeviceInputChannelCounts: [Int] = []
     var aggregateInputChannelCounts: [Int] = [2]
     var translateSelfProcessID: AudioObjectID? = 900
@@ -408,16 +612,22 @@ private final class MockPassthroughHALState: @unchecked Sendable {
     var startDeviceStatus: OSStatus = noErr
 
     var lastTapDescription: CATapDescription?
+    var lastAggregateDescription: [String: Any]?
     var capturedIOProc: AudioDeviceIOProc?
     var capturedClientData: UnsafeMutableRawPointer?
     var events: [String] = []
 
     var hal: CoreAudioPassthroughHAL {
         CoreAudioPassthroughHAL(
+            outputDevices: {
+                self.availableOutputDevices.isEmpty ? [self.outputDevice] : self.availableOutputDevices
+            },
             defaultOutputDevice: { self.outputDevice },
-            isDeviceAlive: { _ in self.outputDeviceAlive },
+            isDeviceAlive: { deviceID in
+                self.outputDeviceAlive && !self.deadDeviceIDs.contains(deviceID)
+            },
             streamConfigurationChannelCounts: { deviceID, scope in
-                if deviceID == self.outputDevice.id && scope == kAudioDevicePropertyScopeInput {
+                if deviceID != self.createAggregateResult.1 && scope == kAudioDevicePropertyScopeInput {
                     return self.outputDeviceInputChannelCounts
                 }
                 return self.aggregateInputChannelCounts
@@ -436,7 +646,8 @@ private final class MockPassthroughHALState: @unchecked Sendable {
             },
             tapUID: { _ in self.tapUIDValue },
             tapFormat: { _ in self.tapFormat },
-            createAggregateDevice: { _ in
+            createAggregateDevice: { description in
+                self.lastAggregateDescription = description as? [String: Any]
                 self.events.append("createAggregate")
                 return self.createAggregateResult
             },
@@ -456,10 +667,10 @@ private final class MockPassthroughHALState: @unchecked Sendable {
                 throw AudioCaptureError.devicePropertyUnavailable(property: "streamVirtualFormat", status: -50)
             },
             deviceStreamFormat: { deviceID, _ in
-                if deviceID == self.outputDevice.id, let format = self.baseDeviceOutputFormat {
+                if deviceID != self.createAggregateResult.1, let format = self.baseDeviceOutputFormat {
                     return format
                 }
-                if deviceID != self.outputDevice.id, let format = self.aggregateDeviceOutputFormat {
+                if deviceID == self.createAggregateResult.1, let format = self.aggregateDeviceOutputFormat {
                     return format
                 }
                 throw AudioCaptureError.devicePropertyUnavailable(property: "deviceStreamFormat", status: -50)

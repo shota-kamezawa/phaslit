@@ -80,6 +80,7 @@ internal let passthroughIOProc: AudioDeviceIOProc = {
 /// Used exclusively on non-real-time setup and teardown paths; the real-time IOProc
 /// (`passthroughIOProc`) operates directly on pre-allocated unmanaged storage.
 internal struct CoreAudioPassthroughHAL: Sendable {
+    let outputDevices: @Sendable () throws -> [AudioOutputDevice]
     let defaultOutputDevice: @Sendable () throws -> AudioOutputDevice
     let isDeviceAlive: @Sendable (AudioDeviceID) -> Bool
     let streamConfigurationChannelCounts: @Sendable (AudioDeviceID, AudioObjectPropertyScope) -> [Int]
@@ -103,6 +104,7 @@ internal struct CoreAudioPassthroughHAL: Sendable {
     let stopDevice: @Sendable (AudioDeviceID, AudioDeviceIOProcID) -> OSStatus
 
     static let live = CoreAudioPassthroughHAL(
+        outputDevices: { try AudioOutputDeviceCatalog.fetchOutputDevices() },
         defaultOutputDevice: { try CoreAudioHAL.defaultOutputDevice() },
         isDeviceAlive: { CoreAudioHAL.isDeviceAlive($0) },
         streamConfigurationChannelCounts: { CoreAudioHAL.streamConfigurationChannelCounts(for: $0, scope: $1) },
@@ -264,13 +266,18 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
     }
 
     package func startSession(for source: AudioCaptureSource) throws -> any AudioPassthroughSession {
+        try startSession(for: source, outputDeviceSelection: .systemDefault)
+    }
+
+    package func startSession(
+        for source: AudioCaptureSource,
+        outputDeviceSelection: AudioOutputDeviceSelection
+    ) throws -> any AudioPassthroughSession {
         let activeDSPConfig = dspConfiguration
 
-        // Query default output device first (also ensures a HAL client connection exists for self-PID lookup).
-        let baseOutputDevice = try hal.defaultOutputDevice()
-        guard hal.isDeviceAlive(baseOutputDevice.id) else {
-            throw AudioCaptureError.outputDeviceUnavailable(name: baseOutputDevice.name)
-        }
+        // Resolve target output device first (also ensures a HAL client connection exists for self-PID lookup).
+        let outputResolution = try resolveOutputDevice(for: outputDeviceSelection)
+        let baseOutputDevice = outputResolution.device
         let outputDeviceInputBufferCount = hal.streamConfigurationChannelCounts(
             baseOutputDevice.id,
             kAudioDevicePropertyScopeInput
@@ -418,12 +425,19 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
                 id: baseOutputDevice.id,
                 uid: baseOutputDevice.uid,
                 name: baseOutputDevice.name,
+                outputChannelCount: baseOutputDevice.outputChannelCount,
                 sampleRate: resolvedSampleRate,
-                transportType: baseOutputDevice.transportType
+                transportType: baseOutputDevice.transportType,
+                isDefault: baseOutputDevice.isDefault
+            )
+            let resolvedOutput = AudioOutputDeviceResolution(
+                device: activeOutputDevice,
+                didFallbackToSystemDefault: outputResolution.didFallbackToSystemDefault,
+                unavailableDeviceUID: outputResolution.unavailableDeviceUID
             )
 
             return CoreAudioPassthroughSession(
-                outputDevice: activeOutputDevice,
+                outputDeviceResolution: resolvedOutput,
                 dspConfiguration: activeDSPConfig,
                 halLatencyInfo: halLatencyInfo,
                 latencySnapshotBox: latencySnapshotBox,
@@ -440,6 +454,47 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
         } catch {
             rollback()
             throw error
+        }
+    }
+
+    internal func resolveOutputDevice(
+        for selection: AudioOutputDeviceSelection
+    ) throws -> AudioOutputDeviceResolution {
+        switch selection {
+        case .systemDefault:
+            let defaultDevice = try hal.defaultOutputDevice()
+            guard hal.isDeviceAlive(defaultDevice.id) else {
+                throw AudioCaptureError.outputDeviceUnavailable(name: defaultDevice.name)
+            }
+            return AudioOutputDeviceResolution(
+                device: defaultDevice,
+                didFallbackToSystemDefault: false,
+                unavailableDeviceUID: nil
+            )
+
+        case .device(let rawUID):
+            let trimmedUID = rawUID.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedUID.isEmpty {
+                let availableDevices = try hal.outputDevices()
+                if let matched = availableDevices.first(where: { $0.uid == trimmedUID }),
+                    hal.isDeviceAlive(matched.id)
+                {
+                    return AudioOutputDeviceResolution(
+                        device: matched,
+                        didFallbackToSystemDefault: false,
+                        unavailableDeviceUID: nil
+                    )
+                }
+            }
+            let fallbackDefault = try hal.defaultOutputDevice()
+            guard hal.isDeviceAlive(fallbackDefault.id) else {
+                throw AudioCaptureError.outputDeviceUnavailable(name: fallbackDefault.name)
+            }
+            return AudioOutputDeviceResolution(
+                device: fallbackDefault,
+                didFallbackToSystemDefault: true,
+                unavailableDeviceUID: trimmedUID.isEmpty ? nil : trimmedUID
+            )
         }
     }
 
@@ -524,7 +579,8 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
 
 /// Owns live Core Audio handles for an active passthrough session and tears them down deterministically.
 internal final class CoreAudioPassthroughSession: AudioPassthroughSession, @unchecked Sendable {
-    let outputDevice: AudioOutputDevice
+    let outputDeviceResolution: AudioOutputDeviceResolution
+    var outputDevice: AudioOutputDevice { outputDeviceResolution.device }
     private let halLatencyInfo: CoreAudioDeviceLatencyInfo
     private let latencySnapshotBox: AtomicLatencySnapshotBox
     private let pitchShiftControlStore: PitchShiftControlStore
@@ -543,7 +599,7 @@ internal final class CoreAudioPassthroughSession: AudioPassthroughSession, @unch
     private var isTornDown = false
 
     init(
-        outputDevice: AudioOutputDevice,
+        outputDeviceResolution: AudioOutputDeviceResolution,
         dspConfiguration: DSPConfiguration,
         halLatencyInfo: CoreAudioDeviceLatencyInfo,
         latencySnapshotBox: AtomicLatencySnapshotBox,
@@ -557,7 +613,7 @@ internal final class CoreAudioPassthroughSession: AudioPassthroughSession, @unch
         renderContext: UnsafeMutablePointer<PassthroughRenderContext>,
         hal: CoreAudioPassthroughHAL = .live
     ) {
-        self.outputDevice = outputDevice
+        self.outputDeviceResolution = outputDeviceResolution
         self.currentDSPConfiguration = dspConfiguration
         self.halLatencyInfo = halLatencyInfo
         self.latencySnapshotBox = latencySnapshotBox

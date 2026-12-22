@@ -48,6 +48,7 @@ package enum AudioCaptureSource: Hashable, Sendable {
 /// Reason why an active capture session is being reinitialized.
 package enum AudioReconfigurationReason: Equatable, Sendable {
     case defaultOutputDeviceChanged
+    case outputDeviceSelectionChanged
     case sampleRateChanged(previous: Double, current: Double)
     case outputDeviceDisconnected
     case streamConfigurationChanged
@@ -95,4 +96,5 @@ package enum AudioEngineEvent: Equatable, Sendable {
     case reconfigured(reason: AudioReconfigurationReason, outputDevice: AudioOutputDevice)
     case reconfigurationFailed(reason: AudioReconfigurationReason, error: AudioCaptureError)
     case targetProcessTerminated(AudioProcess)
+    case outputDeviceFallbackToSystemDefault(unavailableDeviceUID: String?, fallbackDevice: AudioOutputDevice)
 }

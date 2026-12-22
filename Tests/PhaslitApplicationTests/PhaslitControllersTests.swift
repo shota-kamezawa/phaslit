@@ -138,6 +138,20 @@ struct PhaslitControllersTests {
                 outputDevice: deviceWithRate
             ).contains("FFT サイズ変更")
         )
+        #expect(
+            PhaslitFormatting.formatReconfiguredNotice(
+                reason: .outputDeviceSelectionChanged,
+                outputDevice: deviceWithRate
+            ) == "出力デバイスを「DAC」（96 kHz）へ切り替えました。"
+        )
+        #expect(
+            PhaslitFormatting.formatOutputDeviceFallbackNotice(fallbackDevice: deviceWithRate)
+                == "指定した出力デバイスが利用できないため、システムデフォルトの「DAC」（96 kHz）へ切り替えました。"
+        )
+        #expect(
+            PhaslitFormatting.formatOutputDeviceFallbackNotice(fallbackDevice: deviceWithoutRate)
+                == "指定した出力デバイスが利用できないため、システムデフォルトの「Speakers」へ切り替えました。"
+        )
     }
 
     @Test("FilePlaybackController manages transport, speed, A-B loop, and events independently")
@@ -319,6 +333,19 @@ struct PhaslitControllersTests {
         controller.handleEvent(.targetProcessTerminated(targetProcess))
         #expect(controller.selectedSource == .systemAudio)
         #expect(lastNotice?.contains("Player") == true)
+
+        let fallbackDevice = AudioOutputDevice(id: 9, uid: "sys-def", name: "Built-in Output", sampleRate: 48_000)
+        controller.handleEvent(
+            .reconfigured(reason: .outputDeviceDisconnected, outputDevice: fallbackDevice)
+        )
+        controller.handleEvent(
+            .outputDeviceFallbackToSystemDefault(
+                unavailableDeviceUID: "USB-DAC-01",
+                fallbackDevice: fallbackDevice
+            )
+        )
+        #expect(lastNotice?.contains("Built-in Output") == true)
+        #expect(lastNotice?.contains("システムデフォルト") == true)
 
         controller.shutdown()
         #expect(controller.engineState == .stopped)

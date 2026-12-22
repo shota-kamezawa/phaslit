@@ -703,6 +703,7 @@ struct ProcessTapAudioEngineTests {
         let backend = MinimalStubPassthroughBackend()
         let engine = ProcessTapAudioEngine(backend: backend)
 
+        #expect(engine.outputDeviceSelection == .systemDefault)
         #expect(engine.isPitchTransposeEnabled == false)
         #expect(engine.pitchTranspose == .zero)
         #expect(engine.pitchShiftLatencyInfo == nil)
@@ -714,6 +715,458 @@ struct ProcessTapAudioEngineTests {
         engine.setPitchTranspose(PitchTranspose(semitones: 3))
         #expect(engine.pitchTranspose == .zero)
         engine.stop()
+    }
+
+    @Test("Explicit output device selection ignores default output changes while preserving device monitoring")
+    func explicitOutputDeviceIgnoresDefaultChanges() throws {
+        let speakers = AudioOutputDevice(
+            id: 10, uid: "BuiltInSpeakers", name: "Speakers", sampleRate: 48_000, isDefault: true
+        )
+        let usbDAC = AudioOutputDevice(
+            id: 20, uid: "USB-DAC", name: "USB DAC", sampleRate: 48_000, isDefault: false
+        )
+        let usbDAC96k = AudioOutputDevice(
+            id: 20, uid: "USB-DAC", name: "USB DAC", sampleRate: 96_000, isDefault: false
+        )
+        let headphones = AudioOutputDevice(
+            id: 30, uid: "Headphones", name: "Headphones", sampleRate: 48_000, isDefault: true
+        )
+
+        let backend = MockPassthroughBackend(outputDevice: speakers, availableDevices: [speakers, usbDAC])
+        let monitorFactory = MockSessionMonitorFactory()
+        let observedDefault = LockedBox<AudioOutputDevice?>(speakers)
+        let engine = ProcessTapAudioEngine(
+            backend: backend,
+            monitorFactory: monitorFactory,
+            outputDeviceSelection: .device(uid: "USB-DAC"),
+            reconfigurationDebounceInterval: 0,
+            reconfigurationRetryDelay: 0,
+            currentOutputDeviceProvider: { observedDefault.value }
+        )
+
+        #expect(engine.outputDeviceSelection == .device(uid: "USB-DAC"))
+
+        let startedDevice = try engine.start(source: .systemAudio)
+        #expect(startedDevice == usbDAC)
+        #expect(engine.state == .running(source: .systemAudio, outputDevice: usbDAC))
+        #expect(backend.recordedSelections == [.device(uid: "USB-DAC")])
+        #expect(monitorFactory.followDefaultFlags == [false])
+
+        // OS default output switch must be ignored when pinned to an explicit UID.
+        observedDefault.value = headphones
+        backend.outputDevice = headphones
+        monitorFactory.monitors[0].emit(.defaultOutputDeviceChanged)
+        #expect(backend.createdSessions.count == 1)
+        #expect(engine.state == .running(source: .systemAudio, outputDevice: usbDAC))
+
+        // Sample rate change on the pinned device still triggers reconfiguration on the same UID.
+        let reconfigured = DispatchSemaphore(value: 0)
+        engine.setEventHandler { event in
+            if case .reconfigured = event {
+                reconfigured.signal()
+            }
+        }
+        backend.availableDevices = [headphones, usbDAC96k]
+        monitorFactory.monitors[0].emit(.outputDeviceSampleRateChanged(deviceID: 20, sampleRate: 96_000))
+
+        #expect(reconfigured.wait(timeout: .now() + 2.0) == .success)
+        #expect(backend.createdSessions.count == 2)
+        #expect(backend.recordedSelections == [.device(uid: "USB-DAC"), .device(uid: "USB-DAC")])
+        #expect(monitorFactory.followDefaultFlags == [false, false])
+        #expect(engine.outputDeviceSelection == .device(uid: "USB-DAC"))
+        #expect(engine.state == .running(source: .systemAudio, outputDevice: usbDAC96k))
+    }
+
+    @Test("Switching outputDeviceSelection while running debounces and preserves source, DSP, and pitch shift")
+    func liveOutputDeviceSwitchPreservesStateAndDebounces() throws {
+        let speakers = AudioOutputDevice(
+            id: 10, uid: "BuiltInSpeakers", name: "Speakers", sampleRate: 48_000, isDefault: true
+        )
+        let usbDAC = AudioOutputDevice(
+            id: 20, uid: "USB-DAC", name: "USB DAC", sampleRate: 48_000, isDefault: false
+        )
+        let headphones = AudioOutputDevice(
+            id: 30, uid: "Headphones", name: "Headphones", sampleRate: 44_100, isDefault: false
+        )
+        let process = AudioProcess(
+            id: 101,
+            pid: 5_000,
+            bundleID: "com.example.daw",
+            name: "Example DAW",
+            isRunning: true,
+            isRunningOutput: true
+        )
+
+        let backend = MockPassthroughBackend(
+            outputDevice: speakers,
+            availableDevices: [speakers, usbDAC, headphones]
+        )
+        let monitorFactory = MockSessionMonitorFactory()
+        let engine = ProcessTapAudioEngine(
+            backend: backend,
+            monitorFactory: monitorFactory,
+            reconfigurationDebounceInterval: 0.04,
+            reconfigurationRetryDelay: 0
+        )
+
+        // Configure DSP and pitch shift before starting.
+        try engine.updateDSPConfiguration(.lowLatency)
+        engine.setPitchTranspose(PitchTranspose(semitones: -3))
+        engine.setPitchTransposeEnabled(true)
+
+        // Selecting same value while stopped is a no-op; changing while stopped does not start.
+        engine.setOutputDeviceSelection(.systemDefault)
+        #expect(backend.createdSessions.isEmpty)
+
+        try engine.start(source: .process(process))
+        #expect(engine.state == .running(source: .process(process), outputDevice: speakers))
+        #expect(monitorFactory.followDefaultFlags == [true])
+
+        let reconfigured = DispatchSemaphore(value: 0)
+        let events = EventRecorder()
+        engine.setEventHandler { event in
+            events.record(event)
+            if case .reconfigured = event {
+                reconfigured.signal()
+            }
+        }
+
+        // Rapid consecutive switches coalesce into a single reconfiguration to the latest selection.
+        engine.setOutputDeviceSelection(.device(uid: "USB-DAC"))
+        engine.setOutputDeviceSelection(.device(uid: "Headphones"))
+        #expect(engine.state == .reconfiguring(source: .process(process), reason: .outputDeviceSelectionChanged))
+
+        #expect(reconfigured.wait(timeout: .now() + 2.0) == .success)
+        #expect(backend.createdSessions.count == 2)
+        #expect(backend.createdSessions[0].teardownCount == 1)
+        #expect(backend.recordedSelections == [.systemDefault, .device(uid: "Headphones")])
+        #expect(monitorFactory.followDefaultFlags == [true, false])
+        #expect(engine.outputDeviceSelection == .device(uid: "Headphones"))
+        #expect(engine.state == .running(source: .process(process), outputDevice: headphones))
+        #expect(engine.dspConfiguration == .lowLatency)
+        #expect(engine.latencyMetrics?.fftSize == 1024)
+        #expect(engine.isPitchTransposeEnabled == true)
+        #expect(engine.pitchTranspose == PitchTranspose(semitones: -3))
+        #expect(
+            events.contains(.reconfigured(reason: .outputDeviceSelectionChanged, outputDevice: headphones))
+        )
+    }
+
+    @Test("Startup with unavailable explicit UID falls back to system default and notifies")
+    func startupWithUnavailableExplicitUIDFallsBackAndNotifies() throws {
+        let speakers = AudioOutputDevice(
+            id: 10, uid: "BuiltInSpeakers", name: "Speakers", sampleRate: 48_000, isDefault: true
+        )
+        let backend = MockPassthroughBackend(outputDevice: speakers, availableDevices: [speakers])
+        let monitorFactory = MockSessionMonitorFactory()
+        let engine = ProcessTapAudioEngine(
+            backend: backend,
+            monitorFactory: monitorFactory,
+            reconfigurationDebounceInterval: 0,
+            reconfigurationRetryDelay: 0
+        )
+
+        let events = EventRecorder()
+        engine.setEventHandler { event in
+            events.record(event)
+        }
+
+        engine.setOutputDeviceSelection(.device(uid: "Unplugged-DAC"))
+        let activeDevice = try engine.start(source: .systemAudio)
+
+        #expect(activeDevice == speakers)
+        #expect(engine.outputDeviceSelection == .systemDefault)
+        #expect(engine.state == .running(source: .systemAudio, outputDevice: speakers))
+        #expect(monitorFactory.followDefaultFlags == [true])
+        #expect(
+            events.contains(
+                .outputDeviceFallbackToSystemDefault(
+                    unavailableDeviceUID: "Unplugged-DAC",
+                    fallbackDevice: speakers
+                )
+            )
+        )
+    }
+
+    @Test("Disconnecting an explicit output device falls back to system default and notifies")
+    func explicitOutputDeviceDisconnectFallsBackToSystemDefault() throws {
+        let speakers = AudioOutputDevice(
+            id: 10, uid: "BuiltInSpeakers", name: "Speakers", sampleRate: 48_000, isDefault: true
+        )
+        let usbDAC = AudioOutputDevice(
+            id: 20, uid: "USB-DAC", name: "USB DAC", sampleRate: 48_000, isDefault: false
+        )
+        let backend = MockPassthroughBackend(outputDevice: speakers, availableDevices: [speakers, usbDAC])
+        let monitorFactory = MockSessionMonitorFactory()
+        let engine = ProcessTapAudioEngine(
+            backend: backend,
+            monitorFactory: monitorFactory,
+            outputDeviceSelection: .device(uid: "USB-DAC"),
+            reconfigurationDebounceInterval: 0.02,
+            reconfigurationRetryDelay: 0
+        )
+
+        try engine.start(source: .systemAudio)
+        #expect(engine.state == .running(source: .systemAudio, outputDevice: usbDAC))
+        #expect(monitorFactory.followDefaultFlags == [false])
+
+        let recovered = DispatchSemaphore(value: 0)
+        let events = EventRecorder()
+        engine.setEventHandler { event in
+            events.record(event)
+            if case .stateChanged(.running) = event {
+                recovered.signal()
+            }
+        }
+
+        backend.availableDevices = [speakers]
+        monitorFactory.monitors[0].emit(.outputDeviceDisconnected(deviceID: 20))
+
+        // Session is torn down synchronously on disconnect and selection transitions to systemDefault.
+        #expect(backend.createdSessions[0].teardownCount == 1)
+        #expect(engine.outputDeviceSelection == .systemDefault)
+
+        #expect(recovered.wait(timeout: .now() + 2.0) == .success)
+        #expect(engine.state == .running(source: .systemAudio, outputDevice: speakers))
+        #expect(monitorFactory.followDefaultFlags == [false, true])
+        let recorded = events.snapshot
+        let reconfiguredIndex = recorded.firstIndex(
+            of: .reconfigured(reason: .outputDeviceDisconnected, outputDevice: speakers)
+        )
+        let fallbackIndex = recorded.firstIndex(
+            of: .outputDeviceFallbackToSystemDefault(
+                unavailableDeviceUID: "USB-DAC",
+                fallbackDevice: speakers
+            )
+        )
+        #expect(reconfiguredIndex != nil)
+        #expect(fallbackIndex != nil)
+        if let reconfiguredIndex, let fallbackIndex {
+            #expect(reconfiguredIndex < fallbackIndex)
+        }
+    }
+
+    @Test("Switching to unavailable explicit UID while running falls back to system default and notifies")
+    func switchingToUnavailableExplicitUIDWhileRunningFallsBack() throws {
+        let speakers = AudioOutputDevice(
+            id: 10, uid: "BuiltInSpeakers", name: "Speakers", sampleRate: 48_000, isDefault: true
+        )
+        let backend = MockPassthroughBackend(outputDevice: speakers, availableDevices: [speakers])
+        let monitorFactory = MockSessionMonitorFactory()
+        let engine = ProcessTapAudioEngine(
+            backend: backend,
+            monitorFactory: monitorFactory,
+            reconfigurationDebounceInterval: 0,
+            reconfigurationRetryDelay: 0
+        )
+
+        try engine.start(source: .systemAudio)
+
+        let reconfigured = DispatchSemaphore(value: 0)
+        let events = EventRecorder()
+        engine.setEventHandler { event in
+            events.record(event)
+            if case .stateChanged(.running) = event {
+                reconfigured.signal()
+            }
+        }
+
+        engine.setOutputDeviceSelection(.device(uid: "Ghost-DAC"))
+        #expect(reconfigured.wait(timeout: .now() + 2.0) == .success)
+        #expect(engine.outputDeviceSelection == .systemDefault)
+        #expect(engine.state == .running(source: .systemAudio, outputDevice: speakers))
+        #expect(monitorFactory.followDefaultFlags == [true, true])
+        let recorded = events.snapshot
+        let reconfiguredIndex = recorded.firstIndex(
+            of: .reconfigured(reason: .outputDeviceSelectionChanged, outputDevice: speakers)
+        )
+        let fallbackIndex = recorded.firstIndex(
+            of: .outputDeviceFallbackToSystemDefault(
+                unavailableDeviceUID: "Ghost-DAC",
+                fallbackDevice: speakers
+            )
+        )
+        #expect(reconfiguredIndex != nil)
+        #expect(fallbackIndex != nil)
+        if let reconfiguredIndex, let fallbackIndex {
+            #expect(reconfiguredIndex < fallbackIndex)
+        }
+    }
+
+    @Test("Disconnect recovery preserves reason and fallback notice despite trailing HAL notifications")
+    func disconnectRecoveryIgnoresTrailingSameDeviceNotifications() throws {
+        let speakers = AudioOutputDevice(
+            id: 10, uid: "BuiltInSpeakers", name: "Speakers", sampleRate: 48_000, isDefault: true
+        )
+        let usbDAC = AudioOutputDevice(
+            id: 20, uid: "USB-DAC", name: "USB DAC", sampleRate: 48_000, isDefault: false
+        )
+        let backend = MockPassthroughBackend(outputDevice: speakers, availableDevices: [speakers, usbDAC])
+        let monitorFactory = MockSessionMonitorFactory()
+        let engine = ProcessTapAudioEngine(
+            backend: backend,
+            monitorFactory: monitorFactory,
+            outputDeviceSelection: .device(uid: "USB-DAC"),
+            reconfigurationDebounceInterval: 0.04,
+            reconfigurationRetryDelay: 0
+        )
+
+        try engine.start(source: .systemAudio)
+
+        let recovered = DispatchSemaphore(value: 0)
+        let events = EventRecorder()
+        engine.setEventHandler { event in
+            events.record(event)
+            if case .stateChanged(.running) = event {
+                recovered.signal()
+            }
+        }
+
+        backend.availableDevices = [speakers]
+        monitorFactory.monitors[0].emit(.outputDeviceDisconnected(deviceID: 20))
+        // Trailing HAL notifications from the same dying device must not overwrite disconnect recovery.
+        monitorFactory.monitors[0].emit(.outputDeviceConfigurationChanged(deviceID: 20))
+        monitorFactory.monitors[0].emit(.outputDeviceSampleRateChanged(deviceID: 20, sampleRate: 0))
+
+        #expect(recovered.wait(timeout: .now() + 2.0) == .success)
+        #expect(engine.outputDeviceSelection == .systemDefault)
+        #expect(engine.state == .running(source: .systemAudio, outputDevice: speakers))
+        #expect(monitorFactory.followDefaultFlags == [false, true])
+        let recorded = events.snapshot
+        let reconfiguredIndex = recorded.firstIndex(
+            of: .reconfigured(reason: .outputDeviceDisconnected, outputDevice: speakers)
+        )
+        let fallbackIndex = recorded.firstIndex(
+            of: .outputDeviceFallbackToSystemDefault(
+                unavailableDeviceUID: "USB-DAC",
+                fallbackDevice: speakers
+            )
+        )
+        #expect(reconfiguredIndex != nil)
+        #expect(fallbackIndex != nil)
+        if let reconfiguredIndex, let fallbackIndex {
+            #expect(reconfiguredIndex < fallbackIndex)
+        }
+        #expect(
+            !recorded.contains(where: { event in
+                if case .reconfigured(let reason, _) = event {
+                    return reason != .outputDeviceDisconnected
+                }
+                return false
+            })
+        )
+    }
+
+    @Test("Explicit selection during disconnect debounce supersedes fallback notice and pins new device")
+    func explicitSelectionDuringDisconnectDebounceSupersedesFallback() throws {
+        let speakers = AudioOutputDevice(
+            id: 10, uid: "BuiltInSpeakers", name: "Speakers", sampleRate: 48_000, isDefault: true
+        )
+        let usbDAC = AudioOutputDevice(
+            id: 20, uid: "USB-DAC", name: "USB DAC", sampleRate: 48_000, isDefault: false
+        )
+        let headphones = AudioOutputDevice(
+            id: 30, uid: "Headphones", name: "Headphones", sampleRate: 48_000, isDefault: false
+        )
+        let backend = MockPassthroughBackend(
+            outputDevice: speakers,
+            availableDevices: [speakers, usbDAC, headphones]
+        )
+        let monitorFactory = MockSessionMonitorFactory()
+        let engine = ProcessTapAudioEngine(
+            backend: backend,
+            monitorFactory: monitorFactory,
+            outputDeviceSelection: .device(uid: "USB-DAC"),
+            reconfigurationDebounceInterval: 0.04,
+            reconfigurationRetryDelay: 0
+        )
+
+        try engine.start(source: .systemAudio)
+
+        let recovered = DispatchSemaphore(value: 0)
+        let events = EventRecorder()
+        engine.setEventHandler { event in
+            events.record(event)
+            if case .stateChanged(.running) = event {
+                recovered.signal()
+            }
+        }
+
+        backend.availableDevices = [speakers, headphones]
+        monitorFactory.monitors[0].emit(.outputDeviceDisconnected(deviceID: 20))
+        engine.setOutputDeviceSelection(.device(uid: "Headphones"))
+
+        #expect(recovered.wait(timeout: .now() + 2.0) == .success)
+        #expect(engine.outputDeviceSelection == .device(uid: "Headphones"))
+        #expect(engine.state == .running(source: .systemAudio, outputDevice: headphones))
+        #expect(monitorFactory.followDefaultFlags == [false, false])
+        #expect(
+            !events.snapshot.contains(where: { event in
+                if case .outputDeviceFallbackToSystemDefault = event {
+                    return true
+                }
+                return false
+            })
+        )
+        #expect(
+            events.contains(.reconfigured(reason: .outputDeviceSelectionChanged, outputDevice: headphones))
+        )
+    }
+
+    @Test("Disconnect fallback notice survives transient retryable recovery errors")
+    func disconnectFallbackNoticeSurvivesTransientRetry() throws {
+        let speakers = AudioOutputDevice(
+            id: 10, uid: "BuiltInSpeakers", name: "Speakers", sampleRate: 48_000, isDefault: true
+        )
+        let usbDAC = AudioOutputDevice(
+            id: 20, uid: "USB-DAC", name: "USB DAC", sampleRate: 48_000, isDefault: false
+        )
+        let backend = MockPassthroughBackend(outputDevice: speakers, availableDevices: [speakers, usbDAC])
+        let monitorFactory = MockSessionMonitorFactory()
+        let engine = ProcessTapAudioEngine(
+            backend: backend,
+            monitorFactory: monitorFactory,
+            outputDeviceSelection: .device(uid: "USB-DAC"),
+            reconfigurationDebounceInterval: 0.02,
+            reconfigurationRetryDelay: 0.01,
+            maxReconfigurationRetries: 2
+        )
+
+        try engine.start(source: .systemAudio)
+
+        let recovered = DispatchSemaphore(value: 0)
+        let events = EventRecorder()
+        engine.setEventHandler { event in
+            events.record(event)
+            if case .stateChanged(.running) = event {
+                recovered.signal()
+            }
+        }
+
+        backend.availableDevices = [speakers]
+        backend.queuedErrors = [.noDefaultOutputDevice]
+        monitorFactory.monitors[0].emit(.outputDeviceDisconnected(deviceID: 20))
+
+        #expect(recovered.wait(timeout: .now() + 2.0) == .success)
+        #expect(backend.startAttemptCount == 3)
+        #expect(engine.outputDeviceSelection == .systemDefault)
+        #expect(engine.state == .running(source: .systemAudio, outputDevice: speakers))
+        #expect(monitorFactory.followDefaultFlags == [false, true])
+        let recorded = events.snapshot
+        let reconfiguredIndex = recorded.firstIndex(
+            of: .reconfigured(reason: .outputDeviceDisconnected, outputDevice: speakers)
+        )
+        let fallbackIndex = recorded.firstIndex(
+            of: .outputDeviceFallbackToSystemDefault(
+                unavailableDeviceUID: "USB-DAC",
+                fallbackDevice: speakers
+            )
+        )
+        #expect(reconfiguredIndex != nil)
+        #expect(fallbackIndex != nil)
+        if let reconfiguredIndex, let fallbackIndex {
+            #expect(reconfiguredIndex < fallbackIndex)
+        }
     }
 }
 
@@ -762,6 +1215,12 @@ private final class EventRecorder: @unchecked Sendable {
         lock.unlock()
     }
 
+    var snapshot: [AudioEngineEvent] {
+        lock.lock()
+        defer { lock.unlock() }
+        return recorded
+    }
+
     func contains(_ event: AudioEngineEvent) -> Bool {
         lock.lock()
         defer { lock.unlock() }
@@ -798,6 +1257,7 @@ private final class MockSessionMonitor: AudioSessionMonitoring, @unchecked Senda
 private final class MockSessionMonitorFactory: AudioSessionMonitorFactory, @unchecked Sendable {
     private let lock = NSLock()
     private var _monitors: [MockSessionMonitor] = []
+    private var _followDefaultFlags: [Bool] = []
 
     var monitors: [MockSessionMonitor] {
         lock.lock()
@@ -805,21 +1265,43 @@ private final class MockSessionMonitorFactory: AudioSessionMonitorFactory, @unch
         return _monitors
     }
 
+    var followDefaultFlags: [Bool] {
+        lock.lock()
+        defer { lock.unlock() }
+        return _followDefaultFlags
+    }
+
     func startMonitoring(
         source: AudioCaptureSource,
         outputDevice: AudioOutputDevice,
         onEvent: @escaping @Sendable (AudioSessionMonitorEvent) -> Void
     ) -> any AudioSessionMonitoring {
+        startMonitoring(
+            source: source,
+            outputDevice: outputDevice,
+            followDefaultOutputDevice: true,
+            onEvent: onEvent
+        )
+    }
+
+    func startMonitoring(
+        source: AudioCaptureSource,
+        outputDevice: AudioOutputDevice,
+        followDefaultOutputDevice: Bool,
+        onEvent: @escaping @Sendable (AudioSessionMonitorEvent) -> Void
+    ) -> any AudioSessionMonitoring {
         let monitor = MockSessionMonitor(onEvent: onEvent)
         lock.lock()
         _monitors.append(monitor)
+        _followDefaultFlags.append(followDefaultOutputDevice)
         lock.unlock()
         return monitor
     }
 }
 
 private final class MockPassthroughSession: AudioPassthroughSession, @unchecked Sendable {
-    let outputDevice: AudioOutputDevice
+    let outputDeviceResolution: AudioOutputDeviceResolution
+    var outputDevice: AudioOutputDevice { outputDeviceResolution.device }
     private let pitchControlStore: PitchShiftControlStore
     private let supportsInPlaceDSPUpdate: Bool
     private let lock = NSLock()
@@ -882,12 +1364,12 @@ private final class MockPassthroughSession: AudioPassthroughSession, @unchecked 
     }
 
     init(
-        outputDevice: AudioOutputDevice,
+        outputDeviceResolution: AudioOutputDeviceResolution,
         dspConfiguration: DSPConfiguration = .standard,
         pitchControlStore: PitchShiftControlStore = PitchShiftControlStore(),
         supportsInPlaceDSPUpdate: Bool = true
     ) {
-        self.outputDevice = outputDevice
+        self.outputDeviceResolution = outputDeviceResolution
         self._dspConfiguration = dspConfiguration
         self.pitchControlStore = pitchControlStore
         self.supportsInPlaceDSPUpdate = supportsInPlaceDSPUpdate
@@ -918,9 +1400,11 @@ private final class MockPassthroughSession: AudioPassthroughSession, @unchecked 
 private final class MockPassthroughBackend: AudioPassthroughBackend, @unchecked Sendable {
     private let lock = NSLock()
     private var _outputDevice: AudioOutputDevice
+    private var _availableDevices: [AudioOutputDevice]
     private var _dspConfiguration: DSPConfiguration = .standard
     private let pitchControlStore = PitchShiftControlStore()
     private var _createdSessions: [MockPassthroughSession] = []
+    private var _recordedSelections: [AudioOutputDeviceSelection] = []
     private var _nextError: (any Error)?
     private var _queuedErrors: [AudioCaptureError] = []
     private var _startAttemptCount = 0
@@ -980,10 +1464,29 @@ private final class MockPassthroughBackend: AudioPassthroughBackend, @unchecked 
         }
     }
 
+    var availableDevices: [AudioOutputDevice] {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _availableDevices
+        }
+        set {
+            lock.lock()
+            defer { lock.unlock() }
+            _availableDevices = newValue
+        }
+    }
+
     var createdSessions: [MockPassthroughSession] {
         lock.lock()
         defer { lock.unlock() }
         return _createdSessions
+    }
+
+    var recordedSelections: [AudioOutputDeviceSelection] {
+        lock.lock()
+        defer { lock.unlock() }
+        return _recordedSelections
     }
 
     var startAttemptCount: Int {
@@ -1018,14 +1521,23 @@ private final class MockPassthroughBackend: AudioPassthroughBackend, @unchecked 
         }
     }
 
-    init(outputDevice: AudioOutputDevice) {
+    init(outputDevice: AudioOutputDevice, availableDevices: [AudioOutputDevice] = []) {
         self._outputDevice = outputDevice
+        self._availableDevices = availableDevices
     }
 
     func startSession(for source: AudioCaptureSource) throws -> any AudioPassthroughSession {
+        try startSession(for: source, outputDeviceSelection: .systemDefault)
+    }
+
+    func startSession(
+        for source: AudioCaptureSource,
+        outputDeviceSelection: AudioOutputDeviceSelection
+    ) throws -> any AudioPassthroughSession {
         lock.lock()
         defer { lock.unlock() }
         _startAttemptCount += 1
+        _recordedSelections.append(outputDeviceSelection)
         if !_queuedErrors.isEmpty {
             throw _queuedErrors.removeFirst()
         }
@@ -1033,8 +1545,24 @@ private final class MockPassthroughBackend: AudioPassthroughBackend, @unchecked 
             _nextError = nil
             throw error
         }
+        let resolution: AudioOutputDeviceResolution
+        switch outputDeviceSelection {
+        case .systemDefault:
+            resolution = AudioOutputDeviceResolution(device: _outputDevice)
+        case .device(let uid):
+            let trimmed = uid.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty, let matched = _availableDevices.first(where: { $0.uid == trimmed }) {
+                resolution = AudioOutputDeviceResolution(device: matched)
+            } else {
+                resolution = AudioOutputDeviceResolution(
+                    device: _outputDevice,
+                    didFallbackToSystemDefault: true,
+                    unavailableDeviceUID: trimmed.isEmpty ? nil : trimmed
+                )
+            }
+        }
         let session = MockPassthroughSession(
-            outputDevice: _outputDevice,
+            outputDeviceResolution: resolution,
             dspConfiguration: _dspConfiguration,
             pitchControlStore: pitchControlStore,
             supportsInPlaceDSPUpdate: _supportsInPlaceDSPUpdate
