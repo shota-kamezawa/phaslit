@@ -7,6 +7,9 @@ import PhaslitDSP
 package protocol AudioPassthroughSession: AnyObject, Sendable {
     /// Output device currently receiving the passthrough audio.
     var outputDevice: AudioOutputDevice { get }
+    /// Resolution details describing the active output device and whether startup fell back
+    /// from an unavailable explicit UID to the system default device.
+    var outputDeviceResolution: AudioOutputDeviceResolution { get }
     /// Live latency metrics for this session, or `nil` when unavailable.
     var latencyMetrics: LiveCaptureLatencyMetrics? { get }
     /// Pitch-shift stage activation state and configured lookahead latency, or `nil` when unavailable.
@@ -23,6 +26,10 @@ package protocol AudioPassthroughSession: AnyObject, Sendable {
 }
 
 extension AudioPassthroughSession {
+    package var outputDeviceResolution: AudioOutputDeviceResolution {
+        AudioOutputDeviceResolution(device: outputDevice)
+    }
+
     package var latencyMetrics: LiveCaptureLatencyMetrics? {
         nil
     }
@@ -51,6 +58,10 @@ package protocol AudioPassthroughBackend: Sendable {
     /// Enables or bypasses live pitch transposition lock-free while preserving the semitone value.
     func setPitchTransposeEnabled(_ enabled: Bool)
     func startSession(for source: AudioCaptureSource) throws -> any AudioPassthroughSession
+    func startSession(
+        for source: AudioCaptureSource,
+        outputDeviceSelection: AudioOutputDeviceSelection
+    ) throws -> any AudioPassthroughSession
 }
 
 extension AudioPassthroughBackend {
@@ -71,6 +82,13 @@ extension AudioPassthroughBackend {
     package func setPitchTranspose(_ transpose: PitchTranspose) {}
 
     package func setPitchTransposeEnabled(_ enabled: Bool) {}
+
+    package func startSession(
+        for source: AudioCaptureSource,
+        outputDeviceSelection: AudioOutputDeviceSelection
+    ) throws -> any AudioPassthroughSession {
+        try startSession(for: source)
+    }
 }
 
 /// Manages the lifecycle of Core Audio Process Tap passthrough playback.
@@ -96,6 +114,8 @@ package final class ProcessTapAudioEngine: @unchecked Sendable {
     private var activeMonitor: (any AudioSessionMonitoring)?
     private var activeSource: AudioCaptureSource?
     private var activeOutputDevice: AudioOutputDevice?
+    private var currentOutputDeviceSelection: AudioOutputDeviceSelection
+    private var pendingOutputDeviceFallback: PendingOutputDeviceFallback?
     private var currentState: AudioEngineState = .stopped
     private var sessionGeneration: UInt64 = 0
     private var pendingReconfigurationWorkItem: DispatchWorkItem?
@@ -104,6 +124,7 @@ package final class ProcessTapAudioEngine: @unchecked Sendable {
     package init(
         backend: any AudioPassthroughBackend = CoreAudioPassthroughBackend(),
         monitorFactory: (any AudioSessionMonitorFactory)? = nil,
+        outputDeviceSelection: AudioOutputDeviceSelection = .systemDefault,
         reconfigurationDebounceInterval: TimeInterval = ProcessTapAudioEngine.defaultReconfigurationDebounceInterval,
         reconfigurationRetryDelay: TimeInterval = ProcessTapAudioEngine.defaultReconfigurationRetryDelay,
         maxReconfigurationRetries: Int = ProcessTapAudioEngine.defaultMaxReconfigurationRetries,
@@ -119,6 +140,7 @@ package final class ProcessTapAudioEngine: @unchecked Sendable {
         } else {
             self.monitorFactory = NoOpAudioSessionMonitorFactory()
         }
+        self.currentOutputDeviceSelection = outputDeviceSelection
         self.reconfigurationDebounceInterval = max(0, reconfigurationDebounceInterval)
         self.reconfigurationRetryDelay = max(0, reconfigurationRetryDelay)
         self.maxReconfigurationRetries = max(0, maxReconfigurationRetries)
@@ -172,6 +194,41 @@ package final class ProcessTapAudioEngine: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return currentState
+    }
+
+    /// Active output device selection (defaults to `.systemDefault`).
+    package var outputDeviceSelection: AudioOutputDeviceSelection {
+        lock.lock()
+        defer { lock.unlock() }
+        return currentOutputDeviceSelection
+    }
+
+    /// Updates the target output device selection.
+    ///
+    /// When stopped, stores the selection for the next `start(source:)`. When running or
+    /// reconfiguring, schedules a debounced reconfiguration while preserving the active capture
+    /// source, DSP configuration, and pitch-shift state.
+    package func setOutputDeviceSelection(_ selection: AudioOutputDeviceSelection) {
+        lock.lock()
+        guard currentOutputDeviceSelection != selection else {
+            lock.unlock()
+            return
+        }
+        currentOutputDeviceSelection = selection
+        pendingOutputDeviceFallback = nil
+        guard currentState.isActive, let source = activeSource else {
+            lock.unlock()
+            return
+        }
+        let generation = sessionGeneration
+        lock.unlock()
+
+        scheduleReconfiguration(
+            generation: generation,
+            source: source,
+            reason: .outputDeviceSelectionChanged,
+            tearDownSessionImmediately: false
+        )
     }
 
     /// Active STFT / DSP configuration used by this engine.
@@ -294,13 +351,15 @@ package final class ProcessTapAudioEngine: @unchecked Sendable {
         lock.lock()
         sessionGeneration &+= 1
         let targetGeneration = sessionGeneration
+        let requestedSelection = currentOutputDeviceSelection
         let detached = detachActiveResourcesLocked()
         currentState = .stopped
         lock.unlock()
 
         cleanupDetachedResources(detached)
 
-        let session = try backend.startSession(for: source)
+        let session = try backend.startSession(for: source, outputDeviceSelection: requestedSelection)
+        let resolution = session.outputDeviceResolution
         let newState = AudioEngineState.running(source: source, outputDevice: session.outputDevice)
 
         lock.lock()
@@ -309,6 +368,11 @@ package final class ProcessTapAudioEngine: @unchecked Sendable {
             session.teardown()
             return session.outputDevice
         }
+        let selectionChangedDuringStart = currentOutputDeviceSelection != requestedSelection
+        if resolution.didFallbackToSystemDefault, !selectionChangedDuringStart {
+            currentOutputDeviceSelection = .systemDefault
+        }
+        let sessionFollowsDefault = resolution.didFallbackToSystemDefault || requestedSelection.isSystemDefault
         activeSession = session
         activeSource = source
         activeOutputDevice = session.outputDevice
@@ -319,9 +383,26 @@ package final class ProcessTapAudioEngine: @unchecked Sendable {
         attachMonitor(
             generation: targetGeneration,
             source: source,
-            outputDevice: session.outputDevice
+            outputDevice: session.outputDevice,
+            followDefaultOutputDevice: sessionFollowsDefault
         )
+        if resolution.didFallbackToSystemDefault, !selectionChangedDuringStart {
+            handler?(
+                .outputDeviceFallbackToSystemDefault(
+                    unavailableDeviceUID: resolution.unavailableDeviceUID,
+                    fallbackDevice: session.outputDevice
+                )
+            )
+        }
         handler?(.stateChanged(newState))
+        if selectionChangedDuringStart {
+            scheduleReconfiguration(
+                generation: targetGeneration,
+                source: source,
+                reason: .outputDeviceSelectionChanged,
+                tearDownSessionImmediately: false
+            )
+        }
         return session.outputDevice
     }
 
@@ -346,11 +427,13 @@ package final class ProcessTapAudioEngine: @unchecked Sendable {
     private func attachMonitor(
         generation: UInt64,
         source: AudioCaptureSource,
-        outputDevice: AudioOutputDevice
+        outputDevice: AudioOutputDevice,
+        followDefaultOutputDevice: Bool
     ) {
         let monitor = monitorFactory.startMonitoring(
             source: source,
-            outputDevice: outputDevice
+            outputDevice: outputDevice,
+            followDefaultOutputDevice: followDefaultOutputDevice
         ) { [weak self] event in
             self?.handleMonitorEvent(event, generation: generation)
         }
@@ -375,6 +458,7 @@ package final class ProcessTapAudioEngine: @unchecked Sendable {
         case .defaultOutputDeviceChanged:
             lock.lock()
             guard sessionGeneration == generation,
+                currentOutputDeviceSelection.isSystemDefault,
                 let source = activeSource,
                 let currentDevice = activeOutputDevice
             else {
@@ -406,6 +490,10 @@ package final class ProcessTapAudioEngine: @unchecked Sendable {
                 lock.unlock()
                 return
             }
+            if case .reconfiguring(_, reason: .outputDeviceDisconnected) = currentState {
+                lock.unlock()
+                return
+            }
             let alreadyReconfiguring = currentState.isReconfiguring
             let previousRate = currentDevice.sampleRate
             lock.unlock()
@@ -432,6 +520,13 @@ package final class ProcessTapAudioEngine: @unchecked Sendable {
                 lock.unlock()
                 return
             }
+            if case .device(let pinnedUID) = currentOutputDeviceSelection {
+                currentOutputDeviceSelection = .systemDefault
+                let trimmed = pinnedUID.trimmingCharacters(in: .whitespacesAndNewlines)
+                pendingOutputDeviceFallback = PendingOutputDeviceFallback(
+                    unavailableDeviceUID: trimmed.isEmpty ? nil : trimmed
+                )
+            }
             lock.unlock()
 
             scheduleReconfiguration(
@@ -448,6 +543,10 @@ package final class ProcessTapAudioEngine: @unchecked Sendable {
                 let currentDevice = activeOutputDevice,
                 currentDevice.id == deviceID
             else {
+                lock.unlock()
+                return
+            }
+            if case .reconfiguring(_, reason: .outputDeviceDisconnected) = currentState {
                 lock.unlock()
                 return
             }
@@ -531,6 +630,7 @@ package final class ProcessTapAudioEngine: @unchecked Sendable {
             lock.unlock()
             return
         }
+        let requestedSelection = currentOutputDeviceSelection
         let oldSession = activeSession
         let oldMonitor = activeMonitor
         activeSession = nil
@@ -542,7 +642,8 @@ package final class ProcessTapAudioEngine: @unchecked Sendable {
         oldSession?.teardown()
 
         do {
-            let newSession = try backend.startSession(for: source)
+            let newSession = try backend.startSession(for: source, outputDeviceSelection: requestedSelection)
+            let resolution = newSession.outputDeviceResolution
             let newState = AudioEngineState.running(source: source, outputDevice: newSession.outputDevice)
 
             lock.lock()
@@ -551,6 +652,15 @@ package final class ProcessTapAudioEngine: @unchecked Sendable {
                 newSession.teardown()
                 return
             }
+            let selectionChangedDuringReconfig = currentOutputDeviceSelection != requestedSelection
+            let consumedPendingFallback = pendingOutputDeviceFallback
+            pendingOutputDeviceFallback = nil
+            if resolution.didFallbackToSystemDefault, !selectionChangedDuringReconfig {
+                currentOutputDeviceSelection = .systemDefault
+            }
+            let sessionFollowsDefault = resolution.didFallbackToSystemDefault || requestedSelection.isSystemDefault
+            let shouldRescheduleForNewSelection =
+                selectionChangedDuringReconfig && pendingReconfigurationWorkItem == nil
             activeSession = newSession
             activeSource = source
             activeOutputDevice = newSession.outputDevice
@@ -561,10 +671,36 @@ package final class ProcessTapAudioEngine: @unchecked Sendable {
             attachMonitor(
                 generation: generation,
                 source: source,
-                outputDevice: newSession.outputDevice
+                outputDevice: newSession.outputDevice,
+                followDefaultOutputDevice: sessionFollowsDefault
             )
             handler?(.reconfigured(reason: reason, outputDevice: newSession.outputDevice))
+            if !selectionChangedDuringReconfig {
+                if let consumedPendingFallback {
+                    handler?(
+                        .outputDeviceFallbackToSystemDefault(
+                            unavailableDeviceUID: consumedPendingFallback.unavailableDeviceUID,
+                            fallbackDevice: newSession.outputDevice
+                        )
+                    )
+                } else if resolution.didFallbackToSystemDefault {
+                    handler?(
+                        .outputDeviceFallbackToSystemDefault(
+                            unavailableDeviceUID: resolution.unavailableDeviceUID,
+                            fallbackDevice: newSession.outputDevice
+                        )
+                    )
+                }
+            }
             handler?(.stateChanged(newState))
+            if shouldRescheduleForNewSelection {
+                scheduleReconfiguration(
+                    generation: generation,
+                    source: source,
+                    reason: .outputDeviceSelectionChanged,
+                    tearDownSessionImmediately: false
+                )
+            }
         } catch {
             let captureError = AudioCaptureError.wrap(error)
             if captureError.isRetryableOnReconfiguration, attempt < maxReconfigurationRetries {
@@ -627,6 +763,10 @@ package final class ProcessTapAudioEngine: @unchecked Sendable {
         return true
     }
 
+    private struct PendingOutputDeviceFallback {
+        let unavailableDeviceUID: String?
+    }
+
     private struct DetachedResources {
         let session: (any AudioPassthroughSession)?
         let monitor: (any AudioSessionMonitoring)?
@@ -643,6 +783,7 @@ package final class ProcessTapAudioEngine: @unchecked Sendable {
         activeMonitor = nil
         activeSource = nil
         activeOutputDevice = nil
+        pendingOutputDeviceFallback = nil
         pendingReconfigurationWorkItem = nil
         return detached
     }

@@ -302,6 +302,94 @@ struct AudioSessionMonitorTests {
         ) { _ in }
         monitor.stop()
         monitor.stop()
+
+        let pinnedMonitor = factory.startMonitoring(
+            source: .systemAudio,
+            outputDevice: Self.sampleOutputDevice,
+            followDefaultOutputDevice: false
+        ) { _ in }
+        pinnedMonitor.stop()
+    }
+
+    @Test("Explicit output monitor skips default output listener while observing active device events")
+    func pinnedOutputMonitorSkipsDefaultOutputListener() {
+        let halBackend = MockLiveCaptureHALListenerBackend()
+        let state = MockSessionQueryState(aliveDeviceIDs: [202], sampleRates: [202: 48_000])
+        let exitFactory = MockProcessExitMonitorFactory()
+        let recorder = SessionMonitorEventRecorder()
+
+        let factory = CoreAudioSessionMonitorFactory(
+            listenerBackend: halBackend,
+            query: state.query,
+            processExitMonitorFactory: exitFactory
+        )
+        let monitor = factory.startMonitoring(
+            source: .systemAudio,
+            outputDevice: Self.sampleOutputDevice,
+            followDefaultOutputDevice: false
+        ) { event in
+            recorder.record(event)
+        }
+
+        #expect(halBackend.activeCount == 3)
+        #expect(
+            !halBackend.hasListener(
+                objectID: AudioObjectID(kAudioObjectSystemObject),
+                selector: kAudioHardwarePropertyDefaultOutputDevice,
+                scope: kAudioObjectPropertyScopeGlobal
+            )
+        )
+        #expect(
+            halBackend.hasListener(
+                objectID: 202,
+                selector: kAudioDevicePropertyNominalSampleRate,
+                scope: kAudioObjectPropertyScopeGlobal
+            )
+        )
+        #expect(
+            halBackend.hasListener(
+                objectID: 202,
+                selector: kAudioDevicePropertyDeviceIsAlive,
+                scope: kAudioObjectPropertyScopeGlobal
+            )
+        )
+        #expect(
+            halBackend.hasListener(
+                objectID: 202,
+                selector: kAudioDevicePropertyStreamConfiguration,
+                scope: kAudioDevicePropertyScopeOutput
+            )
+        )
+
+        // Firing default output change does nothing because no listener is registered.
+        halBackend.fire(
+            objectID: AudioObjectID(kAudioObjectSystemObject),
+            selector: kAudioHardwarePropertyDefaultOutputDevice
+        )
+        #expect(recorder.events.isEmpty)
+
+        // Active device events still fire normally.
+        state.setSampleRate(96_000, for: 202)
+        halBackend.fire(objectID: 202, selector: kAudioDevicePropertyNominalSampleRate)
+        halBackend.fire(
+            objectID: 202,
+            selector: kAudioDevicePropertyStreamConfiguration,
+            scope: kAudioDevicePropertyScopeOutput
+        )
+        state.markDeviceDead(202)
+        halBackend.fire(objectID: 202, selector: kAudioDevicePropertyDeviceIsAlive)
+
+        #expect(
+            recorder.events == [
+                .outputDeviceSampleRateChanged(deviceID: 202, sampleRate: 96_000),
+                .outputDeviceConfigurationChanged(deviceID: 202),
+                .outputDeviceDisconnected(deviceID: 202),
+            ]
+        )
+
+        monitor.stop()
+        #expect(halBackend.activeCount == 0)
+        #expect(halBackend.removedCount == 3)
     }
 }
 

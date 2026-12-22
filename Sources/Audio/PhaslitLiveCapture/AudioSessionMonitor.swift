@@ -25,6 +25,24 @@ package protocol AudioSessionMonitorFactory: Sendable {
         outputDevice: AudioOutputDevice,
         onEvent: @escaping @Sendable (AudioSessionMonitorEvent) -> Void
     ) -> any AudioSessionMonitoring
+
+    func startMonitoring(
+        source: AudioCaptureSource,
+        outputDevice: AudioOutputDevice,
+        followDefaultOutputDevice: Bool,
+        onEvent: @escaping @Sendable (AudioSessionMonitorEvent) -> Void
+    ) -> any AudioSessionMonitoring
+}
+
+extension AudioSessionMonitorFactory {
+    package func startMonitoring(
+        source: AudioCaptureSource,
+        outputDevice: AudioOutputDevice,
+        followDefaultOutputDevice: Bool,
+        onEvent: @escaping @Sendable (AudioSessionMonitorEvent) -> Void
+    ) -> any AudioSessionMonitoring {
+        startMonitoring(source: source, outputDevice: outputDevice, onEvent: onEvent)
+    }
 }
 
 /// No-op monitor factory used when testing with custom mock backends that do not attach to live Core Audio HAL.
@@ -34,6 +52,15 @@ package final class NoOpAudioSessionMonitorFactory: AudioSessionMonitorFactory {
     package func startMonitoring(
         source: AudioCaptureSource,
         outputDevice: AudioOutputDevice,
+        onEvent: @escaping @Sendable (AudioSessionMonitorEvent) -> Void
+    ) -> any AudioSessionMonitoring {
+        NoOpSessionMonitor()
+    }
+
+    package func startMonitoring(
+        source: AudioCaptureSource,
+        outputDevice: AudioOutputDevice,
+        followDefaultOutputDevice: Bool,
         onEvent: @escaping @Sendable (AudioSessionMonitorEvent) -> Void
     ) -> any AudioSessionMonitoring {
         NoOpSessionMonitor()
@@ -140,9 +167,24 @@ package final class CoreAudioSessionMonitorFactory: AudioSessionMonitorFactory {
         outputDevice: AudioOutputDevice,
         onEvent: @escaping @Sendable (AudioSessionMonitorEvent) -> Void
     ) -> any AudioSessionMonitoring {
+        startMonitoring(
+            source: source,
+            outputDevice: outputDevice,
+            followDefaultOutputDevice: true,
+            onEvent: onEvent
+        )
+    }
+
+    package func startMonitoring(
+        source: AudioCaptureSource,
+        outputDevice: AudioOutputDevice,
+        followDefaultOutputDevice: Bool,
+        onEvent: @escaping @Sendable (AudioSessionMonitorEvent) -> Void
+    ) -> any AudioSessionMonitoring {
         let monitor = CoreAudioSessionMonitor(
             source: source,
             outputDevice: outputDevice,
+            followDefaultOutputDevice: followDefaultOutputDevice,
             listenerBackend: listenerBackend,
             query: query,
             processExitMonitorFactory: processExitMonitorFactory,
@@ -157,6 +199,7 @@ package final class CoreAudioSessionMonitorFactory: AudioSessionMonitorFactory {
 internal final class CoreAudioSessionMonitor: AudioSessionMonitoring, @unchecked Sendable {
     private let source: AudioCaptureSource
     private let outputDevice: AudioOutputDevice
+    private let followDefaultOutputDevice: Bool
     private let listenerBackend: any HALPropertyListenerBackend
     private let query: CoreAudioSessionMonitorQuery
     private let processExitMonitorFactory: any ProcessExitMonitorFactory
@@ -173,6 +216,7 @@ internal final class CoreAudioSessionMonitor: AudioSessionMonitoring, @unchecked
     init(
         source: AudioCaptureSource,
         outputDevice: AudioOutputDevice,
+        followDefaultOutputDevice: Bool = true,
         listenerBackend: any HALPropertyListenerBackend = LiveHALPropertyListenerBackend(),
         query: CoreAudioSessionMonitorQuery = .live,
         processExitMonitorFactory: any ProcessExitMonitorFactory = DispatchProcessExitMonitorFactory(),
@@ -181,6 +225,7 @@ internal final class CoreAudioSessionMonitor: AudioSessionMonitoring, @unchecked
     ) {
         self.source = source
         self.outputDevice = outputDevice
+        self.followDefaultOutputDevice = followDefaultOutputDevice
         self.listenerBackend = listenerBackend
         self.query = query
         self.processExitMonitorFactory = processExitMonitorFactory
@@ -204,13 +249,16 @@ internal final class CoreAudioSessionMonitor: AudioSessionMonitoring, @unchecked
         var tokens: [HALPropertyListenerToken] = []
 
         // 1. Default output device switches (e.g., Built-in Speakers <-> Headphones / USB DAC).
-        registerListener(
-            objectID: AudioObjectID(kAudioObjectSystemObject),
-            selector: kAudioHardwarePropertyDefaultOutputDevice,
-            scope: kAudioObjectPropertyScopeGlobal,
-            into: &tokens
-        ) { [weak self] in
-            self?.emit(.defaultOutputDeviceChanged)
+        // Only observed when following the system default output device.
+        if followDefaultOutputDevice {
+            registerListener(
+                objectID: AudioObjectID(kAudioObjectSystemObject),
+                selector: kAudioHardwarePropertyDefaultOutputDevice,
+                scope: kAudioObjectPropertyScopeGlobal,
+                into: &tokens
+            ) { [weak self] in
+                self?.emit(.defaultOutputDeviceChanged)
+            }
         }
 
         // 2. Sample rate changes on the active output hardware device.

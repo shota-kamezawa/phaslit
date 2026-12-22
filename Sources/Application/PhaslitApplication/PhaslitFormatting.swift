@@ -262,7 +262,7 @@ package enum PhaslitFormatting {
         }
 
         switch reason {
-        case .defaultOutputDeviceChanged:
+        case .defaultOutputDeviceChanged, .outputDeviceSelectionChanged:
             return "出力デバイスを「\(outputDevice.name)」\(rateSuffix)へ切り替えました。"
         case .outputDeviceDisconnected:
             return "出力デバイスの切断を検知し、「\(outputDevice.name)」\(rateSuffix)へ再接続しました。"
@@ -273,6 +273,18 @@ package enum PhaslitFormatting {
         case .dspConfigurationChanged:
             return "FFT サイズ変更に合わせて「\(outputDevice.name)」\(rateSuffix)で再初期化しました。"
         }
+    }
+
+    package static func formatOutputDeviceFallbackNotice(
+        fallbackDevice: AudioOutputDevice
+    ) -> String {
+        let rateSuffix: String
+        if fallbackDevice.sampleRate > 0 {
+            rateSuffix = "（\(formatSampleRate(fallbackDevice.sampleRate))）"
+        } else {
+            rateSuffix = ""
+        }
+        return "指定した出力デバイスが利用できないため、システムデフォルトの「\(fallbackDevice.name)」\(rateSuffix)へ切り替えました。"
     }
 }
 

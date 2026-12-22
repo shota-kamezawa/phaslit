@@ -293,6 +293,15 @@ final class LiveCaptureController {
             }
             onStatusNotice?("「\(process.name)」が終了したため、キャプチャを停止しました。")
             refreshProcesses()
+
+        case .outputDeviceFallbackToSystemDefault(_, let fallbackDevice):
+            engineState = coordinator.liveEngine.state
+            pitchTranspose = coordinator.liveEngine.pitchTranspose
+            isPitchTransposeEnabled = coordinator.liveEngine.isPitchTransposeEnabled
+            onClearError?()
+            onStatusNotice?(
+                PhaslitFormatting.formatOutputDeviceFallbackNotice(fallbackDevice: fallbackDevice)
+            )
         }
         onEngineEventProcessed?()
     }
