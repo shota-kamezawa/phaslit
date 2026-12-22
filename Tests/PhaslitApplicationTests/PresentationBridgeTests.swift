@@ -215,6 +215,75 @@ struct PresentationBridgeTests {
         let display = InputMonitorLevelDisplay(snapshot: .silent)
         #expect(InputMonitorLevelMeterMath.formatPeakDecibels(display, isRunning: true) == "-∞ dB")
     }
+
+    @Test("PhaslitViewModel presentation bridge exposes output device options and selection mapping")
+    func outputDevicePresentationBridge() {
+        let speakers = AudioOutputDevice(
+            id: 10,
+            uid: "builtin-speakers",
+            name: "MacBook Pro スピーカー",
+            outputChannelCount: 2,
+            sampleRate: 48_000,
+            transportType: .builtIn,
+            isDefault: true
+        )
+        let dac = AudioOutputDevice(
+            id: 20,
+            uid: "usb-dac",
+            name: "USB DAC",
+            outputChannelCount: 2,
+            sampleRate: 96_000,
+            transportType: .usb,
+            isDefault: false
+        )
+        let catalog = PresentationStubOutputCatalog(devices: [speakers, dac], defaultDevice: speakers)
+        let viewModel = PhaslitViewModel(
+            engine: ProcessTapAudioEngine(backend: PresentationStubLiveBackend()),
+            fileEngine: AudioFilePlaybackEngine(backend: MockFilePlaybackBackend()),
+            parameterStore: SpatialParameterStore(),
+            processFetcher: { [] },
+            observerStarter: { _ in {} },
+            outputDeviceCatalog: catalog
+        )
+
+        #expect(viewModel.systemDefaultOutputDeviceOption.isSystemDefaultOption)
+        #expect(viewModel.systemDefaultOutputDeviceOption.label == "システムデフォルト（MacBook Pro スピーカー）")
+        #expect(viewModel.selectedOutputDeviceOptionID == viewModel.systemDefaultOutputDeviceOption.id)
+        #expect(viewModel.outputDeviceOptions.count == 2)
+        #expect(viewModel.outputDeviceOptions[0].label == "MacBook Pro スピーカー（48 kHz）")
+        #expect(viewModel.outputDeviceOptions[1].label == "USB DAC（96 kHz）")
+        #expect(viewModel.orphanedOutputDeviceOption == nil)
+
+        let dacOptionID = viewModel.outputDeviceOptions[1].id
+        viewModel.selectOutputDevice(optionID: dacOptionID)
+        #expect(viewModel.outputDeviceSelection == .device(uid: "usb-dac"))
+        #expect(viewModel.selectedOutputDeviceOptionID == dacOptionID)
+
+        viewModel.selectOutputDevice(optionID: viewModel.systemDefaultOutputDeviceOption.id)
+        #expect(viewModel.outputDeviceSelection == .systemDefault)
+        #expect(viewModel.selectedOutputDeviceOptionID == viewModel.systemDefaultOutputDeviceOption.id)
+
+        // When no default output device is reported, the system default label degrades cleanly.
+        let emptyViewModel = PhaslitViewModel(
+            engine: ProcessTapAudioEngine(backend: PresentationStubLiveBackend()),
+            fileEngine: AudioFilePlaybackEngine(backend: MockFilePlaybackBackend()),
+            parameterStore: SpatialParameterStore(),
+            processFetcher: { [] },
+            observerStarter: { _ in {} },
+            outputDeviceCatalog: PresentationStubOutputCatalog(devices: [], defaultDevice: nil)
+        )
+        #expect(emptyViewModel.systemDefaultOutputDeviceOption.label == "システムデフォルト")
+        emptyViewModel.selectOutputDevice(.device(uid: "offline-dac"))
+        #expect(emptyViewModel.orphanedOutputDeviceOption?.label == "offline-dac（未接続）")
+        #expect(emptyViewModel.orphanedOutputDeviceOption?.isOrphaned == true)
+    }
+}
+
+private struct PresentationStubOutputCatalog: AudioOutputDeviceCataloging {
+    let devices: [AudioOutputDevice]
+    let defaultDevice: AudioOutputDevice?
+    func fetchOutputDevices() throws -> [AudioOutputDevice] { devices }
+    func fetchDefaultOutputDevice() throws -> AudioOutputDevice? { defaultDevice }
 }
 
 private final class PresentationStubLiveSession: AudioPassthroughSession, @unchecked Sendable {

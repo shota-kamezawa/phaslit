@@ -286,6 +286,33 @@ package enum PhaslitFormatting {
         }
         return "指定した出力デバイスが利用できないため、システムデフォルトの「\(fallbackDevice.name)」\(rateSuffix)へ切り替えました。"
     }
+
+    package static func formatSystemDefaultOutputDeviceLabel(
+        defaultDevice: AudioOutputDevice?
+    ) -> String {
+        if let defaultDevice {
+            return "システムデフォルト（\(defaultDevice.name)）"
+        }
+        return "システムデフォルト"
+    }
+
+    package static func formatOutputDeviceOptionLabel(
+        _ device: AudioOutputDevice
+    ) -> String {
+        if device.sampleRate > 0 {
+            return "\(device.name)（\(formatSampleRate(device.sampleRate))）"
+        }
+        return device.name
+    }
+
+    package static func formatEffectiveOutputDeviceLabel(
+        _ device: AudioOutputDevice
+    ) -> String {
+        if device.sampleRate > 0 {
+            return "\(device.name) (\(formatSampleRate(device.sampleRate)))"
+        }
+        return device.name
+    }
 }
 
 // MARK: - PhaslitViewModel Forwarding Wrappers

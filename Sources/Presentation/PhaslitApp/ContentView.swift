@@ -227,6 +227,7 @@ struct ContentView: View {
             presetSection
             spatialControlsSection
             frequencyFilterSection
+            outputDeviceSection
             InputMonitorSectionView(monitor: viewModel.inputMonitor)
             residencySection
             if isTwoColumn {
@@ -743,6 +744,61 @@ struct ContentView: View {
                 .controlSize(.small)
                 .opacity(isEnabled.wrappedValue ? 1.0 : 0.55)
         }
+    }
+
+    // MARK: - Shared Output Device Selection
+
+    private var outputDeviceSection: some View {
+        HStack(alignment: .center, spacing: 6) {
+            Label("出力先", systemImage: "speaker.wave.2")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: true, vertical: false)
+
+            Picker("出力デバイス", selection: outputDeviceSelectionBinding) {
+                Text(viewModel.systemDefaultOutputDeviceOption.label)
+                    .tag(viewModel.systemDefaultOutputDeviceOption.id)
+
+                if !viewModel.outputDeviceOptions.isEmpty || viewModel.orphanedOutputDeviceOption != nil {
+                    Divider()
+                }
+
+                ForEach(viewModel.outputDeviceOptions) { option in
+                    Text(option.label)
+                        .tag(option.id)
+                }
+
+                if let orphaned = viewModel.orphanedOutputDeviceOption {
+                    Text(orphaned.label)
+                        .tag(orphaned.id)
+                }
+            }
+            .labelsHidden()
+            .pickerStyle(.menu)
+            .controlSize(.small)
+            .frame(maxWidth: .infinity)
+
+            Button {
+                viewModel.refreshOutputDevices()
+            } label: {
+                Image(systemName: "arrow.clockwise")
+                    .font(.caption)
+            }
+            .buttonStyle(.borderless)
+            .help("出力オーディオデバイス一覧を更新")
+            .accessibilityLabel("出力オーディオデバイス一覧を更新")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private var outputDeviceSelectionBinding: Binding<String> {
+        Binding(
+            get: { viewModel.selectedOutputDeviceOptionID },
+            set: { viewModel.selectOutputDevice(optionID: $0) }
+        )
     }
 
     // MARK: - Menu Bar Residency Controls

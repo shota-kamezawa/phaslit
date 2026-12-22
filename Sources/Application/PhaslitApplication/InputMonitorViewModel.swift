@@ -36,6 +36,7 @@ package final class InputMonitorViewModel {
     package private(set) var levelSnapshot: InputMonitorLevelSnapshot = .silent
     package private(set) var latencyMetrics: InputMonitorLatencyMetrics?
     package private(set) var currentOutputDevice: AudioOutputDevice?
+    package private(set) var outputDeviceSelection: AudioOutputDeviceSelection
     package private(set) var statusNotice: String?
     package private(set) var errorMessage: String?
     package private(set) var errorRecoverySuggestion: String?
@@ -45,6 +46,10 @@ package final class InputMonitorViewModel {
 
     @ObservationIgnored package var onSettingsChanged: (@MainActor (PersistedInputMonitorSettings) -> Void)?
     @ObservationIgnored package var onActiveStateChanged: (@MainActor () -> Void)?
+    @ObservationIgnored package var onOutputDeviceFallback: (@MainActor (String?, AudioOutputDevice) -> Void)?
+    @ObservationIgnored package var shouldSuppressOutputReconfiguredNotice:
+        (@MainActor (InputMonitorReconfigurationReason, AudioOutputDevice) -> Bool)?
+    @ObservationIgnored package var resolvedOutputDeviceProvider: (@MainActor () -> AudioOutputDevice?)?
 
     private let engine: InputMonitorAudioEngine
     private let deviceObserverFactory: any AudioInputDeviceObserverFactory
@@ -83,6 +88,7 @@ package final class InputMonitorViewModel {
         self.bufferSize = engine.bufferSize
         self.isExpanded = initialSettings.isExpanded
         self.microphonePermissionStatus = engine.microphonePermissionStatus()
+        self.outputDeviceSelection = engine.outputDeviceSelection
         self.currentOutputDevice = engine.state.activeOutputDevice ?? outputDeviceProvider()
         self.latencyMetrics = engine.latencyMetrics
         self.isInitializing = false
@@ -126,9 +132,13 @@ package final class InputMonitorViewModel {
         return inputDevices.first(where: \.isDefault) ?? inputDevices.first
     }
 
-    /// Effective output device receiving monitored audio (or the current default output while stopped).
+    /// Effective output device receiving monitored audio (or the resolved target output while stopped).
     package var effectiveOutputDevice: AudioOutputDevice? {
         engineState.activeOutputDevice ?? currentOutputDevice
+    }
+
+    package var effectiveOutputDeviceLabel: String? {
+        effectiveOutputDevice.map(PhaslitFormatting.formatEffectiveOutputDeviceLabel)
     }
 
     /// Selectable channel routings matching the selected input device's hardware channel count.
@@ -298,8 +308,27 @@ package final class InputMonitorViewModel {
         deviceObserver = nil
     }
 
+    /// Applies the shared output device selection to the input monitor engine and updates the resolved output device.
+    package func setOutputDeviceSelection(
+        _ selection: AudioOutputDeviceSelection,
+        resolvedOutputDevice: AudioOutputDevice? = nil
+    ) {
+        outputDeviceSelection = selection
+        engine.setOutputDeviceSelection(selection)
+        if engineState.activeOutputDevice == nil {
+            currentOutputDevice = resolvedOutputDevice ?? resolveFallbackOutputDevice()
+        }
+    }
+
+    /// Updates the resolved output device used for display labels and feedback-risk evaluation while stopped.
+    package func updateResolvedOutputDevice(_ outputDevice: AudioOutputDevice?) {
+        if engineState.activeOutputDevice == nil {
+            currentOutputDevice = outputDevice ?? outputDeviceProvider()
+        }
+    }
+
     package func refreshInputDevices() {
-        currentOutputDevice = engineState.activeOutputDevice ?? outputDeviceProvider()
+        currentOutputDevice = engineState.activeOutputDevice ?? resolveFallbackOutputDevice()
         do {
             let fetched = try engine.availableInputDevices()
             inputDevices = fetched
@@ -403,7 +432,7 @@ package final class InputMonitorViewModel {
             try engine.setBufferSize(newBufferSize)
             bufferSize = engine.bufferSize
             engineState = engine.state
-            currentOutputDevice = engineState.activeOutputDevice ?? outputDeviceProvider()
+            currentOutputDevice = engineState.activeOutputDevice ?? resolveFallbackOutputDevice()
             notifySettingsChanged()
             if isRunning {
                 pollLatencyMetrics()
@@ -489,7 +518,7 @@ package final class InputMonitorViewModel {
         engineState = engine.state
         levelSnapshot = .silent
         latencyMetrics = nil
-        currentOutputDevice = outputDeviceProvider()
+        currentOutputDevice = resolveFallbackOutputDevice()
         updatePollingTimers()
         onActiveStateChanged?()
     }
@@ -555,7 +584,7 @@ package final class InputMonitorViewModel {
         switch event {
         case .stateChanged(let newState):
             engineState = newState
-            currentOutputDevice = newState.activeOutputDevice ?? outputDeviceProvider()
+            currentOutputDevice = newState.activeOutputDevice ?? resolveFallbackOutputDevice()
             if !newState.isRunning {
                 levelSnapshot = .silent
                 latencyMetrics = nil
@@ -576,11 +605,15 @@ package final class InputMonitorViewModel {
             microphonePermissionStatus = .authorized
             errorMessage = nil
             errorRecoverySuggestion = nil
-            statusNotice = Self.formatReconfiguredNotice(
-                reason: reason,
-                inputDevice: inputDevice,
-                outputDevice: outputDevice
-            )
+            if shouldSuppressOutputReconfiguredNotice?(reason, outputDevice) == true {
+                statusNotice = nil
+            } else {
+                statusNotice = Self.formatReconfiguredNotice(
+                    reason: reason,
+                    inputDevice: inputDevice,
+                    outputDevice: outputDevice
+                )
+            }
             if isWindowVisible {
                 pollLevelSnapshot()
                 pollLatencyMetrics()
@@ -593,12 +626,18 @@ package final class InputMonitorViewModel {
             statusNotice = nil
             presentError(error)
 
-        case .outputDeviceFallbackToSystemDefault(_, let fallbackDevice):
+        case .outputDeviceFallbackToSystemDefault(let unavailableDeviceUID, let fallbackDevice):
             engineState = engine.state
+            outputDeviceSelection = engine.outputDeviceSelection
             currentOutputDevice = fallbackDevice
             errorMessage = nil
             errorRecoverySuggestion = nil
-            statusNotice = PhaslitFormatting.formatOutputDeviceFallbackNotice(fallbackDevice: fallbackDevice)
+            if let onOutputDeviceFallback {
+                statusNotice = nil
+                onOutputDeviceFallback(unavailableDeviceUID, fallbackDevice)
+            } else {
+                statusNotice = PhaslitFormatting.formatOutputDeviceFallbackNotice(fallbackDevice: fallbackDevice)
+            }
             if isWindowVisible {
                 pollLevelSnapshot()
                 pollLatencyMetrics()
@@ -764,6 +803,13 @@ package final class InputMonitorViewModel {
             errorMessage = error.localizedDescription
             errorRecoverySuggestion = (error as? any LocalizedError)?.recoverySuggestion
         }
+    }
+
+    private func resolveFallbackOutputDevice() -> AudioOutputDevice? {
+        if let resolved = resolvedOutputDeviceProvider?() {
+            return resolved
+        }
+        return outputDeviceProvider()
     }
 
     private func notifySettingsChanged() {

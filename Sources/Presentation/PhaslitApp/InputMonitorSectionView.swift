@@ -368,6 +368,19 @@ struct InputMonitorSectionView: View {
                         .foregroundStyle(.secondary)
                 }
             }
+
+            if let outputLabel = monitor.effectiveOutputDeviceLabel {
+                HStack(alignment: .center, spacing: 6) {
+                    Text("出力先")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 4)
+                    Label(outputLabel, systemImage: "speaker.wave.2")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
         }
     }
 

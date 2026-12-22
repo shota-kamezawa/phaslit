@@ -21,6 +21,9 @@ final class LiveCaptureController {
     @ObservationIgnored var onClearFeedback: (@MainActor () -> Void)?
     @ObservationIgnored var onClearError: (@MainActor () -> Void)?
     @ObservationIgnored var onStatusNotice: (@MainActor (String?) -> Void)?
+    @ObservationIgnored var onOutputDeviceFallback: (@MainActor (String?, AudioOutputDevice) -> Void)?
+    @ObservationIgnored var onOutputDeviceReconfigured:
+        (@MainActor (AudioReconfigurationReason, AudioOutputDevice) -> Void)?
     @ObservationIgnored var onPresentError: (@MainActor (any Error) -> Void)?
     @ObservationIgnored var onPresentRawError: (@MainActor (String, String?) -> Void)?
     @ObservationIgnored var onPersistSettings: (@MainActor () -> Void)?
@@ -274,7 +277,18 @@ final class LiveCaptureController {
             isPitchTransposeEnabled = coordinator.liveEngine.isPitchTransposeEnabled
             permissionStatus = .granted
             onClearError?()
-            onStatusNotice?(PhaslitFormatting.formatReconfiguredNotice(reason: reason, outputDevice: outputDevice))
+            let isOutputDeviceSwitch: Bool
+            switch reason {
+            case .defaultOutputDeviceChanged, .outputDeviceSelectionChanged, .outputDeviceDisconnected:
+                isOutputDeviceSwitch = true
+            case .sampleRateChanged, .streamConfigurationChanged, .dspConfigurationChanged:
+                isOutputDeviceSwitch = false
+            }
+            if isOutputDeviceSwitch, let onOutputDeviceReconfigured {
+                onOutputDeviceReconfigured(reason, outputDevice)
+            } else {
+                onStatusNotice?(PhaslitFormatting.formatReconfiguredNotice(reason: reason, outputDevice: outputDevice))
+            }
 
         case .reconfigurationFailed(_, let error):
             engineState = coordinator.liveEngine.state
@@ -294,14 +308,18 @@ final class LiveCaptureController {
             onStatusNotice?("「\(process.name)」が終了したため、キャプチャを停止しました。")
             refreshProcesses()
 
-        case .outputDeviceFallbackToSystemDefault(_, let fallbackDevice):
+        case .outputDeviceFallbackToSystemDefault(let unavailableDeviceUID, let fallbackDevice):
             engineState = coordinator.liveEngine.state
             pitchTranspose = coordinator.liveEngine.pitchTranspose
             isPitchTransposeEnabled = coordinator.liveEngine.isPitchTransposeEnabled
             onClearError?()
-            onStatusNotice?(
-                PhaslitFormatting.formatOutputDeviceFallbackNotice(fallbackDevice: fallbackDevice)
-            )
+            if let onOutputDeviceFallback {
+                onOutputDeviceFallback(unavailableDeviceUID, fallbackDevice)
+            } else {
+                onStatusNotice?(
+                    PhaslitFormatting.formatOutputDeviceFallbackNotice(fallbackDevice: fallbackDevice)
+                )
+            }
         }
         onEngineEventProcessed?()
     }
@@ -374,11 +392,13 @@ extension PhaslitViewModel {
     package func startObservingProcesses() {
         liveCapture.startObservingProcesses()
         inputMonitor.startObservingDevices()
+        startObservingOutputDevices()
     }
 
     package func stopObservingProcesses() {
         liveCapture.stopObservingProcesses()
         inputMonitor.stopObservingDevices()
+        stopObservingOutputDevices()
     }
 
     package func refreshProcesses() {
