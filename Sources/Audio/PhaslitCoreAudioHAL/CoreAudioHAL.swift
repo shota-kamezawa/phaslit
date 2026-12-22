@@ -26,19 +26,52 @@ package enum CoreAudioHAL {
         return deviceID
     }
 
-    /// Reads the current default output device with its UID, human-readable name, nominal sample rate, and transport type.
+    /// Reads the current default output device with its UID, name, output channel count, sample rate, and transport type.
     package static func defaultOutputDevice() throws -> AudioOutputDevice {
         let deviceID = try defaultOutputDeviceID()
-        let uid = try deviceUID(for: deviceID)
-        let name = deviceName(for: deviceID)
-        let sampleRate = nominalSampleRate(for: deviceID) ?? 0
-        let transportType = AudioDeviceTransportType(rawTransportType: deviceTransportType(for: deviceID))
-        return AudioOutputDevice(
+        return try outputDevice(for: deviceID, isDefault: true)
+    }
+
+    /// Builds an `AudioOutputDevice` snapshot for a specific Core Audio device ID.
+    package static func outputDevice(
+        for deviceID: AudioDeviceID,
+        isDefault: Bool = false
+    ) throws -> AudioOutputDevice {
+        try buildOutputDevice(
             id: deviceID,
+            isDefault: isDefault,
+            outputChannels: outputChannelCount(for: deviceID),
+            uidProvider: { try deviceUID(for: deviceID) },
+            name: deviceName(for: deviceID, fallback: "Unknown Output Device"),
+            sampleRate: nominalSampleRate(for: deviceID),
+            transportType: deviceTransportType(for: deviceID)
+        )
+    }
+
+    internal static func buildOutputDevice(
+        id: AudioDeviceID,
+        isDefault: Bool,
+        outputChannels: Int,
+        uidProvider: () throws -> String,
+        name: String,
+        sampleRate: Double?,
+        transportType: UInt32?
+    ) throws -> AudioOutputDevice {
+        guard outputChannels > 0 else {
+            throw AudioCaptureError.devicePropertyUnavailable(
+                property: "kAudioDevicePropertyStreamConfiguration",
+                status: kAudioHardwareBadDeviceError
+            )
+        }
+        let uid = try uidProvider()
+        return AudioOutputDevice(
+            id: id,
             uid: uid,
             name: name,
-            sampleRate: sampleRate,
-            transportType: transportType
+            outputChannelCount: outputChannels,
+            sampleRate: sampleRate ?? 0,
+            transportType: AudioDeviceTransportType(rawTransportType: transportType),
+            isDefault: isDefault
         )
     }
 
@@ -137,6 +170,12 @@ package enum CoreAudioHAL {
     /// Reads the total number of input channels available on an audio device.
     package static func inputChannelCount(for deviceID: AudioDeviceID) -> Int {
         streamConfigurationChannelCounts(for: deviceID, scope: kAudioDevicePropertyScopeInput)
+            .reduce(0, +)
+    }
+
+    /// Reads the total number of output channels available on an audio device.
+    package static func outputChannelCount(for deviceID: AudioDeviceID) -> Int {
+        streamConfigurationChannelCounts(for: deviceID, scope: kAudioDevicePropertyScopeOutput)
             .reduce(0, +)
     }
 
