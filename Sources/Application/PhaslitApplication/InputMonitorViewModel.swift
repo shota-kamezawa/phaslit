@@ -592,6 +592,17 @@ package final class InputMonitorViewModel {
             latencyMetrics = nil
             statusNotice = nil
             presentError(error)
+
+        case .outputDeviceFallbackToSystemDefault(_, let fallbackDevice):
+            engineState = engine.state
+            currentOutputDevice = fallbackDevice
+            errorMessage = nil
+            errorRecoverySuggestion = nil
+            statusNotice = PhaslitFormatting.formatOutputDeviceFallbackNotice(fallbackDevice: fallbackDevice)
+            if isWindowVisible {
+                pollLevelSnapshot()
+                pollLatencyMetrics()
+            }
         }
 
         updatePollingTimers()
@@ -668,7 +679,7 @@ package final class InputMonitorViewModel {
         }
 
         switch reason {
-        case .defaultOutputDeviceChanged:
+        case .defaultOutputDeviceChanged, .outputDeviceSelectionChanged:
             return "入力モニターの出力先を「\(outputDevice.name)」\(rateSuffix)へ切り替えました。"
         case .outputDeviceDisconnected:
             return "出力デバイスの切断を検知し、入力モニターを「\(outputDevice.name)」\(rateSuffix)へ再接続しました。"

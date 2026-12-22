@@ -394,6 +394,55 @@ struct InputMonitorViewModelTests {
         // Built-in mic + built-in speakers now triggers feedback risk warning.
         #expect(fixture.viewModel.hasFeedbackRisk)
 
+        // Explicit output selection reconfiguration and fallback to system default update notices cleanly.
+        fixture.viewModel.handleEngineEvent(
+            .reconfigured(
+                reason: .outputDeviceSelectionChanged,
+                inputDevice: builtInMic,
+                outputDevice: usbHeadphones,
+                isAggregateDevice: true
+            )
+        )
+        #expect(fixture.viewModel.statusNotice?.contains("USB Headphones") == true)
+
+        fixture.viewModel.handleEngineEvent(
+            .outputDeviceFallbackToSystemDefault(
+                unavailableDeviceUID: usbHeadphones.uid,
+                fallbackDevice: builtInSpeakers
+            )
+        )
+        #expect(fixture.viewModel.currentOutputDevice == builtInSpeakers)
+        #expect(fixture.viewModel.statusNotice?.contains("システムデフォルト") == true)
+        #expect(fixture.viewModel.statusNotice?.contains("MacBook Pro Speakers") == true)
+
+        // Disconnect reconfigured -> fallback -> stateChanged(.running) preserves fallback notice.
+        fixture.viewModel.handleEngineEvent(
+            .reconfigured(
+                reason: .outputDeviceDisconnected,
+                inputDevice: builtInMic,
+                outputDevice: builtInSpeakers,
+                isAggregateDevice: true
+            )
+        )
+        fixture.viewModel.handleEngineEvent(
+            .outputDeviceFallbackToSystemDefault(
+                unavailableDeviceUID: usbHeadphones.uid,
+                fallbackDevice: builtInSpeakers
+            )
+        )
+        fixture.viewModel.handleEngineEvent(
+            .stateChanged(
+                .running(
+                    inputDevice: builtInMic,
+                    outputDevice: builtInSpeakers,
+                    bufferSize: .frames128
+                )
+            )
+        )
+        #expect(fixture.viewModel.currentOutputDevice == builtInSpeakers)
+        #expect(fixture.viewModel.statusNotice?.contains("システムデフォルト") == true)
+        #expect(fixture.viewModel.statusNotice?.contains("MacBook Pro Speakers") == true)
+
         // Reconfiguration failure clears telemetry and shows error message.
         fixture.viewModel.handleEngineEvent(
             .reconfigurationFailed(

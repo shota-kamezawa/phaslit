@@ -141,6 +141,9 @@ package protocol InputMonitorSession: AnyObject, Sendable {
     var inputDevice: AudioInputDevice { get }
     /// Hardware output device currently receiving the monitored audio.
     var outputDevice: AudioOutputDevice { get }
+    /// Resolution details describing the active output device and whether startup fell back
+    /// from an unavailable explicit UID to the system default device.
+    var outputDeviceResolution: AudioOutputDeviceResolution { get }
     /// Requested I/O buffer size preset for this session.
     var requestedBufferSize: InputMonitorBufferSize { get }
     /// Actual Core Audio I/O buffer size in frames applied to the device (after range clamping).
@@ -156,6 +159,10 @@ package protocol InputMonitorSession: AnyObject, Sendable {
 }
 
 extension InputMonitorSession {
+    package var outputDeviceResolution: AudioOutputDeviceResolution {
+        AudioOutputDeviceResolution(device: outputDevice)
+    }
+
     package var levelSnapshot: InputMonitorLevelSnapshot {
         .silent
     }
@@ -174,6 +181,30 @@ package protocol InputMonitorBackend: Sendable {
         bufferSize: InputMonitorBufferSize,
         controlStore: InputMonitorControlStore
     ) throws -> any InputMonitorSession
+
+    /// Starts a live hardware input monitoring session routing `inputDevice` to the output device
+    /// resolved from `outputDeviceSelection` with `bufferSize` and lock-free parameter updates.
+    func startSession(
+        inputDevice: AudioInputDevice,
+        bufferSize: InputMonitorBufferSize,
+        controlStore: InputMonitorControlStore,
+        outputDeviceSelection: AudioOutputDeviceSelection
+    ) throws -> any InputMonitorSession
+}
+
+extension InputMonitorBackend {
+    package func startSession(
+        inputDevice: AudioInputDevice,
+        bufferSize: InputMonitorBufferSize,
+        controlStore: InputMonitorControlStore,
+        outputDeviceSelection: AudioOutputDeviceSelection
+    ) throws -> any InputMonitorSession {
+        try startSession(
+            inputDevice: inputDevice,
+            bufferSize: bufferSize,
+            controlStore: controlStore
+        )
+    }
 }
 
 /// Real-time render context passed as `inClientData` to `inputMonitorIOProc`.
@@ -286,6 +317,7 @@ internal enum InputMonitorHALLatencyTopology: Equatable, Sendable {
 /// Used exclusively on non-real-time setup and teardown paths; the real-time IOProc
 /// (`inputMonitorIOProc`) remains zero-allocation, zero-lock, and zero-ARC.
 internal struct CoreAudioInputMonitorHAL: Sendable {
+    let outputDevices: @Sendable () throws -> [AudioOutputDevice]
     let isDeviceAlive: @Sendable (AudioDeviceID) -> Bool
     let defaultOutputDevice: @Sendable () throws -> AudioOutputDevice
     let streamConfigurationChannelCounts: @Sendable (AudioDeviceID, AudioObjectPropertyScope) -> [Int]
@@ -306,6 +338,7 @@ internal struct CoreAudioInputMonitorHAL: Sendable {
     let stopDevice: @Sendable (AudioDeviceID, AudioDeviceIOProcID) -> OSStatus
 
     static let live = CoreAudioInputMonitorHAL(
+        outputDevices: { try AudioOutputDeviceCatalog.fetchOutputDevices() },
         isDeviceAlive: { CoreAudioHAL.isDeviceAlive($0) },
         defaultOutputDevice: { try CoreAudioHAL.defaultOutputDevice() },
         streamConfigurationChannelCounts: { CoreAudioHAL.streamConfigurationChannelCounts(for: $0, scope: $1) },
@@ -361,19 +394,31 @@ package final class CoreAudioInputMonitorBackend: InputMonitorBackend, Sendable 
         bufferSize: InputMonitorBufferSize,
         controlStore: InputMonitorControlStore
     ) throws -> any InputMonitorSession {
+        try startSession(
+            inputDevice: inputDevice,
+            bufferSize: bufferSize,
+            controlStore: controlStore,
+            outputDeviceSelection: .systemDefault
+        )
+    }
+
+    package func startSession(
+        inputDevice: AudioInputDevice,
+        bufferSize: InputMonitorBufferSize,
+        controlStore: InputMonitorControlStore,
+        outputDeviceSelection: AudioOutputDeviceSelection
+    ) throws -> any InputMonitorSession {
         guard hal.isDeviceAlive(inputDevice.id) else {
             throw InputMonitorError.inputDeviceUnavailable(name: inputDevice.name)
         }
 
-        let baseOutputDevice: AudioOutputDevice
+        let outputResolution: AudioOutputDeviceResolution
         do {
-            baseOutputDevice = try hal.defaultOutputDevice()
+            outputResolution = try resolveOutputDevice(for: outputDeviceSelection)
         } catch {
             throw InputMonitorError.wrap(error)
         }
-        guard hal.isDeviceAlive(baseOutputDevice.id) else {
-            throw InputMonitorError.outputDeviceUnavailable(name: baseOutputDevice.name)
-        }
+        let baseOutputDevice = outputResolution.device
 
         let inputDeviceBufferChannelCounts = hal.streamConfigurationChannelCounts(
             inputDevice.id,
@@ -566,13 +611,20 @@ package final class CoreAudioInputMonitorBackend: InputMonitorBackend, Sendable 
                     id: baseOutputDevice.id,
                     uid: baseOutputDevice.uid,
                     name: baseOutputDevice.name,
+                    outputChannelCount: baseOutputDevice.outputChannelCount,
                     sampleRate: resolvedSampleRate,
-                    transportType: baseOutputDevice.transportType
+                    transportType: baseOutputDevice.transportType,
+                    isDefault: baseOutputDevice.isDefault
+                )
+                let resolvedOutput = AudioOutputDeviceResolution(
+                    device: resolvedOutputDevice,
+                    didFallbackToSystemDefault: outputResolution.didFallbackToSystemDefault,
+                    unavailableDeviceUID: outputResolution.unavailableDeviceUID
                 )
 
                 return CoreAudioInputMonitorSession(
                     inputDevice: resolvedInputDevice,
-                    outputDevice: resolvedOutputDevice,
+                    outputDeviceResolution: resolvedOutput,
                     requestedBufferSize: bufferSize,
                     actualBufferFrameSize: actualBufferFrameSize,
                     halTopology: halTopology,
@@ -589,6 +641,47 @@ package final class CoreAudioInputMonitorBackend: InputMonitorBackend, Sendable 
                 rollback()
                 throw InputMonitorError.wrap(error)
             }
+        }
+    }
+
+    internal func resolveOutputDevice(
+        for selection: AudioOutputDeviceSelection
+    ) throws -> AudioOutputDeviceResolution {
+        switch selection {
+        case .systemDefault:
+            let defaultDevice = try hal.defaultOutputDevice()
+            guard hal.isDeviceAlive(defaultDevice.id) else {
+                throw InputMonitorError.outputDeviceUnavailable(name: defaultDevice.name)
+            }
+            return AudioOutputDeviceResolution(
+                device: defaultDevice,
+                didFallbackToSystemDefault: false,
+                unavailableDeviceUID: nil
+            )
+
+        case .device(let rawUID):
+            let trimmedUID = rawUID.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedUID.isEmpty {
+                let availableDevices = try hal.outputDevices()
+                if let matched = availableDevices.first(where: { $0.uid == trimmedUID }),
+                    hal.isDeviceAlive(matched.id)
+                {
+                    return AudioOutputDeviceResolution(
+                        device: matched,
+                        didFallbackToSystemDefault: false,
+                        unavailableDeviceUID: nil
+                    )
+                }
+            }
+            let fallbackDefault = try hal.defaultOutputDevice()
+            guard hal.isDeviceAlive(fallbackDefault.id) else {
+                throw InputMonitorError.outputDeviceUnavailable(name: fallbackDefault.name)
+            }
+            return AudioOutputDeviceResolution(
+                device: fallbackDefault,
+                didFallbackToSystemDefault: true,
+                unavailableDeviceUID: trimmedUID.isEmpty ? nil : trimmedUID
+            )
         }
     }
 
@@ -692,7 +785,8 @@ package final class CoreAudioInputMonitorBackend: InputMonitorBackend, Sendable 
 /// destruction -> render context deallocation).
 package final class CoreAudioInputMonitorSession: InputMonitorSession, @unchecked Sendable {
     package let inputDevice: AudioInputDevice
-    package let outputDevice: AudioOutputDevice
+    package let outputDeviceResolution: AudioOutputDeviceResolution
+    package var outputDevice: AudioOutputDevice { outputDeviceResolution.device }
     package let requestedBufferSize: InputMonitorBufferSize
     package let actualBufferFrameSize: UInt32
 
@@ -715,7 +809,7 @@ package final class CoreAudioInputMonitorSession: InputMonitorSession, @unchecke
 
     internal init(
         inputDevice: AudioInputDevice,
-        outputDevice: AudioOutputDevice,
+        outputDeviceResolution: AudioOutputDeviceResolution,
         requestedBufferSize: InputMonitorBufferSize,
         actualBufferFrameSize: UInt32,
         halTopology: InputMonitorHALLatencyTopology,
@@ -729,7 +823,7 @@ package final class CoreAudioInputMonitorSession: InputMonitorSession, @unchecke
         hal: CoreAudioInputMonitorHAL = .live
     ) {
         self.inputDevice = inputDevice
-        self.outputDevice = outputDevice
+        self.outputDeviceResolution = outputDeviceResolution
         self.requestedBufferSize = requestedBufferSize
         self.actualBufferFrameSize = actualBufferFrameSize
         self.halTopology = halTopology

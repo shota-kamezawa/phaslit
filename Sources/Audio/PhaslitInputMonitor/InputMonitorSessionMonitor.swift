@@ -33,6 +33,28 @@ package protocol InputMonitorSessionMonitorFactory: Sendable {
         outputDevice: AudioOutputDevice,
         onEvent: @escaping @Sendable (InputMonitorSessionMonitorEvent) -> Void
     ) -> any InputMonitorSessionMonitoring
+
+    func startMonitoring(
+        inputDevice: AudioInputDevice,
+        outputDevice: AudioOutputDevice,
+        followDefaultOutputDevice: Bool,
+        onEvent: @escaping @Sendable (InputMonitorSessionMonitorEvent) -> Void
+    ) -> any InputMonitorSessionMonitoring
+}
+
+extension InputMonitorSessionMonitorFactory {
+    package func startMonitoring(
+        inputDevice: AudioInputDevice,
+        outputDevice: AudioOutputDevice,
+        followDefaultOutputDevice: Bool,
+        onEvent: @escaping @Sendable (InputMonitorSessionMonitorEvent) -> Void
+    ) -> any InputMonitorSessionMonitoring {
+        startMonitoring(
+            inputDevice: inputDevice,
+            outputDevice: outputDevice,
+            onEvent: onEvent
+        )
+    }
 }
 
 /// No-op monitor factory used when testing with custom mock backends that do not attach to live Core Audio HAL.
@@ -42,6 +64,15 @@ package final class NoOpInputMonitorSessionMonitorFactory: InputMonitorSessionMo
     package func startMonitoring(
         inputDevice: AudioInputDevice,
         outputDevice: AudioOutputDevice,
+        onEvent: @escaping @Sendable (InputMonitorSessionMonitorEvent) -> Void
+    ) -> any InputMonitorSessionMonitoring {
+        NoOpInputMonitorSessionMonitor()
+    }
+
+    package func startMonitoring(
+        inputDevice: AudioInputDevice,
+        outputDevice: AudioOutputDevice,
+        followDefaultOutputDevice: Bool,
         onEvent: @escaping @Sendable (InputMonitorSessionMonitorEvent) -> Void
     ) -> any InputMonitorSessionMonitoring {
         NoOpInputMonitorSessionMonitor()
@@ -94,9 +125,24 @@ package final class CoreAudioInputMonitorSessionMonitorFactory: InputMonitorSess
         outputDevice: AudioOutputDevice,
         onEvent: @escaping @Sendable (InputMonitorSessionMonitorEvent) -> Void
     ) -> any InputMonitorSessionMonitoring {
+        startMonitoring(
+            inputDevice: inputDevice,
+            outputDevice: outputDevice,
+            followDefaultOutputDevice: true,
+            onEvent: onEvent
+        )
+    }
+
+    package func startMonitoring(
+        inputDevice: AudioInputDevice,
+        outputDevice: AudioOutputDevice,
+        followDefaultOutputDevice: Bool,
+        onEvent: @escaping @Sendable (InputMonitorSessionMonitorEvent) -> Void
+    ) -> any InputMonitorSessionMonitoring {
         let monitor = CoreAudioInputMonitorSessionMonitor(
             inputDevice: inputDevice,
             outputDevice: outputDevice,
+            followDefaultOutputDevice: followDefaultOutputDevice,
             inputDeviceObserverFactory: inputDeviceObserverFactory,
             listenerBackend: listenerBackend,
             deviceQuery: deviceQuery,
@@ -112,6 +158,7 @@ package final class CoreAudioInputMonitorSessionMonitorFactory: InputMonitorSess
 internal final class CoreAudioInputMonitorSessionMonitor: InputMonitorSessionMonitoring, @unchecked Sendable {
     private let inputDevice: AudioInputDevice
     private let outputDevice: AudioOutputDevice
+    private let followDefaultOutputDevice: Bool
     private let isSharedFullDuplexDevice: Bool
     private let inputDeviceObserverFactory: any AudioInputDeviceObserverFactory
     private let listenerBackend: any HALPropertyListenerBackend
@@ -130,6 +177,7 @@ internal final class CoreAudioInputMonitorSessionMonitor: InputMonitorSessionMon
     init(
         inputDevice: AudioInputDevice,
         outputDevice: AudioOutputDevice,
+        followDefaultOutputDevice: Bool = true,
         inputDeviceObserverFactory: any AudioInputDeviceObserverFactory = CoreAudioInputDeviceObserverFactory(),
         listenerBackend: any HALPropertyListenerBackend = LiveHALPropertyListenerBackend(),
         deviceQuery: CoreAudioMonitorDeviceQuery = .live,
@@ -140,6 +188,7 @@ internal final class CoreAudioInputMonitorSessionMonitor: InputMonitorSessionMon
     ) {
         self.inputDevice = inputDevice
         self.outputDevice = outputDevice
+        self.followDefaultOutputDevice = followDefaultOutputDevice
         self.isSharedFullDuplexDevice = inputDevice.id == outputDevice.id
         self.inputDeviceObserverFactory = inputDeviceObserverFactory
         self.listenerBackend = listenerBackend
@@ -167,13 +216,16 @@ internal final class CoreAudioInputMonitorSessionMonitor: InputMonitorSessionMon
 
         // 1. System default output device changes (triggers reconfiguration including
         //    single-device <-> Private Aggregate Device topology switching).
-        registerListener(
-            objectID: AudioObjectID(kAudioObjectSystemObject),
-            selector: kAudioHardwarePropertyDefaultOutputDevice,
-            scope: kAudioObjectPropertyScopeGlobal,
-            into: &tokens
-        ) { [weak self] in
-            self?.emit(.defaultOutputDeviceChanged)
+        //    Only observed when following the system default output device.
+        if followDefaultOutputDevice {
+            registerListener(
+                objectID: AudioObjectID(kAudioObjectSystemObject),
+                selector: kAudioHardwarePropertyDefaultOutputDevice,
+                scope: kAudioObjectPropertyScopeGlobal,
+                into: &tokens
+            ) { [weak self] in
+                self?.emit(.defaultOutputDeviceChanged)
+            }
         }
 
         // 2. Active input device liveness (unplug / invalidation -> safe stop).

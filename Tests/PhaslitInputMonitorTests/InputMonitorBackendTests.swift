@@ -315,7 +315,7 @@ struct InputMonitorBackendTests {
 
         let session = CoreAudioInputMonitorSession(
             inputDevice: inputDevice,
-            outputDevice: outputDevice,
+            outputDeviceResolution: AudioOutputDeviceResolution(device: outputDevice),
             requestedBufferSize: .frames128,
             actualBufferFrameSize: 128,
             halTopology: topology,
@@ -811,9 +811,286 @@ struct InputMonitorBackendTests {
             )
         }
     }
+
+    @Test("Explicit output device selection switches between single-device direct and Private Aggregate topologies")
+    func explicitOutputSelectionTopologyBranching() throws {
+        let scarlettInput = AudioInputDevice(
+            id: 101,
+            uid: "Scarlett-2i2",
+            name: "Scarlett 2i2",
+            inputChannelCount: 2,
+            sampleRate: 48_000,
+            transportType: .usb
+        )
+        let scarlettOutput = AudioOutputDevice(
+            id: 101,
+            uid: "Scarlett-2i2",
+            name: "Scarlett 2i2",
+            outputChannelCount: 2,
+            sampleRate: 48_000,
+            transportType: .usb,
+            isDefault: false
+        )
+        let speakers = AudioOutputDevice(
+            id: 202,
+            uid: "BuiltInSpeakers",
+            name: "Built-in Speakers",
+            outputChannelCount: 2,
+            sampleRate: 48_000,
+            transportType: .builtIn,
+            isDefault: true
+        )
+        let usbDAC = AudioOutputDevice(
+            id: 203,
+            uid: "USB-DAC-Out",
+            name: "USB DAC",
+            outputChannelCount: 2,
+            sampleRate: 96_000,
+            transportType: .usb,
+            isDefault: false
+        )
+
+        // Case 1: Default output is Speakers, but explicit selection matches input device (Scarlett)
+        // -> single full-duplex direct path without Aggregate Device.
+        do {
+            let state = MockInputMonitorHALState()
+            state.availableOutputs = [speakers, scarlettOutput, usbDAC]
+            state.defaultOutput = speakers
+            state.aliveIDs = [101, 202, 203]
+            state.inputChannels[101] = [2]
+            state.outputChannels[101] = [2]
+            state.inputStreamIDs[101] = [501]
+            state.outputStreamIDs[101] = [502]
+            state.streamFormats[501] = MockInputMonitorHALState.makeASBD(rate: 48_000, channels: 2)
+            state.streamFormats[502] = MockInputMonitorHALState.makeASBD(rate: 48_000, channels: 2)
+            state.settableBufferDevices = [101]
+            state.setBufferReturn = 64
+
+            let backend = CoreAudioInputMonitorBackend(hal: state.hal)
+            let session = try backend.startSession(
+                inputDevice: scarlettInput,
+                bufferSize: .frames64,
+                controlStore: InputMonitorControlStore(),
+                outputDeviceSelection: .device(uid: "Scarlett-2i2")
+            )
+
+            #expect(!session.isAggregateDevice)
+            #expect(session.outputDevice.id == 101)
+            #expect(session.outputDevice.uid == "Scarlett-2i2")
+            #expect(session.outputDevice.outputChannelCount == 2)
+            #expect(!session.outputDeviceResolution.didFallbackToSystemDefault)
+            #expect(session.outputDeviceResolution.unavailableDeviceUID == nil)
+            #expect(session.actualBufferFrameSize == 64)
+            #expect(state.events == ["createIOProc:101", "startDevice:101"])
+            let metrics = try #require(session.latencyMetrics)
+            #expect(!metrics.isAggregateDevice)
+            session.teardown()
+        }
+
+        // Case 2: Explicit selection targets a distinct non-default device (USB DAC)
+        // -> creates Private Aggregate Device with USB DAC as clock master and applies buffer size.
+        do {
+            let state = MockInputMonitorHALState()
+            state.availableOutputs = [speakers, scarlettOutput, usbDAC]
+            state.defaultOutput = speakers
+            state.aliveIDs = [101, 202, 203, 300]
+            state.inputChannels[101] = [2]
+            state.inputChannels[300] = [2]
+            state.outputChannels[203] = [2]
+            state.outputChannels[300] = [2]
+            state.deviceInputFormats[300] = MockInputMonitorHALState.makeASBD(rate: 96_000, channels: 2)
+            state.deviceOutputFormats[300] = MockInputMonitorHALState.makeASBD(rate: 96_000, channels: 2)
+            state.settableBufferDevices = [300]
+            state.setBufferReturn = 256
+
+            let backend = CoreAudioInputMonitorBackend(hal: state.hal)
+            let session = try backend.startSession(
+                inputDevice: scarlettInput,
+                bufferSize: .frames256,
+                controlStore: InputMonitorControlStore(),
+                outputDeviceSelection: .device(uid: "USB-DAC-Out")
+            )
+
+            #expect(session.isAggregateDevice)
+            #expect(session.outputDevice.id == 203)
+            #expect(session.outputDevice.uid == "USB-DAC-Out")
+            #expect(session.outputDevice.sampleRate == 96_000)
+            #expect(!session.outputDeviceResolution.didFallbackToSystemDefault)
+            #expect(session.outputDeviceResolution.unavailableDeviceUID == nil)
+            #expect(session.actualBufferFrameSize == 256)
+            #expect(state.events == ["createAggregate", "createIOProc:300", "startDevice:300"])
+            let description = try #require(state.lastAggregateDescription)
+            #expect(description[kAudioAggregateDeviceMainSubDeviceKey as String] as? String == "USB-DAC-Out")
+            #expect(description[kAudioAggregateDeviceClockDeviceKey as String] as? String == "USB-DAC-Out")
+            let subDevices = try #require(
+                description[kAudioAggregateDeviceSubDeviceListKey as String] as? [[String: Any]]
+            )
+            let outputSubDevice = try #require(
+                subDevices.first(where: { ($0[kAudioSubDeviceUIDKey as String] as? String) == "USB-DAC-Out" })
+            )
+            let inputSubDevice = try #require(
+                subDevices.first(where: { ($0[kAudioSubDeviceUIDKey as String] as? String) == "Scarlett-2i2" })
+            )
+            #expect(outputSubDevice[kAudioSubDeviceDriftCompensationKey as String] as? Bool == false)
+            #expect(inputSubDevice[kAudioSubDeviceDriftCompensationKey as String] as? Bool == true)
+            let metrics = try #require(session.latencyMetrics)
+            #expect(metrics.isAggregateDevice)
+            #expect(metrics.sampleRate == 96_000)
+            session.teardown()
+        }
+    }
+
+    @Test("Falls back to system default output when explicit UID is missing, dead, or whitespace-only")
+    func explicitOutputSelectionFallbackToSystemDefault() throws {
+        let inputDevice = AudioInputDevice(
+            id: 101,
+            uid: "Scarlett-2i2",
+            name: "Scarlett 2i2",
+            inputChannelCount: 2,
+            sampleRate: 48_000,
+            transportType: .usb
+        )
+        let speakers = AudioOutputDevice(
+            id: 202,
+            uid: "BuiltInSpeakers",
+            name: "Built-in Speakers",
+            outputChannelCount: 2,
+            sampleRate: 48_000,
+            transportType: .builtIn,
+            isDefault: true
+        )
+        let deadDAC = AudioOutputDevice(
+            id: 203,
+            uid: "Dead-USB-DAC",
+            name: "Dead USB DAC",
+            outputChannelCount: 2,
+            sampleRate: 48_000,
+            transportType: .usb,
+            isDefault: false
+        )
+
+        func makeReadyState() -> MockInputMonitorHALState {
+            let state = MockInputMonitorHALState()
+            state.availableOutputs = [speakers, deadDAC]
+            state.defaultOutput = speakers
+            state.aliveIDs = [101, 202, 300]
+            state.inputChannels[101] = [2]
+            state.inputChannels[300] = [2]
+            state.outputChannels[202] = [2]
+            state.outputChannels[300] = [2]
+            state.deviceInputFormats[300] = MockInputMonitorHALState.makeASBD(rate: 48_000, channels: 2)
+            state.deviceOutputFormats[300] = MockInputMonitorHALState.makeASBD(rate: 48_000, channels: 2)
+            return state
+        }
+
+        // 1. Missing UID -> falls back to system default with unavailableDeviceUID preserved.
+        do {
+            let state = makeReadyState()
+            let session = try CoreAudioInputMonitorBackend(hal: state.hal).startSession(
+                inputDevice: inputDevice,
+                bufferSize: .frames128,
+                controlStore: InputMonitorControlStore(),
+                outputDeviceSelection: .device(uid: "Missing-DAC")
+            )
+            #expect(session.outputDevice.uid == speakers.uid)
+            #expect(session.outputDeviceResolution.didFallbackToSystemDefault)
+            #expect(session.outputDeviceResolution.unavailableDeviceUID == "Missing-DAC")
+            session.teardown()
+        }
+
+        // 2. Listed but dead device -> falls back to system default.
+        do {
+            let state = makeReadyState()
+            let session = try CoreAudioInputMonitorBackend(hal: state.hal).startSession(
+                inputDevice: inputDevice,
+                bufferSize: .frames128,
+                controlStore: InputMonitorControlStore(),
+                outputDeviceSelection: .device(uid: "Dead-USB-DAC")
+            )
+            #expect(session.outputDevice.uid == speakers.uid)
+            #expect(session.outputDeviceResolution.didFallbackToSystemDefault)
+            #expect(session.outputDeviceResolution.unavailableDeviceUID == "Dead-USB-DAC")
+            session.teardown()
+        }
+
+        // 3. Whitespace-only UID -> falls back with nil unavailableDeviceUID.
+        do {
+            let state = makeReadyState()
+            let session = try CoreAudioInputMonitorBackend(hal: state.hal).startSession(
+                inputDevice: inputDevice,
+                bufferSize: .frames128,
+                controlStore: InputMonitorControlStore(),
+                outputDeviceSelection: .device(uid: "   ")
+            )
+            #expect(session.outputDevice.uid == speakers.uid)
+            #expect(session.outputDeviceResolution.didFallbackToSystemDefault)
+            #expect(session.outputDeviceResolution.unavailableDeviceUID == nil)
+            session.teardown()
+        }
+
+        // 4. Fallback system default is also dead -> throws outputDeviceUnavailable.
+        do {
+            let state = makeReadyState()
+            state.aliveIDs = [101]
+            #expect(throws: InputMonitorError.outputDeviceUnavailable(name: "Built-in Speakers")) {
+                _ = try CoreAudioInputMonitorBackend(hal: state.hal).startSession(
+                    inputDevice: inputDevice,
+                    bufferSize: .frames128,
+                    controlStore: InputMonitorControlStore(),
+                    outputDeviceSelection: .device(uid: "Missing-DAC")
+                )
+            }
+        }
+
+        // 5. outputDevices() error is wrapped and propagated as InputMonitorError.
+        do {
+            let state = makeReadyState()
+            state.outputDevicesError = AudioCaptureError.devicePropertyUnavailable(
+                property: "outputDevices",
+                status: -50
+            )
+            #expect(throws: InputMonitorError.self) {
+                _ = try CoreAudioInputMonitorBackend(hal: state.hal).startSession(
+                    inputDevice: inputDevice,
+                    bufferSize: .frames128,
+                    controlStore: InputMonitorControlStore(),
+                    outputDeviceSelection: .device(uid: "USB-DAC-Out")
+                )
+            }
+        }
+
+        // 6. Failure after Private Aggregate creation for explicit output rolls back in reverse order.
+        do {
+            let usbDAC = AudioOutputDevice(
+                id: 204,
+                uid: "USB-DAC-Out",
+                name: "USB DAC",
+                outputChannelCount: 2,
+                sampleRate: 48_000,
+                transportType: .usb,
+                isDefault: false
+            )
+            let state = makeReadyState()
+            state.availableOutputs = [speakers, usbDAC]
+            state.aliveIDs = [101, 202, 204, 300]
+            state.outputChannels[204] = [2]
+            state.createIOProcStatus = -50
+            #expect(throws: InputMonitorError.ioProcCreationFailed(status: -50)) {
+                _ = try CoreAudioInputMonitorBackend(hal: state.hal).startSession(
+                    inputDevice: inputDevice,
+                    bufferSize: .frames128,
+                    controlStore: InputMonitorControlStore(),
+                    outputDeviceSelection: .device(uid: "USB-DAC-Out")
+                )
+            }
+            #expect(state.events == ["createAggregate", "createIOProc:300", "destroyAggregate:300"])
+        }
+    }
 }
 
 private final class MockInputMonitorHALState: @unchecked Sendable {
+    var availableOutputs: [AudioOutputDevice] = []
+    var outputDevicesError: Error?
     var aliveIDs: Set<AudioDeviceID> = []
     var defaultOutput = AudioOutputDevice(id: 202, uid: "OutUID", name: "Speakers", sampleRate: 48_000)
     var defaultOutputError: Error?
@@ -830,6 +1107,7 @@ private final class MockInputMonitorHALState: @unchecked Sendable {
     var deviceInputFormats: [AudioDeviceID: AudioStreamBasicDescription] = [:]
     var deviceOutputFormats: [AudioDeviceID: AudioStreamBasicDescription] = [:]
     var createAggregateResult: (OSStatus, AudioDeviceID) = (noErr, 300)
+    var lastAggregateDescription: [String: Any]?
     var createIOProcStatus: OSStatus = noErr
     var startDeviceStatus: OSStatus = noErr
     var events: [String] = []
@@ -850,6 +1128,12 @@ private final class MockInputMonitorHALState: @unchecked Sendable {
 
     var hal: CoreAudioInputMonitorHAL {
         CoreAudioInputMonitorHAL(
+            outputDevices: {
+                if let error = self.outputDevicesError {
+                    throw error
+                }
+                return self.availableOutputs
+            },
             isDeviceAlive: { self.aliveIDs.contains($0) },
             defaultOutputDevice: {
                 if let error = self.defaultOutputError {
@@ -901,8 +1185,9 @@ private final class MockInputMonitorHALState: @unchecked Sendable {
                     outputStreamLatency: 12
                 )
             },
-            createAggregateDevice: { _ in
+            createAggregateDevice: { description in
                 self.events.append("createAggregate")
+                self.lastAggregateDescription = description as? [String: Any]
                 return self.createAggregateResult
             },
             destroyAggregateDevice: { deviceID in

@@ -949,6 +949,529 @@ struct InputMonitorAudioEngineTests {
         engine.stop()
     }
 
+    @Test("Switches explicit output device while running, preserves parameters and buffer size, and switches topology")
+    func explicitOutputDeviceSelectionSwitchingPreservesParametersAndTopology() throws {
+        let scarlettIn = Self.makeInputDevice(id: 10, uid: "Scarlett-2i2", name: "Scarlett 2i2", isDefault: true)
+        let speakers = AudioOutputDevice(id: 20, uid: "BuiltInSpeakers", name: "Speakers", sampleRate: 48_000)
+        let scarlettOut = AudioOutputDevice(id: 10, uid: "Scarlett-2i2", name: "Scarlett 2i2", sampleRate: 48_000)
+        let usbDAC = AudioOutputDevice(id: 30, uid: "USB-DAC", name: "USB DAC", sampleRate: 96_000)
+
+        let backend = MockInputMonitorBackend(outputDevice: speakers)
+        backend.availableOutputDevices = [speakers, scarlettOut, usbDAC]
+        let monitorFactory = MockInputMonitorSessionMonitorFactory()
+        let engine = InputMonitorAudioEngine(
+            backend: backend,
+            permissionChecker: MockMicrophonePermissionChecker(status: .authorized),
+            deviceCatalog: MockInputDeviceCatalog(devices: [scarlettIn], defaultDevice: scarlettIn),
+            bufferSize: .frames256,
+            monitorFactory: monitorFactory,
+            reconfigurationDebounceInterval: 0,
+            reconfigurationRetryDelay: 0
+        )
+
+        // Default selection is .systemDefault.
+        #expect(engine.outputDeviceSelection == .systemDefault)
+
+        // Setting selection while stopped stores it without starting a session.
+        engine.setOutputDeviceSelection(.device(uid: scarlettOut.uid))
+        engine.setOutputDeviceSelection(.device(uid: scarlettOut.uid))  // no-op
+        #expect(engine.outputDeviceSelection == .device(uid: scarlettOut.uid))
+        #expect(backend.createdSessions.isEmpty)
+
+        // Configure non-default gain, routing, and mute before starting.
+        engine.setGain(1.4)
+        engine.setChannelRouting(.ch1And2Stereo)
+        engine.setMuted(true)
+
+        // Start with pinned Scarlett output -> single full-duplex direct path, monitor does NOT follow default.
+        let startedOutput = try engine.start(inputDevice: scarlettIn)
+        #expect(startedOutput == scarlettOut)
+        #expect(!engine.isUsingAggregateDevice)
+        #expect(engine.bufferSize == .frames256)
+        #expect(backend.recordedOutputSelections == [.device(uid: scarlettOut.uid)])
+        #expect(monitorFactory.monitors.count == 1)
+        #expect(monitorFactory.monitors[0].followDefaultOutputDevice == false)
+
+        // Switch while running to distinct USB DAC -> Private Aggregate topology with all parameters preserved.
+        let switchedToDAC = DispatchSemaphore(value: 0)
+        let recorder = InputMonitorEventRecorder()
+        engine.setEventHandler { event in
+            recorder.record(event)
+            if case .reconfigured = event {
+                switchedToDAC.signal()
+            }
+        }
+        engine.setOutputDeviceSelection(.device(uid: usbDAC.uid))
+
+        #expect(switchedToDAC.wait(timeout: .now() + 2.0) == .success)
+        #expect(engine.outputDeviceSelection == .device(uid: usbDAC.uid))
+        #expect(engine.state == .running(inputDevice: scarlettIn, outputDevice: usbDAC, bufferSize: .frames256))
+        #expect(engine.isUsingAggregateDevice)
+        #expect(engine.bufferSize == .frames256)
+        #expect(engine.parameters.gain == 1.4)
+        #expect(engine.parameters.channelRouting == .ch1And2Stereo)
+        #expect(engine.parameters.isMuted)
+        #expect(monitorFactory.monitors.count == 2)
+        #expect(monitorFactory.monitors[1].followDefaultOutputDevice == false)
+        #expect(
+            recorder.contains(
+                .reconfigured(
+                    reason: .outputDeviceSelectionChanged,
+                    inputDevice: scarlettIn,
+                    outputDevice: usbDAC,
+                    isAggregateDevice: true
+                )
+            )
+        )
+
+        // Switch back to .systemDefault -> monitor resumes following default output.
+        let switchedToDefault = DispatchSemaphore(value: 0)
+        engine.setEventHandler { event in
+            recorder.record(event)
+            if case .reconfigured = event {
+                switchedToDefault.signal()
+            }
+        }
+        engine.setOutputDeviceSelection(.systemDefault)
+
+        #expect(switchedToDefault.wait(timeout: .now() + 2.0) == .success)
+        #expect(engine.outputDeviceSelection == .systemDefault)
+        #expect(engine.state == .running(inputDevice: scarlettIn, outputDevice: speakers, bufferSize: .frames256))
+        #expect(monitorFactory.monitors.count == 3)
+        #expect(monitorFactory.monitors[2].followDefaultOutputDevice == true)
+        engine.stop()
+    }
+
+    @Test("Ignores OS default output changes while pinned to explicit device, but follows when systemDefault")
+    func pinnedOutputIgnoresDefaultOutputChanges() throws {
+        let guitar = Self.makeInputDevice(id: 10, uid: "Scarlett-2i2", name: "Scarlett 2i2", isDefault: true)
+        let speakers = AudioOutputDevice(id: 20, uid: "BuiltInSpeakers", name: "Speakers", sampleRate: 48_000)
+        let usbDAC = AudioOutputDevice(id: 30, uid: "USB-DAC", name: "USB DAC", sampleRate: 48_000)
+
+        let backend = MockInputMonitorBackend(outputDevice: speakers)
+        backend.availableOutputDevices = [speakers, usbDAC]
+        let monitorFactory = MockInputMonitorSessionMonitorFactory()
+        let observedDefault = LockedBox<AudioOutputDevice?>(speakers)
+        let engine = InputMonitorAudioEngine(
+            backend: backend,
+            permissionChecker: MockMicrophonePermissionChecker(status: .authorized),
+            deviceCatalog: MockInputDeviceCatalog(devices: [guitar], defaultDevice: guitar),
+            outputDeviceSelection: .device(uid: usbDAC.uid),
+            monitorFactory: monitorFactory,
+            reconfigurationDebounceInterval: 0,
+            reconfigurationRetryDelay: 0,
+            currentOutputDeviceProvider: { observedDefault.value }
+        )
+
+        _ = try engine.start(inputDevice: guitar)
+        #expect(engine.state.activeOutputDevice == usbDAC)
+        #expect(monitorFactory.monitors[0].followDefaultOutputDevice == false)
+
+        // Even if a defaultOutputDeviceChanged event arrives, engine ignores it while pinned.
+        observedDefault.value = speakers
+        monitorFactory.monitors[0].emit(.defaultOutputDeviceChanged)
+        Thread.sleep(forTimeInterval: 0.05)
+        #expect(backend.createdSessions.count == 1)
+        #expect(engine.state.activeOutputDevice == usbDAC)
+        engine.stop()
+    }
+
+    @Test("Falls back to system default and emits notification when explicit output is missing on start or unplugged")
+    func explicitOutputFallbackOnStartAndUnplug() throws {
+        let guitar = Self.makeInputDevice(id: 10, uid: "Scarlett-2i2", name: "Scarlett 2i2", isDefault: true)
+        let speakers = AudioOutputDevice(id: 20, uid: "BuiltInSpeakers", name: "Speakers", sampleRate: 48_000)
+        let usbDAC = AudioOutputDevice(id: 30, uid: "USB-DAC", name: "USB DAC", sampleRate: 48_000)
+
+        let backend = MockInputMonitorBackend(outputDevice: speakers)
+        backend.availableOutputDevices = [speakers]
+        let monitorFactory = MockInputMonitorSessionMonitorFactory()
+        let engine = InputMonitorAudioEngine(
+            backend: backend,
+            permissionChecker: MockMicrophonePermissionChecker(status: .authorized),
+            deviceCatalog: MockInputDeviceCatalog(devices: [guitar], defaultDevice: guitar),
+            outputDeviceSelection: .device(uid: "Missing-DAC"),
+            monitorFactory: monitorFactory,
+            reconfigurationDebounceInterval: 0.02,
+            reconfigurationRetryDelay: 0
+        )
+
+        let recorder = InputMonitorEventRecorder()
+        engine.setEventHandler { event in
+            recorder.record(event)
+        }
+
+        // Case 1: Missing explicit output device on start -> auto fallback to system default + notification.
+        let startOutput = try engine.start(inputDevice: guitar)
+        #expect(startOutput == speakers)
+        #expect(engine.outputDeviceSelection == .systemDefault)
+        #expect(monitorFactory.monitors.count == 1)
+        #expect(monitorFactory.monitors[0].followDefaultOutputDevice == true)
+        #expect(
+            recorder.contains(
+                .outputDeviceFallbackToSystemDefault(
+                    unavailableDeviceUID: "Missing-DAC",
+                    fallbackDevice: speakers
+                )
+            )
+        )
+        engine.stop()
+
+        // Case 2: Pinned explicit output device is unplugged while running -> fallback to system default + notification.
+        backend.availableOutputDevices = [speakers, usbDAC]
+        engine.setOutputDeviceSelection(.device(uid: usbDAC.uid))
+        _ = try engine.start(inputDevice: guitar)
+        #expect(engine.outputDeviceSelection == .device(uid: usbDAC.uid))
+        #expect(engine.state.activeOutputDevice == usbDAC)
+        #expect(monitorFactory.monitors.last?.followDefaultOutputDevice == false)
+
+        let fallbackNotified = DispatchSemaphore(value: 0)
+        let unplugRecorder = InputMonitorEventRecorder()
+        engine.setEventHandler { event in
+            unplugRecorder.record(event)
+            if case .outputDeviceFallbackToSystemDefault = event {
+                fallbackNotified.signal()
+            }
+        }
+
+        // Remove USB DAC and fire disconnect + trailing sample-rate/config noise.
+        backend.availableOutputDevices = [speakers]
+        let activeMonitor = try #require(monitorFactory.monitors.last)
+        activeMonitor.emit(.outputDeviceDisconnected(deviceID: usbDAC.id))
+        activeMonitor.emit(.outputDeviceSampleRateChanged(deviceID: usbDAC.id, sampleRate: 44_100))
+        activeMonitor.emit(.outputDeviceConfigurationChanged(deviceID: usbDAC.id))
+
+        #expect(engine.outputDeviceSelection == .systemDefault)
+        #expect(fallbackNotified.wait(timeout: .now() + 2.0) == .success)
+        #expect(engine.state == .running(inputDevice: guitar, outputDevice: speakers, bufferSize: .frames128))
+        #expect(monitorFactory.monitors.last?.followDefaultOutputDevice == true)
+        let unplugEvents = unplugRecorder.events
+        let reconfiguredIndex = unplugEvents.firstIndex(
+            of: .reconfigured(
+                reason: .outputDeviceDisconnected,
+                inputDevice: guitar,
+                outputDevice: speakers,
+                isAggregateDevice: true
+            )
+        )
+        let fallbackIndex = unplugEvents.firstIndex(
+            of: .outputDeviceFallbackToSystemDefault(
+                unavailableDeviceUID: usbDAC.uid,
+                fallbackDevice: speakers
+            )
+        )
+        #expect(reconfiguredIndex != nil)
+        #expect(fallbackIndex != nil)
+        if let reconfiguredIndex, let fallbackIndex {
+            #expect(reconfiguredIndex < fallbackIndex)
+        }
+        #expect(
+            !unplugEvents.contains(where: { event in
+                if case .reconfigured(let reason, _, _, _) = event {
+                    return reason != .outputDeviceDisconnected
+                }
+                return false
+            })
+        )
+        engine.stop()
+    }
+
+    @Test("Switching to unavailable explicit UID while running falls back to system default in order")
+    func switchingToUnavailableExplicitOutputFallsBackInOrder() throws {
+        let guitar = Self.makeInputDevice(id: 10, uid: "Scarlett-2i2", name: "Scarlett 2i2", isDefault: true)
+        let speakers = AudioOutputDevice(id: 20, uid: "BuiltInSpeakers", name: "Speakers", sampleRate: 48_000)
+        let usbDAC = AudioOutputDevice(id: 30, uid: "USB-DAC", name: "USB DAC", sampleRate: 48_000)
+
+        let backend = MockInputMonitorBackend(outputDevice: speakers)
+        backend.availableOutputDevices = [speakers, usbDAC]
+        let monitorFactory = MockInputMonitorSessionMonitorFactory()
+        let engine = InputMonitorAudioEngine(
+            backend: backend,
+            permissionChecker: MockMicrophonePermissionChecker(status: .authorized),
+            deviceCatalog: MockInputDeviceCatalog(devices: [guitar], defaultDevice: guitar),
+            outputDeviceSelection: .device(uid: usbDAC.uid),
+            monitorFactory: monitorFactory,
+            reconfigurationDebounceInterval: 0,
+            reconfigurationRetryDelay: 0
+        )
+
+        _ = try engine.start(inputDevice: guitar)
+        #expect(engine.outputDeviceSelection == .device(uid: usbDAC.uid))
+        #expect(monitorFactory.monitors.last?.followDefaultOutputDevice == false)
+
+        let completed = DispatchSemaphore(value: 0)
+        let recorder = InputMonitorEventRecorder()
+        engine.setEventHandler { event in
+            recorder.record(event)
+            if case .stateChanged(.running) = event {
+                completed.signal()
+            }
+        }
+
+        engine.setOutputDeviceSelection(.device(uid: "Missing-DAC"))
+
+        #expect(completed.wait(timeout: .now() + 2.0) == .success)
+        #expect(engine.outputDeviceSelection == .systemDefault)
+        #expect(engine.state == .running(inputDevice: guitar, outputDevice: speakers, bufferSize: .frames128))
+        #expect(monitorFactory.monitors.last?.followDefaultOutputDevice == true)
+
+        let events = recorder.events
+        let reconfiguredIndex = events.firstIndex(
+            of: .reconfigured(
+                reason: .outputDeviceSelectionChanged,
+                inputDevice: guitar,
+                outputDevice: speakers,
+                isAggregateDevice: true
+            )
+        )
+        let fallbackIndex = events.firstIndex(
+            of: .outputDeviceFallbackToSystemDefault(
+                unavailableDeviceUID: "Missing-DAC",
+                fallbackDevice: speakers
+            )
+        )
+        let runningIndex = events.firstIndex(
+            of: .stateChanged(.running(inputDevice: guitar, outputDevice: speakers, bufferSize: .frames128))
+        )
+        #expect(reconfiguredIndex != nil)
+        #expect(fallbackIndex != nil)
+        #expect(runningIndex != nil)
+        if let reconfiguredIndex, let fallbackIndex, let runningIndex {
+            #expect(reconfiguredIndex < fallbackIndex)
+            #expect(fallbackIndex < runningIndex)
+        }
+        engine.stop()
+    }
+
+    @Test("Explicit selection during disconnect debounce supersedes fallback notice and pins new device")
+    func explicitSelectionDuringDisconnectDebounceSupersedesFallback() throws {
+        let guitar = Self.makeInputDevice(id: 10, uid: "Scarlett-2i2", name: "Scarlett 2i2", isDefault: true)
+        let speakers = AudioOutputDevice(id: 20, uid: "BuiltInSpeakers", name: "Speakers", sampleRate: 48_000)
+        let usbDAC = AudioOutputDevice(id: 30, uid: "USB-DAC", name: "USB DAC", sampleRate: 48_000)
+        let headphones = AudioOutputDevice(id: 40, uid: "Headphones", name: "Headphones", sampleRate: 48_000)
+
+        let backend = MockInputMonitorBackend(outputDevice: speakers)
+        backend.availableOutputDevices = [speakers, usbDAC, headphones]
+        let monitorFactory = MockInputMonitorSessionMonitorFactory()
+        let engine = InputMonitorAudioEngine(
+            backend: backend,
+            permissionChecker: MockMicrophonePermissionChecker(status: .authorized),
+            deviceCatalog: MockInputDeviceCatalog(devices: [guitar], defaultDevice: guitar),
+            outputDeviceSelection: .device(uid: usbDAC.uid),
+            monitorFactory: monitorFactory,
+            reconfigurationDebounceInterval: 0.04,
+            reconfigurationRetryDelay: 0
+        )
+
+        _ = try engine.start(inputDevice: guitar)
+
+        let recovered = DispatchSemaphore(value: 0)
+        let recorder = InputMonitorEventRecorder()
+        engine.setEventHandler { event in
+            recorder.record(event)
+            if case .stateChanged(.running) = event {
+                recovered.signal()
+            }
+        }
+
+        backend.availableOutputDevices = [speakers, headphones]
+        monitorFactory.monitors[0].emit(.outputDeviceDisconnected(deviceID: usbDAC.id))
+        engine.setOutputDeviceSelection(.device(uid: headphones.uid))
+
+        #expect(recovered.wait(timeout: .now() + 2.0) == .success)
+        #expect(engine.outputDeviceSelection == .device(uid: headphones.uid))
+        #expect(engine.state == .running(inputDevice: guitar, outputDevice: headphones, bufferSize: .frames128))
+        #expect(monitorFactory.monitors.map(\.followDefaultOutputDevice) == [false, false])
+        #expect(
+            !recorder.events.contains(where: { event in
+                if case .outputDeviceFallbackToSystemDefault = event {
+                    return true
+                }
+                return false
+            })
+        )
+        #expect(
+            recorder.contains(
+                .reconfigured(
+                    reason: .outputDeviceSelectionChanged,
+                    inputDevice: guitar,
+                    outputDevice: headphones,
+                    isAggregateDevice: true
+                )
+            )
+        )
+        engine.stop()
+    }
+
+    @Test("Disconnect fallback notice survives transient retryable recovery errors")
+    func disconnectFallbackNoticeSurvivesTransientRetry() throws {
+        let guitar = Self.makeInputDevice(id: 10, uid: "Scarlett-2i2", name: "Scarlett 2i2", isDefault: true)
+        let speakers = AudioOutputDevice(id: 20, uid: "BuiltInSpeakers", name: "Speakers", sampleRate: 48_000)
+        let usbDAC = AudioOutputDevice(id: 30, uid: "USB-DAC", name: "USB DAC", sampleRate: 48_000)
+
+        let backend = MockInputMonitorBackend(outputDevice: speakers)
+        backend.availableOutputDevices = [speakers, usbDAC]
+        let monitorFactory = MockInputMonitorSessionMonitorFactory()
+        let engine = InputMonitorAudioEngine(
+            backend: backend,
+            permissionChecker: MockMicrophonePermissionChecker(status: .authorized),
+            deviceCatalog: MockInputDeviceCatalog(devices: [guitar], defaultDevice: guitar),
+            outputDeviceSelection: .device(uid: usbDAC.uid),
+            monitorFactory: monitorFactory,
+            reconfigurationDebounceInterval: 0.02,
+            reconfigurationRetryDelay: 0.01,
+            maxReconfigurationRetries: 2
+        )
+
+        _ = try engine.start(inputDevice: guitar)
+
+        let recovered = DispatchSemaphore(value: 0)
+        let recorder = InputMonitorEventRecorder()
+        engine.setEventHandler { event in
+            recorder.record(event)
+            if case .stateChanged(.running) = event {
+                recovered.signal()
+            }
+        }
+
+        backend.availableOutputDevices = [speakers]
+        backend.queuedErrors = [.noDefaultOutputDevice]
+        monitorFactory.monitors[0].emit(.outputDeviceDisconnected(deviceID: usbDAC.id))
+
+        #expect(recovered.wait(timeout: .now() + 2.0) == .success)
+        #expect(backend.startAttemptCount == 3)
+        #expect(engine.outputDeviceSelection == .systemDefault)
+        #expect(engine.state == .running(inputDevice: guitar, outputDevice: speakers, bufferSize: .frames128))
+        #expect(monitorFactory.monitors.map(\.followDefaultOutputDevice) == [false, true])
+
+        let events = recorder.events
+        let reconfiguredIndex = events.firstIndex(
+            of: .reconfigured(
+                reason: .outputDeviceDisconnected,
+                inputDevice: guitar,
+                outputDevice: speakers,
+                isAggregateDevice: true
+            )
+        )
+        let fallbackIndex = events.firstIndex(
+            of: .outputDeviceFallbackToSystemDefault(
+                unavailableDeviceUID: usbDAC.uid,
+                fallbackDevice: speakers
+            )
+        )
+        #expect(reconfiguredIndex != nil)
+        #expect(fallbackIndex != nil)
+        if let reconfiguredIndex, let fallbackIndex {
+            #expect(reconfiguredIndex < fallbackIndex)
+        }
+        engine.stop()
+    }
+
+    @Test("Debounces rapid output device selection changes while running")
+    func debouncesRapidOutputDeviceSelectionChanges() throws {
+        let guitar = Self.makeInputDevice(id: 10, uid: "Scarlett-2i2", name: "Scarlett 2i2", isDefault: true)
+        let speakers = AudioOutputDevice(id: 20, uid: "BuiltInSpeakers", name: "Speakers", sampleRate: 48_000)
+        let usbDAC = AudioOutputDevice(id: 30, uid: "USB-DAC", name: "USB DAC", sampleRate: 48_000)
+        let headphones = AudioOutputDevice(id: 40, uid: "Headphones", name: "Headphones", sampleRate: 48_000)
+
+        let backend = MockInputMonitorBackend(outputDevice: speakers)
+        backend.availableOutputDevices = [speakers, usbDAC, headphones]
+        let monitorFactory = MockInputMonitorSessionMonitorFactory()
+        let engine = InputMonitorAudioEngine(
+            backend: backend,
+            permissionChecker: MockMicrophonePermissionChecker(status: .authorized),
+            deviceCatalog: MockInputDeviceCatalog(devices: [guitar], defaultDevice: guitar),
+            monitorFactory: monitorFactory,
+            reconfigurationDebounceInterval: 0.04,
+            reconfigurationRetryDelay: 0
+        )
+
+        _ = try engine.start(inputDevice: guitar)
+
+        let completed = DispatchSemaphore(value: 0)
+        engine.setEventHandler { event in
+            if case .stateChanged(.running) = event {
+                completed.signal()
+            }
+        }
+
+        engine.setOutputDeviceSelection(.device(uid: usbDAC.uid))
+        engine.setOutputDeviceSelection(.device(uid: headphones.uid))
+
+        #expect(completed.wait(timeout: .now() + 2.0) == .success)
+        #expect(backend.recordedOutputSelections == [.systemDefault, .device(uid: headphones.uid)])
+        #expect(backend.createdSessions.count == 2)
+        #expect(engine.outputDeviceSelection == .device(uid: headphones.uid))
+        #expect(engine.state == .running(inputDevice: guitar, outputDevice: headphones, bufferSize: .frames128))
+        engine.stop()
+    }
+
+    @Test("Reacts to active output sample rate changes while keeping explicit device pinned")
+    func reactsToActiveOutputSampleRateChangeWhilePinned() throws {
+        let guitar = Self.makeInputDevice(id: 10, uid: "Scarlett-2i2", name: "Scarlett 2i2", isDefault: true)
+        let speakers = AudioOutputDevice(id: 20, uid: "BuiltInSpeakers", name: "Speakers", sampleRate: 48_000)
+        let usbDAC48 = AudioOutputDevice(id: 30, uid: "USB-DAC", name: "USB DAC", sampleRate: 48_000)
+        let usbDAC96 = AudioOutputDevice(id: 30, uid: "USB-DAC", name: "USB DAC", sampleRate: 96_000)
+
+        let backend = MockInputMonitorBackend(outputDevice: speakers)
+        backend.availableOutputDevices = [speakers, usbDAC48]
+        let monitorFactory = MockInputMonitorSessionMonitorFactory()
+        let engine = InputMonitorAudioEngine(
+            backend: backend,
+            permissionChecker: MockMicrophonePermissionChecker(status: .authorized),
+            deviceCatalog: MockInputDeviceCatalog(devices: [guitar], defaultDevice: guitar),
+            outputDeviceSelection: .device(uid: usbDAC48.uid),
+            monitorFactory: monitorFactory,
+            reconfigurationDebounceInterval: 0,
+            reconfigurationRetryDelay: 0
+        )
+
+        _ = try engine.start(inputDevice: guitar)
+
+        let reconfigured = DispatchSemaphore(value: 0)
+        let recorder = InputMonitorEventRecorder()
+        engine.setEventHandler { event in
+            recorder.record(event)
+            if case .stateChanged(.running) = event {
+                reconfigured.signal()
+            }
+        }
+
+        backend.availableOutputDevices = [speakers, usbDAC96]
+        monitorFactory.monitors[0].emit(.outputDeviceSampleRateChanged(deviceID: usbDAC48.id, sampleRate: 96_000))
+
+        #expect(reconfigured.wait(timeout: .now() + 2.0) == .success)
+        #expect(engine.outputDeviceSelection == .device(uid: usbDAC48.uid))
+        #expect(engine.state == .running(inputDevice: guitar, outputDevice: usbDAC96, bufferSize: .frames128))
+        #expect(monitorFactory.monitors.map(\.followDefaultOutputDevice) == [false, false])
+        #expect(
+            recorder.contains(
+                .reconfigured(
+                    reason: .outputSampleRateChanged(previous: 48_000, current: 96_000),
+                    inputDevice: guitar,
+                    outputDevice: usbDAC96,
+                    isAggregateDevice: true
+                )
+            )
+        )
+        engine.stop()
+    }
+
+    @Test("Default protocol extensions preserve backward compatibility for minimal stubs")
+    func protocolDefaultsPreserveBackwardCompatibility() throws {
+        let inputDevice = Self.makeInputDevice(id: 10, uid: "Stub-In", name: "Stub In", isDefault: true)
+        let stubBackend = MinimalStubInputMonitorBackend()
+        let session = try stubBackend.startSession(
+            inputDevice: inputDevice,
+            bufferSize: .frames128,
+            controlStore: InputMonitorControlStore(),
+            outputDeviceSelection: .device(uid: "Ignored-UID")
+        )
+        #expect(session.outputDeviceResolution.device == session.outputDevice)
+        #expect(!session.outputDeviceResolution.didFallbackToSystemDefault)
+        #expect(session.outputDeviceResolution.unavailableDeviceUID == nil)
+        session.teardown()
+    }
+
     // MARK: - Helpers
 
     private static func makeInputDevice(
@@ -973,6 +1496,32 @@ struct InputMonitorAudioEngineTests {
 }
 
 // MARK: - Mocks
+
+private final class MinimalStubInputMonitorSession: InputMonitorSession, @unchecked Sendable {
+    let inputDevice: AudioInputDevice
+    let outputDevice = AudioOutputDevice(id: 1, uid: "Stub-Out", name: "Stub Out", sampleRate: 48_000)
+    let requestedBufferSize: InputMonitorBufferSize
+    let actualBufferFrameSize: UInt32
+    let isAggregateDevice = false
+
+    init(inputDevice: AudioInputDevice, bufferSize: InputMonitorBufferSize) {
+        self.inputDevice = inputDevice
+        self.requestedBufferSize = bufferSize
+        self.actualBufferFrameSize = bufferSize.rawValue
+    }
+
+    func teardown() {}
+}
+
+private final class MinimalStubInputMonitorBackend: InputMonitorBackend, @unchecked Sendable {
+    func startSession(
+        inputDevice: AudioInputDevice,
+        bufferSize: InputMonitorBufferSize,
+        controlStore: InputMonitorControlStore
+    ) throws -> any InputMonitorSession {
+        MinimalStubInputMonitorSession(inputDevice: inputDevice, bufferSize: bufferSize)
+    }
+}
 
 private final class MockMicrophonePermissionChecker: MicrophonePermissionChecking, @unchecked Sendable {
     private let lock = NSLock()
@@ -1071,7 +1620,8 @@ private final class MockInputDeviceCatalog: AudioInputDeviceCataloging, @uncheck
 
 private final class MockInputMonitorSession: InputMonitorSession, @unchecked Sendable {
     let inputDevice: AudioInputDevice
-    let outputDevice: AudioOutputDevice
+    let outputDeviceResolution: AudioOutputDeviceResolution
+    var outputDevice: AudioOutputDevice { outputDeviceResolution.device }
     let requestedBufferSize: InputMonitorBufferSize
     let actualBufferFrameSize: UInt32
     let isAggregateDevice: Bool
@@ -1115,12 +1665,13 @@ private final class MockInputMonitorSession: InputMonitorSession, @unchecked Sen
 
     init(
         inputDevice: AudioInputDevice,
-        outputDevice: AudioOutputDevice,
+        outputDeviceResolution: AudioOutputDeviceResolution,
         bufferSize: InputMonitorBufferSize,
         actualBufferFrameSize: UInt32
     ) {
+        let outputDevice = outputDeviceResolution.device
         self.inputDevice = inputDevice
-        self.outputDevice = outputDevice
+        self.outputDeviceResolution = outputDeviceResolution
         self.requestedBufferSize = bufferSize
         self.actualBufferFrameSize = actualBufferFrameSize
         self.isAggregateDevice = AggregateDeviceConfiguration.requiresAggregateDevice(
@@ -1155,6 +1706,8 @@ private final class MockInputMonitorSession: InputMonitorSession, @unchecked Sen
 private final class MockInputMonitorBackend: InputMonitorBackend, @unchecked Sendable {
     private let lock = NSLock()
     private var _outputDevice: AudioOutputDevice
+    private var _availableOutputDevices: [AudioOutputDevice] = []
+    private var _recordedOutputSelections: [AudioOutputDeviceSelection] = []
     private var _resolvedInputOverride: AudioInputDevice?
     private var _createdSessions: [MockInputMonitorSession] = []
     private var _lastControlStore: InputMonitorControlStore?
@@ -1174,6 +1727,25 @@ private final class MockInputMonitorBackend: InputMonitorBackend, @unchecked Sen
             defer { lock.unlock() }
             _outputDevice = newValue
         }
+    }
+
+    var availableOutputDevices: [AudioOutputDevice] {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _availableOutputDevices
+        }
+        set {
+            lock.lock()
+            defer { lock.unlock() }
+            _availableOutputDevices = newValue
+        }
+    }
+
+    var recordedOutputSelections: [AudioOutputDeviceSelection] {
+        lock.lock()
+        defer { lock.unlock() }
+        return _recordedOutputSelections
     }
 
     var resolvedInputOverride: AudioInputDevice? {
@@ -1255,6 +1827,20 @@ private final class MockInputMonitorBackend: InputMonitorBackend, @unchecked Sen
         bufferSize: InputMonitorBufferSize,
         controlStore: InputMonitorControlStore
     ) throws -> any InputMonitorSession {
+        try startSession(
+            inputDevice: inputDevice,
+            bufferSize: bufferSize,
+            controlStore: controlStore,
+            outputDeviceSelection: .systemDefault
+        )
+    }
+
+    func startSession(
+        inputDevice: AudioInputDevice,
+        bufferSize: InputMonitorBufferSize,
+        controlStore: InputMonitorControlStore,
+        outputDeviceSelection: AudioOutputDeviceSelection
+    ) throws -> any InputMonitorSession {
         let hook: (@Sendable () -> Void)? = lock.withLock {
             _onStartSession
         }
@@ -1263,6 +1849,7 @@ private final class MockInputMonitorBackend: InputMonitorBackend, @unchecked Sen
         lock.lock()
         defer { lock.unlock() }
         _startAttemptCount += 1
+        _recordedOutputSelections.append(outputDeviceSelection)
         if !_queuedErrors.isEmpty {
             throw _queuedErrors.removeFirst()
         }
@@ -1272,9 +1859,25 @@ private final class MockInputMonitorBackend: InputMonitorBackend, @unchecked Sen
         }
         _lastControlStore = controlStore
         let resolvedInput = _resolvedInputOverride ?? inputDevice
+        let resolution: AudioOutputDeviceResolution
+        switch outputDeviceSelection {
+        case .systemDefault:
+            resolution = AudioOutputDeviceResolution(device: _outputDevice)
+        case .device(let rawUID):
+            let trimmed = rawUID.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty, let matched = _availableOutputDevices.first(where: { $0.uid == trimmed }) {
+                resolution = AudioOutputDeviceResolution(device: matched)
+            } else {
+                resolution = AudioOutputDeviceResolution(
+                    device: _outputDevice,
+                    didFallbackToSystemDefault: true,
+                    unavailableDeviceUID: trimmed.isEmpty ? nil : trimmed
+                )
+            }
+        }
         let session = MockInputMonitorSession(
             inputDevice: resolvedInput,
-            outputDevice: _outputDevice,
+            outputDeviceResolution: resolution,
             bufferSize: bufferSize,
             actualBufferFrameSize: bufferSize.rawValue
         )
@@ -1331,6 +1934,7 @@ private final class InputMonitorEventRecorder: @unchecked Sendable {
 private final class MockInputMonitorSessionMonitor: InputMonitorSessionMonitoring, @unchecked Sendable {
     let inputDevice: AudioInputDevice
     let outputDevice: AudioOutputDevice
+    let followDefaultOutputDevice: Bool
     private let onEvent: @Sendable (InputMonitorSessionMonitorEvent) -> Void
     private let lock = NSLock()
     private var _stopCount = 0
@@ -1344,10 +1948,12 @@ private final class MockInputMonitorSessionMonitor: InputMonitorSessionMonitorin
     init(
         inputDevice: AudioInputDevice,
         outputDevice: AudioOutputDevice,
+        followDefaultOutputDevice: Bool = true,
         onEvent: @escaping @Sendable (InputMonitorSessionMonitorEvent) -> Void
     ) {
         self.inputDevice = inputDevice
         self.outputDevice = outputDevice
+        self.followDefaultOutputDevice = followDefaultOutputDevice
         self.onEvent = onEvent
     }
 
@@ -1377,9 +1983,24 @@ private final class MockInputMonitorSessionMonitorFactory: InputMonitorSessionMo
         outputDevice: AudioOutputDevice,
         onEvent: @escaping @Sendable (InputMonitorSessionMonitorEvent) -> Void
     ) -> any InputMonitorSessionMonitoring {
+        startMonitoring(
+            inputDevice: inputDevice,
+            outputDevice: outputDevice,
+            followDefaultOutputDevice: true,
+            onEvent: onEvent
+        )
+    }
+
+    func startMonitoring(
+        inputDevice: AudioInputDevice,
+        outputDevice: AudioOutputDevice,
+        followDefaultOutputDevice: Bool,
+        onEvent: @escaping @Sendable (InputMonitorSessionMonitorEvent) -> Void
+    ) -> any InputMonitorSessionMonitoring {
         let monitor = MockInputMonitorSessionMonitor(
             inputDevice: inputDevice,
             outputDevice: outputDevice,
+            followDefaultOutputDevice: followDefaultOutputDevice,
             onEvent: onEvent
         )
         lock.lock()
