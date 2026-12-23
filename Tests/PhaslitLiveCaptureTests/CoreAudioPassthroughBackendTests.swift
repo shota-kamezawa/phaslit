@@ -606,6 +606,46 @@ struct CoreAudioPassthroughBackendTests {
         #expect(state.events.contains("stopDevice:300"))
         #expect(state.events.contains("destroyTap:200"))
     }
+
+    @Test("waitUntilAudioIOActive waits for active IOProc callbacks and honors cancellation and timeout")
+    func waitUntilAudioIOActiveBehavior() throws {
+        let state = MockPassthroughHALState()
+        let backend = CoreAudioPassthroughBackend(
+            dspConfiguration: DSPConfiguration(fftSize: 512, hopSize: 128),
+            hal: state.hal
+        )
+        let session = try #require(try backend.startSession(for: .systemAudio) as? CoreAudioPassthroughSession)
+        let capturedProc = try #require(state.capturedIOProc)
+        let clientData = try #require(state.capturedClientData)
+
+        // 1. Timeout exits promptly when no IOProc callbacks arrive.
+        let timeoutStart = Date()
+        session.waitUntilAudioIOActive(timeout: 0.02, shouldCancel: { false })
+        #expect(Date().timeIntervalSince(timeoutStart) < 0.25)
+
+        // 2. Cancellation exits immediately without waiting for the full timeout.
+        let cancelStart = Date()
+        session.waitUntilAudioIOActive(timeout: 1.0, shouldCancel: { true })
+        #expect(Date().timeIntervalSince(cancelStart) < 0.2)
+
+        // 3. Reaches defaultMinimumActiveIOCallbacks (3) and returns immediately.
+        var now = AudioTimeStamp()
+        var inTime = AudioTimeStamp()
+        var outTime = AudioTimeStamp()
+        let tapBuffer = [Float](repeating: 0.0, count: 256)
+        for _ in 0..<CoreAudioPassthroughSession.defaultMinimumActiveIOCallbacks {
+            withMockAudioBufferList(buffers: [(2, tapBuffer)]) { inList in
+                withMockMutableAudioBufferList(buffers: [(2, tapBuffer)]) { outList, _ in
+                    _ = capturedProc(300, &now, inList, &inTime, outList, &outTime, clientData)
+                }
+            }
+        }
+        let activeStart = Date()
+        session.waitUntilAudioIOActive(timeout: 1.0, shouldCancel: { false })
+        #expect(Date().timeIntervalSince(activeStart) < 0.2)
+
+        session.teardown()
+    }
 }
 
 // MARK: - Test Doubles

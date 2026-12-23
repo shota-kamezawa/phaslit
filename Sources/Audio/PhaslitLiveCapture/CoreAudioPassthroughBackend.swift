@@ -22,6 +22,7 @@ internal struct PassthroughRenderContext {
     let latencySnapshot: UnsafeMutablePointer<PhaslitAtomicLatencySnapshot>
     let handoffMuteFlag: UnsafePointer<PhaslitAtomicGeneration>
     var handoffMuteState: LiveHandoffMuteState
+    let ioCallbackCount: UnsafeMutablePointer<PhaslitAtomicGeneration>
 }
 
 /// C-compatible Core Audio IOProc callback executing on the real-time audio thread.
@@ -31,6 +32,7 @@ internal let passthroughIOProc: AudioDeviceIOProc = {
         return noErr
     }
     let context = inClientData.assumingMemoryBound(to: PassthroughRenderContext.self)
+    phaslit_atomic_generation_increment(context.pointee.ioCallbackCount)
     if phaslit_atomic_generation_load(context.pointee.handoffMuteFlag) != 0 {
         context.pointee.handoffMuteState.armMute()
     }
@@ -312,6 +314,7 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
         var pipelineSwapBox: LivePipelineSwapBox?
         let latencySnapshotBox = AtomicLatencySnapshotBox()
         let handoffMuteFlag = AtomicHandoffMuteFlag()
+        let ioCallbackCounter = AtomicIOCallbackCounter()
         var didStartIO = false
 
         func rollback() {
@@ -418,7 +421,8 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
                     pitchShiftControl: UnsafePointer(pitchShiftControlStore.pointer),
                     latencySnapshot: latencySnapshotBox.pointer,
                     handoffMuteFlag: handoffMuteFlag.pointer,
-                    handoffMuteState: LiveHandoffMuteState(sampleRate: resolvedSampleRate)
+                    handoffMuteState: LiveHandoffMuteState(sampleRate: resolvedSampleRate),
+                    ioCallbackCount: ioCallbackCounter.mutablePointer
                 )
             )
             renderContext = allocatedContext
@@ -460,6 +464,7 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
                 halLatencyInfo: halLatencyInfo,
                 latencySnapshotBox: latencySnapshotBox,
                 handoffMuteFlag: handoffMuteFlag,
+                ioCallbackCounter: ioCallbackCounter,
                 pitchShiftControlStore: pitchShiftControlStore,
                 pitchShiftConfiguredLatencySeconds: pitchShiftStage.configuredLatencySeconds,
                 pipelineSwapBox: createdPipelineSwapBox,
@@ -598,11 +603,16 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
 
 /// Owns live Core Audio handles for an active passthrough session and tears them down deterministically.
 internal final class CoreAudioPassthroughSession: AudioPassthroughSession, @unchecked Sendable {
+    static let defaultMinimumActiveIOCallbacks: UInt64 = 3
+    static let audioIOPollInterval: TimeInterval = 0.002
+
     let outputDeviceResolution: AudioOutputDeviceResolution
     var outputDevice: AudioOutputDevice { outputDeviceResolution.device }
     private let halLatencyInfo: CoreAudioDeviceLatencyInfo
     private let latencySnapshotBox: AtomicLatencySnapshotBox
     private let handoffMuteFlag: AtomicHandoffMuteFlag
+    private let ioCallbackCounter: AtomicIOCallbackCounter
+    private let minimumActiveIOCallbacks: UInt64
     private let pitchShiftControlStore: PitchShiftControlStore
     private let pitchShiftConfiguredLatencySeconds: TimeInterval
     private let pipelineSwapBox: LivePipelineSwapBox
@@ -624,6 +634,8 @@ internal final class CoreAudioPassthroughSession: AudioPassthroughSession, @unch
         halLatencyInfo: CoreAudioDeviceLatencyInfo,
         latencySnapshotBox: AtomicLatencySnapshotBox,
         handoffMuteFlag: AtomicHandoffMuteFlag,
+        ioCallbackCounter: AtomicIOCallbackCounter,
+        minimumActiveIOCallbacks: UInt64 = CoreAudioPassthroughSession.defaultMinimumActiveIOCallbacks,
         pitchShiftControlStore: PitchShiftControlStore,
         pitchShiftConfiguredLatencySeconds: TimeInterval,
         pipelineSwapBox: LivePipelineSwapBox,
@@ -639,6 +651,8 @@ internal final class CoreAudioPassthroughSession: AudioPassthroughSession, @unch
         self.halLatencyInfo = halLatencyInfo
         self.latencySnapshotBox = latencySnapshotBox
         self.handoffMuteFlag = handoffMuteFlag
+        self.ioCallbackCounter = ioCallbackCounter
+        self.minimumActiveIOCallbacks = minimumActiveIOCallbacks
         self.pitchShiftControlStore = pitchShiftControlStore
         self.pitchShiftConfiguredLatencySeconds = pitchShiftConfiguredLatencySeconds
         self.pipelineSwapBox = pipelineSwapBox
@@ -736,6 +750,27 @@ internal final class CoreAudioPassthroughSession: AudioPassthroughSession, @unch
             return
         }
         handoffMuteFlag.arm()
+    }
+
+    func waitUntilAudioIOActive(timeout: TimeInterval, shouldCancel: @Sendable () -> Bool) {
+        let clampedTimeout = max(0, timeout)
+        let deadline = Date().addingTimeInterval(clampedTimeout)
+        while true {
+            if ioCallbackCounter.load() >= minimumActiveIOCallbacks {
+                return
+            }
+            lock.lock()
+            let tornDown = isTornDown
+            lock.unlock()
+            if tornDown || shouldCancel() {
+                return
+            }
+            let remaining = deadline.timeIntervalSinceNow
+            if remaining <= 0 {
+                return
+            }
+            Thread.sleep(forTimeInterval: min(Self.audioIOPollInterval, remaining))
+        }
     }
 
     func teardown() {

@@ -101,6 +101,7 @@ package struct RawAudioInputDeviceDescriptor: Equatable, Sendable {
     package let sampleRate: Double
     package let transportType: AudioDeviceTransportType
     package let isAlive: Bool
+    package let isHidden: Bool
 
     package init(
         id: AudioDeviceID,
@@ -109,7 +110,8 @@ package struct RawAudioInputDeviceDescriptor: Equatable, Sendable {
         inputChannelCount: Int,
         sampleRate: Double,
         transportType: AudioDeviceTransportType = .other,
-        isAlive: Bool = true
+        isAlive: Bool = true,
+        isHidden: Bool = false
     ) {
         self.id = id
         self.uid = uid
@@ -118,6 +120,7 @@ package struct RawAudioInputDeviceDescriptor: Equatable, Sendable {
         self.sampleRate = sampleRate
         self.transportType = transportType
         self.isAlive = isAlive
+        self.isHidden = isHidden
     }
 }
 
@@ -129,9 +132,16 @@ package protocol AudioInputDeviceCataloging: Sendable {
 
 /// Discovers and filters Core Audio input devices.
 package enum AudioInputDeviceCatalog {
-    /// UID prefixes reserved for Phaslit-managed temporary private aggregate devices, excluded from user lists.
+    /// UID prefixes reserved for Phaslit-managed temporary private aggregate devices and Core Audio
+    /// system-internal default aggregate devices, excluded from user lists.
     package static let defaultExcludedUIDPrefixes: [String] = [
-        "io.github.shota-kamezawa.phaslit."
+        "io.github.shota-kamezawa.phaslit.",
+        "CADefaultDeviceAggregate-",
+    ]
+
+    /// Display-name prefixes reserved for Core Audio system-internal aggregate devices, excluded from user lists.
+    package static let defaultExcludedNamePrefixes: [String] = [
+        "CADefaultDeviceAggregate-"
     ]
 
     /// Fetches all active Core Audio devices that provide at least one input channel.
@@ -155,6 +165,7 @@ package enum AudioInputDeviceCatalog {
                 rawTransportType: CoreAudioHAL.deviceTransportType(for: deviceID)
             )
             let isAlive = CoreAudioHAL.isDeviceAlive(deviceID)
+            let isHidden = CoreAudioHAL.isDeviceHidden(deviceID)
 
             descriptors.append(
                 RawAudioInputDeviceDescriptor(
@@ -164,7 +175,8 @@ package enum AudioInputDeviceCatalog {
                     inputChannelCount: inputChannels,
                     sampleRate: sampleRate,
                     transportType: transportType,
-                    isAlive: isAlive
+                    isAlive: isAlive,
+                    isHidden: isHidden
                 )
             )
         }
@@ -203,7 +215,7 @@ package enum AudioInputDeviceCatalog {
         excludingUIDPrefixes: [String] = defaultExcludedUIDPrefixes
     ) -> [AudioInputDevice] {
         let filtered = descriptors.compactMap { descriptor -> AudioInputDevice? in
-            guard descriptor.isAlive, descriptor.inputChannelCount > 0 else {
+            guard descriptor.isAlive, !descriptor.isHidden, descriptor.inputChannelCount > 0 else {
                 return nil
             }
             guard let rawUID = descriptor.uid?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -215,6 +227,9 @@ package enum AudioInputDeviceCatalog {
                 return nil
             }
             let resolvedName = resolveDisplayName(for: descriptor)
+            if defaultExcludedNamePrefixes.contains(where: { resolvedName.hasPrefix($0) }) {
+                return nil
+            }
             return AudioInputDevice(
                 id: descriptor.id,
                 uid: rawUID,

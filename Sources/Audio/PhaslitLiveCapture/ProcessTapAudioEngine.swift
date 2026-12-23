@@ -23,6 +23,9 @@ package protocol AudioPassthroughSession: AnyObject, Sendable {
     /// Smoothly mutes audio output while keeping the Process Tap active so tapped processes stay
     /// muted during an output-device reconfiguration handoff. Callers must still invoke `teardown()`.
     func beginMutedHandoff()
+    /// Waits until the replacement session's audio I/O callback has begun reading from its Process Tap
+    /// so `.mutedWhenTapped` is active before an outgoing session's Process Tap is torn down.
+    func waitUntilAudioIOActive(timeout: TimeInterval, shouldCancel: @Sendable () -> Bool)
     /// Stops audio I/O and releases all underlying resources (IOProc, Aggregate Device, Process Tap).
     /// Must be safe to call multiple times (idempotent).
     func teardown()
@@ -46,6 +49,8 @@ extension AudioPassthroughSession {
     }
 
     package func beginMutedHandoff() {}
+
+    package func waitUntilAudioIOActive(timeout: TimeInterval, shouldCancel: @Sendable () -> Bool) {}
 }
 
 /// Backend responsible for creating Core Audio Process Tap passthrough sessions.
@@ -105,6 +110,7 @@ package final class ProcessTapAudioEngine: @unchecked Sendable {
     package static let defaultReconfigurationDebounceInterval: TimeInterval = 0.2
     package static let defaultReconfigurationRetryDelay: TimeInterval = 0.25
     package static let defaultMaxReconfigurationRetries = 2
+    package static let defaultHandoffIOActivationTimeout: TimeInterval = 0.35
 
     private let backend: any AudioPassthroughBackend
     private let monitorFactory: any AudioSessionMonitorFactory
@@ -708,6 +714,14 @@ package final class ProcessTapAudioEngine: @unchecked Sendable {
 
         do {
             let newSession = try backend.startSession(for: source, outputDeviceSelection: requestedSelection)
+            if overlappingSession != nil {
+                newSession.waitUntilAudioIOActive(timeout: Self.defaultHandoffIOActivationTimeout) { [weak self] in
+                    guard let self else {
+                        return true
+                    }
+                    return !self.isCurrentGeneration(generation)
+                }
+            }
             let resolution = newSession.outputDeviceResolution
             let newState = AudioEngineState.running(source: source, outputDevice: newSession.outputDevice)
 
@@ -820,6 +834,12 @@ package final class ProcessTapAudioEngine: @unchecked Sendable {
         } else {
             reconfigurationQueue.asyncAfter(deadline: .now() + delay, execute: workItem)
         }
+    }
+
+    private func isCurrentGeneration(_ generation: UInt64) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return sessionGeneration == generation
     }
 
     private func isSelectionTargetingCurrentDevice(

@@ -385,3 +385,25 @@ internal final class AtomicHandoffMuteFlag: @unchecked Sendable {
         phaslit_atomic_generation_increment(storage)
     }
 }
+
+/// Heap-allocated wrapper owning a C11 atomic counter tracking completed IOProc callback entries.
+internal final class AtomicIOCallbackCounter: @unchecked Sendable {
+    private let storage: UnsafeMutablePointer<PhaslitAtomicGeneration>
+
+    var mutablePointer: UnsafeMutablePointer<PhaslitAtomicGeneration> {
+        storage
+    }
+
+    init() {
+        self.storage = UnsafeMutablePointer<PhaslitAtomicGeneration>.allocate(capacity: 1)
+        phaslit_atomic_generation_init(self.storage)
+    }
+
+    deinit {
+        storage.deallocate()
+    }
+
+    func load() -> UInt64 {
+        phaslit_atomic_generation_load(storage)
+    }
+}

@@ -980,8 +980,8 @@ struct ProcessTapAudioEngineTests {
         engine.setOutputDeviceSelection(.device(uid: headphones.uid))
         #expect(reconfigured.wait(timeout: .now() + 2.0) == .success)
 
-        // Old tap is muted BEFORE replacement starts and torn down strictly AFTER replacement starts.
-        #expect(lifecycle.value == ["beginMutedHandoff", "startSession", "teardown"])
+        // Old tap is muted BEFORE replacement starts and torn down strictly AFTER replacement IO is active.
+        #expect(lifecycle.value == ["beginMutedHandoff", "startSession", "waitUntilAudioIOActive", "teardown"])
         #expect(backend.createdSessions[0].beginMutedHandoffCount == 1)
         #expect(backend.createdSessions[0].teardownCount == 1)
         #expect(backend.createdSessions[1].teardownCount == 0)
@@ -1527,6 +1527,13 @@ private final class MockPassthroughSession: AudioPassthroughSession, @unchecked 
         let callback = onLifecycleEvent
         lock.unlock()
         callback?("beginMutedHandoff")
+    }
+
+    func waitUntilAudioIOActive(timeout: TimeInterval, shouldCancel: @Sendable () -> Bool) {
+        lock.lock()
+        let callback = onLifecycleEvent
+        lock.unlock()
+        callback?("waitUntilAudioIOActive")
     }
 
     func teardown() {

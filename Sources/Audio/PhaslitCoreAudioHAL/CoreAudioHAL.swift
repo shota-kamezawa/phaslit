@@ -200,6 +200,17 @@ package enum CoreAudioHAL {
         return (flag ?? 0) != 0
     }
 
+    /// Returns whether an audio device is marked hidden by Core Audio (`kAudioDevicePropertyIsHidden`).
+    package static func isDeviceHidden(_ deviceID: AudioDeviceID) -> Bool {
+        let flag = readPODProperty(
+            objectID: deviceID,
+            selector: kAudioDevicePropertyIsHidden,
+            scope: kAudioObjectPropertyScopeGlobal,
+            as: UInt32.self
+        )
+        return (flag ?? 0) != 0
+    }
+
     /// Reads the persistent UID of an audio device.
     package static func deviceUID(for deviceID: AudioDeviceID) throws -> String {
         guard
