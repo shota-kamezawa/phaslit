@@ -20,6 +20,8 @@ internal struct PassthroughRenderContext {
     let pitchShiftStage: Unmanaged<RealtimePitchShiftStage>
     let pitchShiftControl: UnsafePointer<PhaslitAtomicPitchShiftControl>
     let latencySnapshot: UnsafeMutablePointer<PhaslitAtomicLatencySnapshot>
+    let handoffMuteFlag: UnsafePointer<PhaslitAtomicGeneration>
+    var handoffMuteState: LiveHandoffMuteState
 }
 
 /// C-compatible Core Audio IOProc callback executing on the real-time audio thread.
@@ -29,6 +31,13 @@ internal let passthroughIOProc: AudioDeviceIOProc = {
         return noErr
     }
     let context = inClientData.assumingMemoryBound(to: PassthroughRenderContext.self)
+    if phaslit_atomic_generation_load(context.pointee.handoffMuteFlag) != 0 {
+        context.pointee.handoffMuteState.armMute()
+    }
+    if context.pointee.handoffMuteState.isFullySilent {
+        AudioBufferRouter.zeroOutput(output: outOutputData)
+        return noErr
+    }
     LivePipelineSwapBox.pollSwap(
         slot: context.pointee.pipelineSlot,
         activePipeline: &context.pointee.activePipeline,
@@ -41,19 +50,22 @@ internal let passthroughIOProc: AudioDeviceIOProc = {
     let pitchShiftStage = context.pointee.pitchShiftStage
     let pitchShiftControl = context.pointee.pitchShiftControl
     let routedFrames = withUnsafeMutablePointer(to: &context.pointee.declickState) { declickPointer in
-        activePipeline._withUnsafeGuaranteedRef { pipeline in
-            scratch._withUnsafeGuaranteedRef { scratchRef in
-                pitchShiftStage._withUnsafeGuaranteedRef { pitchStageRef in
-                    AudioBufferRouter.routeWithPipeline(
-                        input: inInputData,
-                        output: outOutputData,
-                        layout: layout,
-                        pipeline: pipeline,
-                        scratch: scratchRef,
-                        declickState: declickPointer,
-                        pitchShiftStage: pitchStageRef,
-                        pitchShiftControl: pitchShiftControl
-                    )
+        withUnsafeMutablePointer(to: &context.pointee.handoffMuteState) { handoffMutePointer in
+            activePipeline._withUnsafeGuaranteedRef { pipeline in
+                scratch._withUnsafeGuaranteedRef { scratchRef in
+                    pitchShiftStage._withUnsafeGuaranteedRef { pitchStageRef in
+                        AudioBufferRouter.routeWithPipeline(
+                            input: inInputData,
+                            output: outOutputData,
+                            layout: layout,
+                            pipeline: pipeline,
+                            scratch: scratchRef,
+                            declickState: declickPointer,
+                            pitchShiftStage: pitchStageRef,
+                            pitchShiftControl: pitchShiftControl,
+                            handoffMuteState: handoffMutePointer
+                        )
+                    }
                 }
             }
         }
@@ -299,6 +311,7 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
         var renderContext: UnsafeMutablePointer<PassthroughRenderContext>?
         var pipelineSwapBox: LivePipelineSwapBox?
         let latencySnapshotBox = AtomicLatencySnapshotBox()
+        let handoffMuteFlag = AtomicHandoffMuteFlag()
         var didStartIO = false
 
         func rollback() {
@@ -388,6 +401,9 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
                 maxFrames: scratch.capacity
             )
 
+            var initialDeclickState = LivePipelineDeclickState(sampleRate: resolvedSampleRate)
+            initialDeclickState.beginTransition(newPipelineLatencySamples: pipeline.latencySamples)
+
             let allocatedContext = UnsafeMutablePointer<PassthroughRenderContext>.allocate(capacity: 1)
             allocatedContext.initialize(
                 to: PassthroughRenderContext(
@@ -396,11 +412,13 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
                     pipelineSlot: createdPipelineSwapBox.slotPointer,
                     activePipeline: createdPipelineSwapBox.initialUnmanagedPipeline,
                     observedPipelineGeneration: LivePipelineSwapBox.initialGeneration,
-                    declickState: LivePipelineDeclickState(sampleRate: resolvedSampleRate),
+                    declickState: initialDeclickState,
                     scratch: Unmanaged.passRetained(scratch),
                     pitchShiftStage: Unmanaged.passRetained(pitchShiftStage),
                     pitchShiftControl: UnsafePointer(pitchShiftControlStore.pointer),
-                    latencySnapshot: latencySnapshotBox.pointer
+                    latencySnapshot: latencySnapshotBox.pointer,
+                    handoffMuteFlag: handoffMuteFlag.pointer,
+                    handoffMuteState: LiveHandoffMuteState(sampleRate: resolvedSampleRate)
                 )
             )
             renderContext = allocatedContext
@@ -441,6 +459,7 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
                 dspConfiguration: activeDSPConfig,
                 halLatencyInfo: halLatencyInfo,
                 latencySnapshotBox: latencySnapshotBox,
+                handoffMuteFlag: handoffMuteFlag,
                 pitchShiftControlStore: pitchShiftControlStore,
                 pitchShiftConfiguredLatencySeconds: pitchShiftStage.configuredLatencySeconds,
                 pipelineSwapBox: createdPipelineSwapBox,
@@ -583,6 +602,7 @@ internal final class CoreAudioPassthroughSession: AudioPassthroughSession, @unch
     var outputDevice: AudioOutputDevice { outputDeviceResolution.device }
     private let halLatencyInfo: CoreAudioDeviceLatencyInfo
     private let latencySnapshotBox: AtomicLatencySnapshotBox
+    private let handoffMuteFlag: AtomicHandoffMuteFlag
     private let pitchShiftControlStore: PitchShiftControlStore
     private let pitchShiftConfiguredLatencySeconds: TimeInterval
     private let pipelineSwapBox: LivePipelineSwapBox
@@ -603,6 +623,7 @@ internal final class CoreAudioPassthroughSession: AudioPassthroughSession, @unch
         dspConfiguration: DSPConfiguration,
         halLatencyInfo: CoreAudioDeviceLatencyInfo,
         latencySnapshotBox: AtomicLatencySnapshotBox,
+        handoffMuteFlag: AtomicHandoffMuteFlag,
         pitchShiftControlStore: PitchShiftControlStore,
         pitchShiftConfiguredLatencySeconds: TimeInterval,
         pipelineSwapBox: LivePipelineSwapBox,
@@ -617,6 +638,7 @@ internal final class CoreAudioPassthroughSession: AudioPassthroughSession, @unch
         self.currentDSPConfiguration = dspConfiguration
         self.halLatencyInfo = halLatencyInfo
         self.latencySnapshotBox = latencySnapshotBox
+        self.handoffMuteFlag = handoffMuteFlag
         self.pitchShiftControlStore = pitchShiftControlStore
         self.pitchShiftConfiguredLatencySeconds = pitchShiftConfiguredLatencySeconds
         self.pipelineSwapBox = pipelineSwapBox
@@ -704,6 +726,16 @@ internal final class CoreAudioPassthroughSession: AudioPassthroughSession, @unch
         pipelineSwapBox.publish(nextPipeline)
         lock.unlock()
         return true
+    }
+
+    func beginMutedHandoff() {
+        lock.lock()
+        let active = !isTornDown
+        lock.unlock()
+        guard active else {
+            return
+        }
+        handoffMuteFlag.arm()
     }
 
     func teardown() {

@@ -242,13 +242,37 @@ package final class InputMonitorAudioEngine: @unchecked Sendable {
         }
         currentOutputDeviceSelection = selection
         pendingOutputDeviceFallback = nil
-        guard currentState.isActive, let inputDevice = activeInputDevice else {
-            lock.unlock()
-            return
-        }
+        let isRunning = currentState.isRunning
+        let isActive = currentState.isActive
+        let inputDevice = activeInputDevice
+        let currentOutput = activeOutputDevice
         let generation = sessionGeneration
         let bufferSize = currentBufferSize
         lock.unlock()
+
+        guard isActive, let inputDevice else {
+            return
+        }
+
+        if isRunning, let currentOutput,
+            isSelectionTargetingCurrentDevice(selection, currentDevice: currentOutput)
+        {
+            lock.lock()
+            let stillSameSession =
+                sessionGeneration == generation
+                && currentState.isRunning
+                && currentOutputDeviceSelection == selection
+            lock.unlock()
+            if stillSameSession {
+                attachMonitor(
+                    generation: generation,
+                    inputDevice: inputDevice,
+                    outputDevice: currentOutput,
+                    followDefaultOutputDevice: selection.isSystemDefault
+                )
+                return
+            }
+        }
 
         scheduleReconfiguration(
             generation: generation,
@@ -1037,6 +1061,22 @@ package final class InputMonitorAudioEngine: @unchecked Sendable {
             reconfigurationQueue.async(execute: workItem)
         } else {
             reconfigurationQueue.asyncAfter(deadline: .now() + delay, execute: workItem)
+        }
+    }
+
+    private func isSelectionTargetingCurrentDevice(
+        _ selection: AudioOutputDeviceSelection,
+        currentDevice: AudioOutputDevice
+    ) -> Bool {
+        switch selection {
+        case .device(let rawUID):
+            let trimmed = rawUID.trimmingCharacters(in: .whitespacesAndNewlines)
+            return !trimmed.isEmpty && currentDevice.uid == trimmed
+        case .systemDefault:
+            guard let observedDefault = currentOutputDeviceProvider() else {
+                return false
+            }
+            return isEquivalentOutputDevice(currentDevice, observedDefault)
         }
     }
 

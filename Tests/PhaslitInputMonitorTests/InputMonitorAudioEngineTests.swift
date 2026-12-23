@@ -1042,6 +1042,45 @@ struct InputMonitorAudioEngineTests {
         engine.stop()
     }
 
+    @Test("Switching between systemDefault and the same effective device skips reconfiguration")
+    func sameEffectiveDeviceSwitchSkipsReconfiguration() throws {
+        let guitar = Self.makeInputDevice(id: 10, uid: "Scarlett-2i2", name: "Scarlett 2i2", isDefault: true)
+        let speakers = AudioOutputDevice(id: 20, uid: "BuiltInSpeakers", name: "Speakers", sampleRate: 48_000)
+
+        let backend = MockInputMonitorBackend(outputDevice: speakers)
+        backend.availableOutputDevices = [speakers]
+        let monitorFactory = MockInputMonitorSessionMonitorFactory()
+        let engine = InputMonitorAudioEngine(
+            backend: backend,
+            permissionChecker: MockMicrophonePermissionChecker(status: .authorized),
+            deviceCatalog: MockInputDeviceCatalog(devices: [guitar], defaultDevice: guitar),
+            monitorFactory: monitorFactory,
+            reconfigurationDebounceInterval: 0,
+            reconfigurationRetryDelay: 0,
+            currentOutputDeviceProvider: { speakers }
+        )
+
+        _ = try engine.start(inputDevice: guitar)
+        #expect(backend.createdSessions.count == 1)
+        #expect(monitorFactory.monitors.count == 1)
+        #expect(monitorFactory.monitors[0].followDefaultOutputDevice == true)
+
+        engine.setOutputDeviceSelection(.device(uid: speakers.uid))
+        #expect(engine.outputDeviceSelection == .device(uid: speakers.uid))
+        #expect(backend.createdSessions.count == 1)
+        #expect(backend.createdSessions[0].teardownCount == 0)
+        #expect(monitorFactory.monitors.count == 2)
+        #expect(monitorFactory.monitors[1].followDefaultOutputDevice == false)
+
+        engine.setOutputDeviceSelection(.systemDefault)
+        #expect(engine.outputDeviceSelection == .systemDefault)
+        #expect(backend.createdSessions.count == 1)
+        #expect(backend.createdSessions[0].teardownCount == 0)
+        #expect(monitorFactory.monitors.count == 3)
+        #expect(monitorFactory.monitors[2].followDefaultOutputDevice == true)
+        engine.stop()
+    }
+
     @Test("Ignores OS default output changes while pinned to explicit device, but follows when systemDefault")
     func pinnedOutputIgnoresDefaultOutputChanges() throws {
         let guitar = Self.makeInputDevice(id: 10, uid: "Scarlett-2i2", name: "Scarlett 2i2", isDefault: true)

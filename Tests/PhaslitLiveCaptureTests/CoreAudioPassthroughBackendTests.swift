@@ -544,6 +544,68 @@ struct CoreAudioPassthroughBackendTests {
             )
         }
     }
+
+    @Test("beginMutedHandoff silences IOProc output while keeping Process Tap alive until teardown")
+    func beginMutedHandoffSilencesOutputAndKeepsTapAlive() throws {
+        let state = MockPassthroughHALState()
+        let backend = CoreAudioPassthroughBackend(
+            dspConfiguration: DSPConfiguration(fftSize: 512, hopSize: 128),
+            hal: state.hal
+        )
+        let session = try #require(try backend.startSession(for: .systemAudio) as? CoreAudioPassthroughSession)
+        let capturedProc = try #require(state.capturedIOProc)
+        let clientData = try #require(state.capturedClientData)
+
+        var now = AudioTimeStamp()
+        var inTime = AudioTimeStamp()
+        var outTime = AudioTimeStamp()
+        let tapBuffer = [Float](repeating: 0.5, count: 1_024)
+
+        // Warm up past STFT latency + startup fade-in so output is non-zero before handoff.
+        var activePeak: Float = 0
+        for _ in 0..<4 {
+            let outBuffer = [Float](repeating: 0.0, count: 1_024)
+            withMockAudioBufferList(buffers: [(2, tapBuffer)]) { inList in
+                withMockMutableAudioBufferList(buffers: [(2, outBuffer)]) { outList, readOut in
+                    let status = capturedProc(300, &now, inList, &inTime, outList, &outTime, clientData)
+                    #expect(status == noErr)
+                    let samples = readOut()[0]
+                    for sample in samples {
+                        activePeak = max(activePeak, abs(sample))
+                    }
+                }
+            }
+        }
+        #expect(activePeak > 0.1)
+
+        // Enter muted handoff: Process Tap and IOProc must remain alive (no stop/destroy events yet).
+        session.beginMutedHandoff()
+        #expect(!state.events.contains { $0.hasPrefix("destroyTap") || $0.hasPrefix("stopDevice") })
+
+        // First callback fades out the tail to exact silence.
+        withMockAudioBufferList(buffers: [(2, tapBuffer)]) { inList in
+            withMockMutableAudioBufferList(buffers: [(2, [Float](repeating: 0.25, count: 1_024))]) { outList, readOut in
+                let status = capturedProc(300, &now, inList, &inTime, outList, &outTime, clientData)
+                #expect(status == noErr)
+                let samples = readOut()[0]
+                #expect(samples.suffix(256).allSatisfy { $0 == 0 })
+            }
+        }
+
+        // Subsequent callbacks write exact zeros while keeping the tap alive.
+        withMockAudioBufferList(buffers: [(2, tapBuffer)]) { inList in
+            withMockMutableAudioBufferList(buffers: [(2, [Float](repeating: 0.9, count: 1_024))]) { outList, readOut in
+                let status = capturedProc(300, &now, inList, &inTime, outList, &outTime, clientData)
+                #expect(status == noErr)
+                #expect(readOut()[0].allSatisfy { $0 == 0 })
+            }
+        }
+        #expect(!state.events.contains { $0.hasPrefix("destroyTap") || $0.hasPrefix("stopDevice") })
+
+        session.teardown()
+        #expect(state.events.contains("stopDevice:300"))
+        #expect(state.events.contains("destroyTap:200"))
+    }
 }
 
 // MARK: - Test Doubles

@@ -572,6 +572,9 @@ package final class AVAudioFilePlaybackBackend: AudioFilePlaybackBackend, @unche
 
             switch currentState {
             case .playing(let metadata, _):
+                if isAlreadyAttachedToTargetDeviceLocked(selection) {
+                    return
+                }
                 reconfigurePlaybackLocked(
                     metadata: metadata,
                     emitReconfiguredEvent: true,
@@ -589,6 +592,24 @@ package final class AVAudioFilePlaybackBackend: AudioFilePlaybackBackend, @unche
                 activeOutputDevice = nil
                 detachGraphLocked()
             }
+        }
+    }
+
+    private func isAlreadyAttachedToTargetDeviceLocked(
+        _ selection: AudioOutputDeviceSelection
+    ) -> Bool {
+        guard let currentDevice = activeOutputDevice, isOutputDeviceAlive(currentDevice.id) else {
+            return false
+        }
+        switch selection {
+        case .device(let rawUID):
+            let trimmed = rawUID.trimmingCharacters(in: .whitespacesAndNewlines)
+            return !trimmed.isEmpty && currentDevice.uid == trimmed
+        case .systemDefault:
+            guard let latestDefault = try? outputDeviceCatalog.fetchDefaultOutputDevice() else {
+                return false
+            }
+            return latestDefault.id == currentDevice.id && latestDefault.uid == currentDevice.uid
         }
     }
 

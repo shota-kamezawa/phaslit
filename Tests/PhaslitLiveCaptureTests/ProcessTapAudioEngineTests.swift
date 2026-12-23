@@ -888,6 +888,121 @@ struct ProcessTapAudioEngineTests {
         )
     }
 
+    @Test("Switching between systemDefault and the same effective device skips reconfiguration")
+    func sameEffectiveDeviceSwitchSkipsReconfiguration() throws {
+        let speakers = AudioOutputDevice(
+            id: 10, uid: "BuiltInSpeakers", name: "Speakers", sampleRate: 48_000, isDefault: true
+        )
+        let headphones = AudioOutputDevice(
+            id: 20, uid: "Headphones", name: "Headphones", sampleRate: 48_000, isDefault: false
+        )
+        let backend = MockPassthroughBackend(outputDevice: speakers, availableDevices: [speakers, headphones])
+        let monitorFactory = MockSessionMonitorFactory()
+        let observedDefault = LockedBox<AudioOutputDevice?>(speakers)
+        let engine = ProcessTapAudioEngine(
+            backend: backend,
+            monitorFactory: monitorFactory,
+            reconfigurationDebounceInterval: 0,
+            reconfigurationRetryDelay: 0,
+            currentOutputDeviceProvider: { observedDefault.value }
+        )
+
+        try engine.start(source: .systemAudio)
+        #expect(backend.createdSessions.count == 1)
+        #expect(monitorFactory.followDefaultFlags == [true])
+
+        // Pin to the same speakers -> no teardown/restart, only stops following OS default.
+        engine.setOutputDeviceSelection(.device(uid: speakers.uid))
+        #expect(engine.outputDeviceSelection == .device(uid: speakers.uid))
+        #expect(engine.state == .running(source: .systemAudio, outputDevice: speakers))
+        #expect(backend.createdSessions.count == 1)
+        #expect(backend.createdSessions[0].teardownCount == 0)
+        #expect(monitorFactory.followDefaultFlags == [true, false])
+
+        // Switch back to .systemDefault while OS default is still speakers -> still no restart.
+        engine.setOutputDeviceSelection(.systemDefault)
+        #expect(engine.outputDeviceSelection == .systemDefault)
+        #expect(backend.createdSessions.count == 1)
+        #expect(backend.createdSessions[0].teardownCount == 0)
+        #expect(monitorFactory.followDefaultFlags == [true, false, true])
+
+        // If OS default moves to headphones while pinned to speakers, switching back to .systemDefault reconfigures.
+        engine.setOutputDeviceSelection(.device(uid: speakers.uid))
+        #expect(backend.createdSessions.count == 1)
+        observedDefault.value = headphones
+        backend.outputDevice = headphones
+
+        let reconfigured = DispatchSemaphore(value: 0)
+        engine.setEventHandler { event in
+            if case .reconfigured = event {
+                reconfigured.signal()
+            }
+        }
+        engine.setOutputDeviceSelection(.systemDefault)
+        #expect(reconfigured.wait(timeout: .now() + 2.0) == .success)
+        #expect(backend.createdSessions.count == 2)
+        #expect(engine.state == .running(source: .systemAudio, outputDevice: headphones))
+        engine.stop()
+    }
+
+    @Test("Switching to a different output device overlaps muted handoff until replacement session starts")
+    func outputDeviceSwitchOverlapsMutedHandoffAndCleansUpOnFailure() throws {
+        let speakers = AudioOutputDevice(
+            id: 10, uid: "BuiltInSpeakers", name: "Speakers", sampleRate: 48_000, isDefault: true
+        )
+        let headphones = AudioOutputDevice(
+            id: 20, uid: "Headphones", name: "Headphones", sampleRate: 48_000, isDefault: false
+        )
+
+        let lifecycle = LockedBox<[String]>([])
+        let backend = MockPassthroughBackend(outputDevice: speakers, availableDevices: [speakers, headphones])
+        backend.onLifecycleEvent = { event in
+            lifecycle.withLock { $0.append(event) }
+        }
+        let monitorFactory = MockSessionMonitorFactory()
+        let engine = ProcessTapAudioEngine(
+            backend: backend,
+            monitorFactory: monitorFactory,
+            reconfigurationDebounceInterval: 0,
+            reconfigurationRetryDelay: 0,
+            maxReconfigurationRetries: 0
+        )
+
+        try engine.start(source: .systemAudio)
+        lifecycle.value = []
+
+        let reconfigured = DispatchSemaphore(value: 0)
+        engine.setEventHandler { event in
+            if case .reconfigured = event {
+                reconfigured.signal()
+            }
+        }
+        engine.setOutputDeviceSelection(.device(uid: headphones.uid))
+        #expect(reconfigured.wait(timeout: .now() + 2.0) == .success)
+
+        // Old tap is muted BEFORE replacement starts and torn down strictly AFTER replacement starts.
+        #expect(lifecycle.value == ["beginMutedHandoff", "startSession", "teardown"])
+        #expect(backend.createdSessions[0].beginMutedHandoffCount == 1)
+        #expect(backend.createdSessions[0].teardownCount == 1)
+        #expect(backend.createdSessions[1].teardownCount == 0)
+
+        // When replacement startSession fails, the muted handoff session is still torn down cleanly.
+        lifecycle.value = []
+        let failed = DispatchSemaphore(value: 0)
+        engine.setEventHandler { event in
+            if case .reconfigurationFailed = event {
+                failed.signal()
+            }
+        }
+        backend.nextError = AudioCaptureError.ioStartFailed(status: -1)
+        engine.setOutputDeviceSelection(.systemDefault)
+        #expect(failed.wait(timeout: .now() + 2.0) == .success)
+        #expect(lifecycle.value == ["beginMutedHandoff", "startSession", "teardown"])
+        #expect(backend.createdSessions[1].beginMutedHandoffCount == 1)
+        #expect(backend.createdSessions[1].teardownCount == 1)
+        #expect(engine.state == .stopped)
+    }
+
     @Test("Disconnecting an explicit output device falls back to system default and notifies")
     func explicitOutputDeviceDisconnectFallsBackToSystemDefault() throws {
         let speakers = AudioOutputDevice(
@@ -1203,6 +1318,12 @@ private final class LockedBox<Value>: @unchecked Sendable {
             storage = newValue
         }
     }
+
+    func withLock(_ body: (inout Value) -> Void) {
+        lock.lock()
+        defer { lock.unlock() }
+        body(&storage)
+    }
 }
 
 private final class EventRecorder: @unchecked Sendable {
@@ -1307,13 +1428,21 @@ private final class MockPassthroughSession: AudioPassthroughSession, @unchecked 
     private let lock = NSLock()
     private var _dspConfiguration: DSPConfiguration
     private var _teardownCount = 0
+    private var _beginMutedHandoffCount = 0
     private var _inPlaceDSPUpdateCount = 0
     private var _nextDSPUpdateError: (any Error)?
+    private let onLifecycleEvent: (@Sendable (String) -> Void)?
 
     var teardownCount: Int {
         lock.lock()
         defer { lock.unlock() }
         return _teardownCount
+    }
+
+    var beginMutedHandoffCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return _beginMutedHandoffCount
     }
 
     var inPlaceDSPUpdateCount: Int {
@@ -1367,12 +1496,14 @@ private final class MockPassthroughSession: AudioPassthroughSession, @unchecked 
         outputDeviceResolution: AudioOutputDeviceResolution,
         dspConfiguration: DSPConfiguration = .standard,
         pitchControlStore: PitchShiftControlStore = PitchShiftControlStore(),
-        supportsInPlaceDSPUpdate: Bool = true
+        supportsInPlaceDSPUpdate: Bool = true,
+        onLifecycleEvent: (@Sendable (String) -> Void)? = nil
     ) {
         self.outputDeviceResolution = outputDeviceResolution
         self._dspConfiguration = dspConfiguration
         self.pitchControlStore = pitchControlStore
         self.supportsInPlaceDSPUpdate = supportsInPlaceDSPUpdate
+        self.onLifecycleEvent = onLifecycleEvent
     }
 
     func updateDSPConfiguration(_ configuration: DSPConfiguration) throws -> Bool {
@@ -1390,10 +1521,20 @@ private final class MockPassthroughSession: AudioPassthroughSession, @unchecked 
         return true
     }
 
+    func beginMutedHandoff() {
+        lock.lock()
+        _beginMutedHandoffCount += 1
+        let callback = onLifecycleEvent
+        lock.unlock()
+        callback?("beginMutedHandoff")
+    }
+
     func teardown() {
         lock.lock()
-        defer { lock.unlock() }
         _teardownCount += 1
+        let callback = onLifecycleEvent
+        lock.unlock()
+        callback?("teardown")
     }
 }
 
@@ -1409,6 +1550,20 @@ private final class MockPassthroughBackend: AudioPassthroughBackend, @unchecked 
     private var _queuedErrors: [AudioCaptureError] = []
     private var _startAttemptCount = 0
     private var _supportsInPlaceDSPUpdate = true
+    private var _onLifecycleEvent: (@Sendable (String) -> Void)?
+
+    var onLifecycleEvent: (@Sendable (String) -> Void)? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _onLifecycleEvent
+        }
+        set {
+            lock.lock()
+            defer { lock.unlock() }
+            _onLifecycleEvent = newValue
+        }
+    }
 
     var supportsInPlaceDSPUpdate: Bool {
         get {
@@ -1538,6 +1693,7 @@ private final class MockPassthroughBackend: AudioPassthroughBackend, @unchecked 
         defer { lock.unlock() }
         _startAttemptCount += 1
         _recordedSelections.append(outputDeviceSelection)
+        _onLifecycleEvent?("startSession")
         if !_queuedErrors.isEmpty {
             throw _queuedErrors.removeFirst()
         }
@@ -1565,7 +1721,8 @@ private final class MockPassthroughBackend: AudioPassthroughBackend, @unchecked 
             outputDeviceResolution: resolution,
             dspConfiguration: _dspConfiguration,
             pitchControlStore: pitchControlStore,
-            supportsInPlaceDSPUpdate: _supportsInPlaceDSPUpdate
+            supportsInPlaceDSPUpdate: _supportsInPlaceDSPUpdate,
+            onLifecycleEvent: _onLifecycleEvent
         )
         _createdSessions.append(session)
         return session

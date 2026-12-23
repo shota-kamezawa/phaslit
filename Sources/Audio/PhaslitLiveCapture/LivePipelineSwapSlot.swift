@@ -283,3 +283,105 @@ package final class LivePipelineSwapBox: @unchecked Sendable {
         return toRelease
     }
 }
+
+/// Real-time audio-thread-owned mute/fade-out state used while keeping an old Process Tap alive
+/// during an output-device reconfiguration handoff.
+///
+/// Stores only primitive value types so it executes on the Core Audio IOProc thread with zero
+/// heap allocations, zero locks, and zero Swift ARC traffic.
+package struct LiveHandoffMuteState: Sendable {
+    package static let defaultFadeOutDurationSeconds: Double = 0.004
+    package static let minimumFadeOutFrames: Int = 64
+
+    package let fadeOutLength: Int
+    package private(set) var isMuted: Bool = false
+    private var fadeOutIndex: Int = 0
+    private var fadeOutStartLeft: Float = 0
+    private var fadeOutStartRight: Float = 0
+    private var lastOutputLeft: Float = 0
+    private var lastOutputRight: Float = 0
+
+    package var isFullySilent: Bool {
+        isMuted && fadeOutIndex >= fadeOutLength
+    }
+
+    package init(sampleRate: Double) {
+        let validRate =
+            (sampleRate.isFinite && sampleRate > 0)
+            ? sampleRate
+            : StereoSTFTPipeline.defaultSampleRate
+        self.fadeOutLength = max(
+            Self.minimumFadeOutFrames,
+            Int((validRate * Self.defaultFadeOutDurationSeconds).rounded())
+        )
+    }
+
+    /// Arms a one-way smooth raised-cosine fade-out to silence. Repeated calls are no-ops.
+    package mutating func armMute() {
+        guard !isMuted else {
+            return
+        }
+        isMuted = true
+        fadeOutStartLeft = lastOutputLeft
+        fadeOutStartRight = lastOutputRight
+        if fadeOutStartLeft != 0 || fadeOutStartRight != 0 {
+            fadeOutIndex = 0
+        } else {
+            fadeOutIndex = fadeOutLength
+        }
+    }
+
+    /// Tracks the trailing sample while unmuted, or writes a fade-out tail followed by exact zeros while muted.
+    package mutating func apply(
+        left: UnsafeMutablePointer<Float>,
+        right: UnsafeMutablePointer<Float>,
+        frameCount: Int
+    ) {
+        guard frameCount > 0 else {
+            return
+        }
+        guard isMuted else {
+            lastOutputLeft = left[frameCount - 1]
+            lastOutputRight = right[frameCount - 1]
+            return
+        }
+
+        for index in 0..<frameCount {
+            if fadeOutIndex < fadeOutLength {
+                let progress = (Float(fadeOutIndex) + 0.5) / Float(fadeOutLength)
+                let gain = 0.5 * (1.0 + cos(Float.pi * progress))
+                left[index] = fadeOutStartLeft * gain
+                right[index] = fadeOutStartRight * gain
+                fadeOutIndex += 1
+            } else {
+                left[index] = 0
+                right[index] = 0
+            }
+        }
+
+        lastOutputLeft = left[frameCount - 1]
+        lastOutputRight = right[frameCount - 1]
+    }
+}
+
+/// Heap-allocated wrapper owning a C11 atomic flag signaling the IOProc to enter muted handoff mode.
+internal final class AtomicHandoffMuteFlag: @unchecked Sendable {
+    private let storage: UnsafeMutablePointer<PhaslitAtomicGeneration>
+
+    var pointer: UnsafePointer<PhaslitAtomicGeneration> {
+        UnsafePointer(storage)
+    }
+
+    init() {
+        self.storage = UnsafeMutablePointer<PhaslitAtomicGeneration>.allocate(capacity: 1)
+        phaslit_atomic_generation_init(self.storage)
+    }
+
+    deinit {
+        storage.deallocate()
+    }
+
+    func arm() {
+        phaslit_atomic_generation_increment(storage)
+    }
+}

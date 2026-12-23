@@ -464,6 +464,37 @@ struct AudioFileOutputDeviceTests {
         #expect(harness.backend.isPitchTransposeEnabled == true)
     }
 
+    @Test("Switching between systemDefault and the same effective device skips graph rebuild while playing")
+    func sameEffectiveDeviceSwitchSkipsGraphRebuild() throws {
+        let harness = try Harness()
+        defer { harness.cleanup() }
+        let url = try TestAudioFile.write(
+            in: harness.directory,
+            duration: 3.0,
+            tones: [TestAudioFile.Tone(frequencyHz: 1_000), TestAudioFile.Tone(frequencyHz: 1_000)]
+        )
+        let metadata = try harness.backend.loadFile(at: url)
+        try harness.backend.play()
+        let engineBeforeSwitch = try #require(harness.backend.graph?.engine)
+        #expect(harness.applier.appliedDeviceIDs == [Self.builtIn.id])
+
+        // While playing, switching .systemDefault -> explicit builtIn does not rebuild or emit reconfigured.
+        harness.backend.setOutputDeviceSelection(.device(uid: Self.builtIn.uid))
+        #expect(harness.backend.outputDeviceSelection == .device(uid: Self.builtIn.uid))
+        #expect(harness.backend.state == .playing(file: metadata, outputDevice: Self.builtIn))
+        #expect(harness.backend.graph?.engine === engineBeforeSwitch)
+        #expect(harness.applier.appliedDeviceIDs == [Self.builtIn.id])
+        #expect(!harness.recorder.events.contains(.outputDeviceReconfigured(outputDevice: Self.builtIn)))
+
+        // Switching back to .systemDefault also skips rebuild while default is still builtIn.
+        harness.backend.setOutputDeviceSelection(.systemDefault)
+        #expect(harness.backend.outputDeviceSelection == .systemDefault)
+        #expect(harness.backend.state == .playing(file: metadata, outputDevice: Self.builtIn))
+        #expect(harness.backend.graph?.engine === engineBeforeSwitch)
+        #expect(harness.applier.appliedDeviceIDs == [Self.builtIn.id])
+        #expect(!harness.recorder.events.contains(.outputDeviceReconfigured(outputDevice: Self.builtIn)))
+    }
+
     // MARK: - Follow Default vs Pinned Behavior
 
     @Test("System default follows OS default changes while pinned device ignores OS default changes")
