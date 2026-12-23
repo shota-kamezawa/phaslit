@@ -609,49 +609,130 @@ struct CoreAudioPassthroughBackendTests {
 
     @Test("waitUntilMutedHandoffSilent waits for fade-out silence and honors cancellation and timeout")
     func waitUntilMutedHandoffSilentBehavior() throws {
-        let state = MockPassthroughHALState()
-        let backend = CoreAudioPassthroughBackend(
-            dspConfiguration: DSPConfiguration(fftSize: 512, hopSize: 128),
-            hal: state.hal
-        )
-        let session = try #require(try backend.startSession(for: .systemAudio) as? CoreAudioPassthroughSession)
-        let capturedProc = try #require(state.capturedIOProc)
-        let clientData = try #require(state.capturedClientData)
+        // 1. Timeout, cancellation, and single-callback completion for buffer >= fade-out length (512 >= 192 frames).
+        do {
+            let state = MockPassthroughHALState()
+            let backend = CoreAudioPassthroughBackend(
+                dspConfiguration: DSPConfiguration(fftSize: 512, hopSize: 128),
+                hal: state.hal
+            )
+            let session = try #require(try backend.startSession(for: .systemAudio) as? CoreAudioPassthroughSession)
+            defer { session.teardown() }
+            let capturedProc = try #require(state.capturedIOProc)
+            let clientData = try #require(state.capturedClientData)
+            let renderContext = clientData.assumingMemoryBound(to: PassthroughRenderContext.self)
 
-        // 1. Timeout exits promptly when mute has not completed.
-        let timeoutStart = Date()
-        session.waitUntilMutedHandoffSilent(timeout: 0.02, shouldCancel: { false })
-        #expect(Date().timeIntervalSince(timeoutStart) < 0.25)
+            // Timeout exits promptly when mute has not completed.
+            let timeoutStart = Date()
+            session.waitUntilMutedHandoffSilent(timeout: 0.02, shouldCancel: { false })
+            #expect(Date().timeIntervalSince(timeoutStart) < 0.25)
 
-        // 2. Cancellation exits immediately without waiting for the full timeout.
-        let cancelStart = Date()
-        session.waitUntilMutedHandoffSilent(timeout: 1.0, shouldCancel: { true })
-        #expect(Date().timeIntervalSince(cancelStart) < 0.2)
+            // Cancellation exits immediately without waiting for the full timeout.
+            let cancelStart = Date()
+            session.waitUntilMutedHandoffSilent(timeout: 1.0, shouldCancel: { true })
+            #expect(Date().timeIntervalSince(cancelStart) < 0.2)
 
-        // 3. Arm muted handoff, run IOProc until fade-out completes and exact silence latches, then confirm fast return.
-        var now = AudioTimeStamp()
-        var inTime = AudioTimeStamp()
-        var outTime = AudioTimeStamp()
-        let tapBuffer = [Float](repeating: 0.5, count: 1_024)
-        withMockAudioBufferList(buffers: [(2, tapBuffer)]) { inList in
-            withMockMutableAudioBufferList(buffers: [(2, [Float](repeating: 0.0, count: 1_024))]) { outList, _ in
-                _ = capturedProc(300, &now, inList, &inTime, outList, &outTime, clientData)
-            }
-        }
-        session.beginMutedHandoff()
-        // First callback performs fade-out; second callback hits isFullySilent and sets silent flag.
-        for _ in 0..<2 {
-            withMockAudioBufferList(buffers: [(2, tapBuffer)]) { inList in
-                withMockMutableAudioBufferList(buffers: [(2, [Float](repeating: 0.0, count: 1_024))]) { outList, _ in
-                    _ = capturedProc(300, &now, inList, &inTime, outList, &outTime, clientData)
+            // Warm up past STFT latency + startup fade-in so trailing samples are non-zero before arming mute.
+            var now = AudioTimeStamp()
+            var inTime = AudioTimeStamp()
+            var outTime = AudioTimeStamp()
+            let tapBuffer = [Float](repeating: 0.5, count: 1_024)
+            var lastTrailingSample: Float = 0
+            for _ in 0..<4 {
+                withMockAudioBufferList(buffers: [(2, tapBuffer)]) { inList in
+                    withMockMutableAudioBufferList(buffers: [(2, [Float](repeating: 0.0, count: 1_024))]) {
+                        outList, readOut in
+                        let status = capturedProc(300, &now, inList, &inTime, outList, &outTime, clientData)
+                        #expect(status == noErr)
+                        lastTrailingSample = readOut()[0].last ?? 0
+                    }
                 }
             }
-        }
-        let silentStart = Date()
-        session.waitUntilMutedHandoffSilent(timeout: 1.0, shouldCancel: { false })
-        #expect(Date().timeIntervalSince(silentStart) < 0.2)
+            #expect(abs(lastTrailingSample) > 0.1)
 
-        session.teardown()
+            // Arm muted handoff and run exactly ONE 512-frame callback: fade-out (192 frames) finishes in-callback.
+            session.beginMutedHandoff()
+            withMockAudioBufferList(buffers: [(2, tapBuffer)]) { inList in
+                withMockMutableAudioBufferList(buffers: [(2, [Float](repeating: 0.0, count: 1_024))]) { outList, _ in
+                    let status = capturedProc(300, &now, inList, &inTime, outList, &outTime, clientData)
+                    #expect(status == noErr)
+                }
+            }
+            #expect(phaslit_atomic_generation_load(renderContext.pointee.handoffMuteSilentFlag) == 1)
+
+            let silentStart = Date()
+            session.waitUntilMutedHandoffSilent(timeout: 1.0, shouldCancel: { false })
+            #expect(Date().timeIntervalSince(silentStart) < 0.2)
+        }
+
+        // 2. Small buffer (< fade-out length, 64 frames at 48 kHz -> 192-frame fade completes on 3rd callback).
+        do {
+            let state = MockPassthroughHALState()
+            let backend = CoreAudioPassthroughBackend(
+                dspConfiguration: DSPConfiguration(fftSize: 512, hopSize: 128),
+                hal: state.hal
+            )
+            let session = try #require(try backend.startSession(for: .systemAudio) as? CoreAudioPassthroughSession)
+            defer { session.teardown() }
+            let capturedProc = try #require(state.capturedIOProc)
+            let clientData = try #require(state.capturedClientData)
+            let renderContext = clientData.assumingMemoryBound(to: PassthroughRenderContext.self)
+
+            var now = AudioTimeStamp()
+            var inTime = AudioTimeStamp()
+            var outTime = AudioTimeStamp()
+            let warmupBuffer = [Float](repeating: 0.5, count: 1_024)
+            var lastTrailingSample: Float = 0
+            for _ in 0..<4 {
+                withMockAudioBufferList(buffers: [(2, warmupBuffer)]) { inList in
+                    withMockMutableAudioBufferList(buffers: [(2, [Float](repeating: 0.0, count: 1_024))]) {
+                        outList, readOut in
+                        let status = capturedProc(300, &now, inList, &inTime, outList, &outTime, clientData)
+                        #expect(status == noErr)
+                        lastTrailingSample = readOut()[0].last ?? 0
+                    }
+                }
+            }
+            #expect(abs(lastTrailingSample) > 0.1)
+
+            session.beginMutedHandoff()
+            let smallTapBuffer = [Float](repeating: 0.5, count: 128)  // 64 stereo frames
+
+            // Callbacks 1 & 2 (64 and 128 frames): fade-out is still in progress, silent flag must stay 0.
+            for _ in 0..<2 {
+                withMockAudioBufferList(buffers: [(2, smallTapBuffer)]) { inList in
+                    withMockMutableAudioBufferList(buffers: [(2, [Float](repeating: 0.0, count: 128))]) { outList, _ in
+                        let status = capturedProc(300, &now, inList, &inTime, outList, &outTime, clientData)
+                        #expect(status == noErr)
+                    }
+                }
+                #expect(phaslit_atomic_generation_load(renderContext.pointee.handoffMuteSilentFlag) == 0)
+            }
+
+            // Callback 3 (192 frames): fade-out finishes and silent flag is signaled immediately without a 4th callback.
+            withMockAudioBufferList(buffers: [(2, smallTapBuffer)]) { inList in
+                withMockMutableAudioBufferList(buffers: [(2, [Float](repeating: 0.0, count: 128))]) { outList, _ in
+                    let status = capturedProc(300, &now, inList, &inTime, outList, &outTime, clientData)
+                    #expect(status == noErr)
+                }
+            }
+            #expect(phaslit_atomic_generation_load(renderContext.pointee.handoffMuteSilentFlag) == 1)
+
+            let silentStart = Date()
+            session.waitUntilMutedHandoffSilent(timeout: 1.0, shouldCancel: { false })
+            #expect(Date().timeIntervalSince(silentStart) < 0.2)
+
+            // Callback 4: subsequent callback writes exact zeros and does not re-increment the silent flag.
+            withMockAudioBufferList(buffers: [(2, smallTapBuffer)]) { inList in
+                withMockMutableAudioBufferList(buffers: [(2, [Float](repeating: 0.9, count: 128))]) {
+                    outList, readOut in
+                    let status = capturedProc(300, &now, inList, &inTime, outList, &outTime, clientData)
+                    #expect(status == noErr)
+                    #expect(readOut()[0].allSatisfy { $0 == 0 })
+                }
+            }
+            #expect(phaslit_atomic_generation_load(renderContext.pointee.handoffMuteSilentFlag) == 1)
+        }
     }
 
     @Test("Reuses detached Process Tap across output device switches and destroys it once on final teardown")
