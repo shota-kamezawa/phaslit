@@ -223,18 +223,19 @@ struct ContentView: View {
     }
 
     private func trailingColumn(isTwoColumn: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 5) {
             presetSection
             spatialControlsSection
             frequencyFilterSection
             outputDeviceSection
             InputMonitorSectionView(monitor: viewModel.inputMonitor)
             residencySection
-            if isTwoColumn {
-                Spacer(minLength: 0)
-            }
         }
-        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .frame(
+            maxWidth: .infinity,
+            maxHeight: isTwoColumn ? .infinity : nil,
+            alignment: .topLeading
+        )
     }
 
     private var liveModeDropOverlay: some View {
@@ -476,7 +477,7 @@ struct ContentView: View {
     // MARK: - Spatial DSP Controls
 
     private var spatialControlsSection: some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text("Mode")
                     .font(.subheadline.weight(.medium))
@@ -511,7 +512,7 @@ struct ContentView: View {
             processingLatencyRow
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 7)
+        .padding(.vertical, 6)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
     }
@@ -635,7 +636,7 @@ struct ContentView: View {
     // MARK: - Frequency Band Filter Controls (HPF / LPF)
 
     private var frequencyFilterSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .center, spacing: 8) {
                 Button {
                     viewModel.isFrequencyFilterExpanded.toggle()
@@ -714,7 +715,7 @@ struct ContentView: View {
             }
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 8)
+        .padding(.vertical, 6)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
     }
