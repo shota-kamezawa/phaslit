@@ -43,8 +43,8 @@ description: >-
    mise run check:release-version X.Y.Z
    ```
 3. [`docs/development.md`](../../../docs/development.md) に沿って README 用サムネイル（スクリーンショット）とアイコン派生アセットを最新化する:
-   - スクリーンショット再生成: `mise run screenshots` を実行し、`docs/images/` の差分を確認・反映する。
-   - アイコン派生アセット再生成: `Resources/AppIcon.icon` に変更がある場合（または再生成可能な Xcode 環境での同期確認として）`mise run icons` を実行し、`docs/images/phaslit-app-icon-{light,dark}.png` と `Resources/AppIcon.icns` の差分を確認・反映する（`Resources/AppIcon.icon` 未変更かつ `ictool` 不在環境ではスキップ可。変更があるのに `ictool` 不在の場合はユーザーへ報告する）。
+   - スクリーンショット再生成: `mise run generate:screenshots` を実行し、`docs/images/` の差分を確認・反映する。
+   - アイコン派生アセット再生成: `Resources/AppIcon.icon` に変更がある場合（または再生成可能な Xcode 環境での同期確認として）`mise run generate:icons` を実行し、`docs/images/phaslit-app-icon-{light,dark}.png` と `Resources/AppIcon.icns` の差分を確認・反映する（`Resources/AppIcon.icon` 未変更かつ `ictool` 不在環境ではスキップ可。変更があるのに `ictool` 不在の場合はユーザーへ報告する）。
 4. `mise run check`（および必要に応じて `mise run test`）で検証し、意味のある単位で署名付きコミットを作成して push し、Draft PR を作成する。
    - バージョン更新コミット例: `chore: vX.Y.Z リリースに向けてバージョンを更新`
 5. CI 通過と `main` へのマージをユーザーに依頼し、マージ完了まで待機する。
