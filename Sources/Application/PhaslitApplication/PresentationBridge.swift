@@ -104,6 +104,71 @@ extension PhaslitViewModel {
     }
 
     private static let systemAudioSourceOptionID = "system"
+    private static let systemDefaultOutputDeviceOptionID = "__system_default__"
+    private static let explicitOutputDeviceOptionPrefix = "output:"
+
+    /// Stable selection identifier for the currently chosen output audio device.
+    package var selectedOutputDeviceOptionID: String {
+        switch outputDeviceSelection {
+        case .systemDefault:
+            return Self.systemDefaultOutputDeviceOptionID
+        case .device(let uid):
+            return Self.outputDeviceOptionID(forUID: uid)
+        }
+    }
+
+    /// Presentation-ready system default output device option (`システムデフォルト（<デバイス名>）`).
+    package var systemDefaultOutputDeviceOption: OutputDeviceOption {
+        let resolvedDefault = defaultOutputDevice ?? outputDevices.first(where: \.isDefault)
+        return OutputDeviceOption(
+            id: Self.systemDefaultOutputDeviceOptionID,
+            label: PhaslitFormatting.formatSystemDefaultOutputDeviceLabel(defaultDevice: resolvedDefault),
+            isSystemDefaultOption: true
+        )
+    }
+
+    /// Presentation-ready selectable explicit output device options.
+    package var outputDeviceOptions: [OutputDeviceOption] {
+        outputDevices.map { device in
+            OutputDeviceOption(
+                id: Self.outputDeviceOptionID(forUID: device.uid),
+                label: PhaslitFormatting.formatOutputDeviceOptionLabel(device),
+                isSystemDefaultOption: false
+            )
+        }
+    }
+
+    /// Presentation-ready orphaned selection option when an explicit UID is not currently listed.
+    package var orphanedOutputDeviceOption: OutputDeviceOption? {
+        guard case .device(let uid) = outputDeviceSelection,
+            !outputDevices.contains(where: { $0.uid == uid })
+        else {
+            return nil
+        }
+        return OutputDeviceOption(
+            id: Self.outputDeviceOptionID(forUID: uid),
+            label: "\(uid)（未接続）",
+            isSystemDefaultOption: false,
+            isOrphaned: true
+        )
+    }
+
+    /// Selects an output audio device from its presentation option identifier.
+    package func selectOutputDevice(optionID: String) {
+        if optionID == Self.systemDefaultOutputDeviceOptionID {
+            selectOutputDevice(.systemDefault)
+            return
+        }
+        let prefix = Self.explicitOutputDeviceOptionPrefix
+        if optionID.hasPrefix(prefix) {
+            let uid = String(optionID.dropFirst(prefix.count))
+            selectOutputDevice(AudioOutputDeviceSelection(deviceUID: uid))
+        }
+    }
+
+    private static func outputDeviceOptionID(forUID uid: String) -> String {
+        "\(explicitOutputDeviceOptionPrefix)\(uid)"
+    }
 
     private static func processSourceOptionID(for process: AudioProcess) -> String {
         "process:\(process.id):\(process.pid)"

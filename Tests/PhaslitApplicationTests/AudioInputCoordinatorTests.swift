@@ -252,6 +252,43 @@ struct AudioInputCoordinatorTests {
             Issue.record("Expected filePlayback latency metrics while file playback is running")
         }
     }
+
+    @Test("setOutputDeviceSelection synchronizes live and file engines and preserves mode-switch exclusivity")
+    func outputDeviceSelectionSyncAndModeSwitchExclusivity() throws {
+        let liveBackend = MockCoordinatorLiveBackend()
+        let fileBackend = MockFilePlaybackBackend()
+        let coordinator = AudioInputCoordinator(
+            liveEngine: ProcessTapAudioEngine(backend: liveBackend),
+            fileEngine: AudioFilePlaybackEngine(backend: fileBackend)
+        )
+
+        let dacSelection = AudioOutputDeviceSelection.device(uid: "usb-dac-uid")
+        coordinator.setOutputDeviceSelection(dacSelection)
+        #expect(coordinator.outputDeviceSelection == dacSelection)
+        #expect(coordinator.liveEngine.outputDeviceSelection == dacSelection)
+        #expect(coordinator.fileEngine.outputDeviceSelection == dacSelection)
+        #expect(fileBackend.recordedOutputDeviceSelections.last == dacSelection)
+
+        _ = try coordinator.startLiveCapture(source: .systemAudio)
+        #expect(liveBackend.recordedOutputDeviceSelections == [dacSelection])
+        #expect(liveBackend.createdSessions.count == 1)
+        #expect(liveBackend.createdSessions[0].teardownCount == 0)
+
+        // Switching to file playback tears down live capture while retaining the shared output selection.
+        _ = try coordinator.loadAudioFile(at: URL(fileURLWithPath: "/tmp/track.wav"))
+        try coordinator.playFile()
+        #expect(coordinator.mode == .filePlayback)
+        #expect(liveBackend.createdSessions[0].teardownCount == 1)
+        #expect(coordinator.liveEngine.outputDeviceSelection == dacSelection)
+        #expect(coordinator.fileEngine.outputDeviceSelection == dacSelection)
+
+        // Switching back to live capture releases file playback and starts live capture with the same selection.
+        let releaseCountBeforeLiveRestart = fileBackend.releaseCount
+        _ = try coordinator.startLiveCapture(source: .systemAudio)
+        #expect(coordinator.mode == .liveCapture)
+        #expect(fileBackend.releaseCount == releaseCountBeforeLiveRestart + 1)
+        #expect(liveBackend.recordedOutputDeviceSelections == [dacSelection, dacSelection])
+    }
 }
 
 // MARK: - Test Doubles
@@ -296,6 +333,7 @@ private final class MockCoordinatorLiveBackend: AudioPassthroughBackend, @unchec
     private var _pitchTranspose: PitchTranspose = .zero
     private var _recordedTransposeEnabled: [Bool] = []
     private var _recordedTransposes: [PitchTranspose] = []
+    private var _recordedOutputDeviceSelections: [AudioOutputDeviceSelection] = []
     private var _createdSessions: [MockCoordinatorLiveSession] = []
 
     var dspConfiguration: DSPConfiguration {
@@ -349,6 +387,12 @@ private final class MockCoordinatorLiveBackend: AudioPassthroughBackend, @unchec
         lock.unlock()
     }
 
+    var recordedOutputDeviceSelections: [AudioOutputDeviceSelection] {
+        lock.lock()
+        defer { lock.unlock() }
+        return _recordedOutputDeviceSelections
+    }
+
     var createdSessions: [MockCoordinatorLiveSession] {
         lock.lock()
         defer { lock.unlock() }
@@ -356,8 +400,16 @@ private final class MockCoordinatorLiveBackend: AudioPassthroughBackend, @unchec
     }
 
     func startSession(for source: AudioCaptureSource) throws -> any AudioPassthroughSession {
+        try startSession(for: source, outputDeviceSelection: .systemDefault)
+    }
+
+    func startSession(
+        for source: AudioCaptureSource,
+        outputDeviceSelection: AudioOutputDeviceSelection
+    ) throws -> any AudioPassthroughSession {
         lock.lock()
         let config = _dspConfiguration
+        _recordedOutputDeviceSelections.append(outputDeviceSelection)
         let session = MockCoordinatorLiveSession(
             outputDevice: AudioOutputDevice(id: 50, uid: "TestOut", name: "TestOut", sampleRate: 48_000),
             dspConfiguration: config

@@ -488,4 +488,55 @@ struct AudioInputDeviceTests {
         captured?()
         #expect(lateRecorder.events.isEmpty)
     }
+
+    @Test("Excludes CADefaultDeviceAggregate and hidden devices while keeping user aggregate devices")
+    func excludesSystemDefaultAggregateAndHiddenDevices() {
+        let descriptors: [RawAudioInputDeviceDescriptor] = [
+            RawAudioInputDeviceDescriptor(
+                id: 1,
+                uid: "builtin-mic",
+                name: "MacBook Pro Mic",
+                inputChannelCount: 1,
+                sampleRate: 48_000,
+                transportType: .builtIn
+            ),
+            RawAudioInputDeviceDescriptor(
+                id: 2,
+                uid: "CADefaultDeviceAggregate-12345-0",
+                name: "Default Input",
+                inputChannelCount: 2,
+                sampleRate: 48_000,
+                transportType: .aggregate
+            ),
+            RawAudioInputDeviceDescriptor(
+                id: 3,
+                uid: "system-default-alt-uid",
+                name: "CADefaultDeviceAggregate-12345-1",
+                inputChannelCount: 2,
+                sampleRate: 48_000,
+                transportType: .aggregate
+            ),
+            RawAudioInputDeviceDescriptor(
+                id: 4,
+                uid: "hidden-device-uid",
+                name: "Hidden Input",
+                inputChannelCount: 2,
+                sampleRate: 48_000,
+                transportType: .virtual,
+                isHidden: true
+            ),
+            RawAudioInputDeviceDescriptor(
+                id: 5,
+                uid: "user-aggregate",
+                name: "My Aggregate",
+                inputChannelCount: 4,
+                sampleRate: 48_000,
+                transportType: .aggregate,
+                isHidden: false
+            ),
+        ]
+
+        let list = AudioInputDeviceCatalog.buildDeviceList(from: descriptors, defaultDeviceID: 1)
+        #expect(list.map(\.uid) == ["builtin-mic", "user-aggregate"])
+    }
 }

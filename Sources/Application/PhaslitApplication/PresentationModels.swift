@@ -145,6 +145,26 @@ package struct CaptureSourceOption: Identifiable, Hashable, Sendable {
     }
 }
 
+/// Presentation-layer descriptor for a selectable audio output device option.
+package struct OutputDeviceOption: Identifiable, Hashable, Sendable {
+    package let id: String
+    package let label: String
+    package let isSystemDefaultOption: Bool
+    package let isOrphaned: Bool
+
+    package init(
+        id: String,
+        label: String,
+        isSystemDefaultOption: Bool = false,
+        isOrphaned: Bool = false
+    ) {
+        self.id = id
+        self.label = label
+        self.isSystemDefaultOption = isSystemDefaultOption
+        self.isOrphaned = isOrphaned
+    }
+}
+
 /// Single label/value row displayed inside a latency breakdown popover.
 package struct LatencyBreakdownRow: Identifiable, Equatable, Sendable {
     package let id: String

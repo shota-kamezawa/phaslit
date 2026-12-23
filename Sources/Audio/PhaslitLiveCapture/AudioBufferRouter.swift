@@ -117,7 +117,8 @@ package enum AudioBufferRouter {
         scratch: StereoRenderScratch,
         declickState: UnsafeMutablePointer<LivePipelineDeclickState>? = nil,
         pitchShiftStage: RealtimePitchShiftStage? = nil,
-        pitchShiftControl: UnsafePointer<PhaslitAtomicPitchShiftControl>? = nil
+        pitchShiftControl: UnsafePointer<PhaslitAtomicPitchShiftControl>? = nil,
+        handoffMuteState: UnsafeMutablePointer<LiveHandoffMuteState>? = nil
     ) -> Int {
         guard let output else {
             return 0
@@ -187,6 +188,13 @@ package enum AudioBufferRouter {
                     outputRight: scratch.outputRight,
                     frameCount: chunk,
                     controlPointer: pitchShiftControl
+                )
+            }
+            if let handoffMuteState {
+                handoffMuteState.pointee.apply(
+                    left: scratch.outputLeft,
+                    right: scratch.outputRight,
+                    frameCount: chunk
                 )
             }
             writeStereo(
@@ -395,6 +403,14 @@ package enum AudioBufferRouter {
                 outSamples[frameOffset + frame] = (left[frame] + right[frame]) * 0.5
             }
         }
+    }
+
+    /// Zero-fills all output buffers in `output` (used once a muted handoff fade-out completes).
+    internal static func zeroOutput(output: UnsafeMutablePointer<AudioBufferList>?) {
+        guard let output else {
+            return
+        }
+        zeroOutputBuffers(UnsafeMutableAudioBufferListPointer(output))
     }
 
     private static func zeroOutputBuffers(_ outputBuffers: UnsafeMutableAudioBufferListPointer) {

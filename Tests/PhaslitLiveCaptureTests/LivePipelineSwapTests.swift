@@ -502,4 +502,55 @@ struct LivePipelineSwapTests {
             }
         }
     }
+
+    @Test("LiveHandoffMuteState passes through unmuted audio, fades out smoothly, and latches exact silence")
+    func handoffMuteStateFadeOutAndSilence() {
+        var muteState = LiveHandoffMuteState(sampleRate: 48_000)
+        #expect(muteState.fadeOutLength == 192)
+        #expect(!muteState.isMuted)
+        #expect(!muteState.isFullySilent)
+
+        var unmutedL: [Float] = [0.1, 0.25, 0.5, 0.8]
+        var unmutedR: [Float] = [-0.1, -0.25, -0.5, -0.8]
+        unmutedL.withUnsafeMutableBufferPointer { lPtr in
+            unmutedR.withUnsafeMutableBufferPointer { rPtr in
+                muteState.apply(left: lPtr.baseAddress!, right: rPtr.baseAddress!, frameCount: lPtr.count)
+            }
+        }
+        #expect(unmutedL == [0.1, 0.25, 0.5, 0.8])
+        #expect(unmutedR == [-0.1, -0.25, -0.5, -0.8])
+
+        muteState.armMute()
+        #expect(muteState.isMuted)
+        #expect(!muteState.isFullySilent)
+        // Repeated armMute calls are idempotent and must not restart the fade.
+        muteState.armMute()
+
+        var fadeL = [Float](repeating: 1.0, count: 256)
+        var fadeR = [Float](repeating: -1.0, count: 256)
+        fadeL.withUnsafeMutableBufferPointer { lPtr in
+            fadeR.withUnsafeMutableBufferPointer { rPtr in
+                muteState.apply(left: lPtr.baseAddress!, right: rPtr.baseAddress!, frameCount: lPtr.count)
+            }
+        }
+        #expect(muteState.isFullySilent)
+        // First sample starts just below 0.8 / -0.8 and decays monotonically to 0.
+        #expect(fadeL[0] > 0.79 && fadeL[0] < 0.8)
+        #expect(fadeR[0] < -0.79 && fadeR[0] > -0.8)
+        for index in 1..<muteState.fadeOutLength {
+            #expect(fadeL[index] <= fadeL[index - 1])
+            #expect(fadeR[index] >= fadeR[index - 1])
+        }
+        // After fadeOutLength samples, output is exact zero.
+        for index in muteState.fadeOutLength..<fadeL.count {
+            #expect(fadeL[index] == 0)
+            #expect(fadeR[index] == 0)
+        }
+
+        // Arming mute when already silent transitions immediately to fully silent.
+        var silentState = LiveHandoffMuteState(sampleRate: 48_000)
+        silentState.armMute()
+        #expect(silentState.isMuted)
+        #expect(silentState.isFullySilent)
+    }
 }

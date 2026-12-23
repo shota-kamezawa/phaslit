@@ -22,14 +22,38 @@ package final class AudioInputCoordinator: @unchecked Sendable {
 
     private let lock = NSLock()
     private var currentMode: AudioInputMode = .liveCapture
+    private var currentOutputDeviceSelection: AudioOutputDeviceSelection
 
-    package init(liveEngine: ProcessTapAudioEngine, fileEngine: AudioFilePlaybackEngine) {
+    package init(
+        liveEngine: ProcessTapAudioEngine,
+        fileEngine: AudioFilePlaybackEngine,
+        outputDeviceSelection: AudioOutputDeviceSelection = .systemDefault
+    ) {
         self.liveEngine = liveEngine
         self.fileEngine = fileEngine
+        self.currentOutputDeviceSelection = outputDeviceSelection
+        liveEngine.setOutputDeviceSelection(outputDeviceSelection)
+        fileEngine.setOutputDeviceSelection(outputDeviceSelection)
     }
 
     deinit {
         shutdown()
+    }
+
+    /// Shared output device selection synchronized across live capture and file playback engines.
+    package var outputDeviceSelection: AudioOutputDeviceSelection {
+        lock.lock()
+        defer { lock.unlock() }
+        return currentOutputDeviceSelection
+    }
+
+    /// Synchronizes the target output device selection to both live capture and file playback engines.
+    package func setOutputDeviceSelection(_ selection: AudioOutputDeviceSelection) {
+        lock.lock()
+        currentOutputDeviceSelection = selection
+        lock.unlock()
+        liveEngine.setOutputDeviceSelection(selection)
+        fileEngine.setOutputDeviceSelection(selection)
     }
 
     /// Currently selected input mode.

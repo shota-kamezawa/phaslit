@@ -3,6 +3,16 @@ import Foundation
 import PhaslitCoreAudioHAL
 import PhaslitDSP
 
+/// Opaque handle owning a detached Process Tap that can be reattached to a replacement session's
+/// Aggregate Device without unmuting the tapped process.
+///
+/// Implementations must guarantee that `invalidate()` is idempotent and that deallocation releases
+/// the underlying tap handle if it was not transferred to a new session.
+package protocol ReusableProcessTap: AnyObject, Sendable {
+    /// Destroys the underlying Process Tap and releases its resources. Idempotent.
+    func invalidate()
+}
+
 /// Active passthrough session handle owned by `ProcessTapAudioEngine`.
 package protocol AudioPassthroughSession: AnyObject, Sendable {
     /// Output device currently receiving the passthrough audio.
@@ -20,6 +30,15 @@ package protocol AudioPassthroughSession: AnyObject, Sendable {
     /// - Returns: `true` if updated in place, or `false` if this session does not support
     ///   in-place updates and requires a full restart fallback.
     func updateDSPConfiguration(_ configuration: DSPConfiguration) throws -> Bool
+    /// Smoothly mutes audio output while keeping the Process Tap active so tapped processes stay
+    /// muted during an output-device reconfiguration handoff.
+    func beginMutedHandoff()
+    /// Waits until the audio I/O callback has completed the muted handoff fade-out and is emitting
+    /// exact silence, or until `timeout` expires / `shouldCancel` returns `true`.
+    func waitUntilMutedHandoffSilent(timeout: TimeInterval, shouldCancel: @Sendable () -> Bool)
+    /// Stops audio I/O and destroys the Aggregate Device while detaching the Process Tap so it can
+    /// be reused by a replacement session. Returns `nil` when tap reuse is not supported.
+    func teardownAndDetachReusableTap() -> (any ReusableProcessTap)?
     /// Stops audio I/O and releases all underlying resources (IOProc, Aggregate Device, Process Tap).
     /// Must be safe to call multiple times (idempotent).
     func teardown()
@@ -41,6 +60,15 @@ extension AudioPassthroughSession {
     package func updateDSPConfiguration(_ configuration: DSPConfiguration) throws -> Bool {
         false
     }
+
+    package func beginMutedHandoff() {}
+
+    package func waitUntilMutedHandoffSilent(timeout: TimeInterval, shouldCancel: @Sendable () -> Bool) {}
+
+    package func teardownAndDetachReusableTap() -> (any ReusableProcessTap)? {
+        teardown()
+        return nil
+    }
 }
 
 /// Backend responsible for creating Core Audio Process Tap passthrough sessions.
@@ -61,6 +89,11 @@ package protocol AudioPassthroughBackend: Sendable {
     func startSession(
         for source: AudioCaptureSource,
         outputDeviceSelection: AudioOutputDeviceSelection
+    ) throws -> any AudioPassthroughSession
+    func startSession(
+        for source: AudioCaptureSource,
+        outputDeviceSelection: AudioOutputDeviceSelection,
+        reusingTap reusableTap: (any ReusableProcessTap)?
     ) throws -> any AudioPassthroughSession
 }
 
@@ -89,6 +122,15 @@ extension AudioPassthroughBackend {
     ) throws -> any AudioPassthroughSession {
         try startSession(for: source)
     }
+
+    package func startSession(
+        for source: AudioCaptureSource,
+        outputDeviceSelection: AudioOutputDeviceSelection,
+        reusingTap reusableTap: (any ReusableProcessTap)?
+    ) throws -> any AudioPassthroughSession {
+        reusableTap?.invalidate()
+        return try startSession(for: source, outputDeviceSelection: outputDeviceSelection)
+    }
 }
 
 /// Manages the lifecycle of Core Audio Process Tap passthrough playback.
@@ -100,6 +142,7 @@ package final class ProcessTapAudioEngine: @unchecked Sendable {
     package static let defaultReconfigurationDebounceInterval: TimeInterval = 0.2
     package static let defaultReconfigurationRetryDelay: TimeInterval = 0.25
     package static let defaultMaxReconfigurationRetries = 2
+    package static let defaultHandoffMuteTimeout: TimeInterval = 0.04
 
     private let backend: any AudioPassthroughBackend
     private let monitorFactory: any AudioSessionMonitorFactory
@@ -111,6 +154,7 @@ package final class ProcessTapAudioEngine: @unchecked Sendable {
 
     private let lock = NSLock()
     private var activeSession: (any AudioPassthroughSession)?
+    private var retainedReusableTap: (any ReusableProcessTap)?
     private var activeMonitor: (any AudioSessionMonitoring)?
     private var activeSource: AudioCaptureSource?
     private var activeOutputDevice: AudioOutputDevice?
@@ -216,12 +260,36 @@ package final class ProcessTapAudioEngine: @unchecked Sendable {
         }
         currentOutputDeviceSelection = selection
         pendingOutputDeviceFallback = nil
-        guard currentState.isActive, let source = activeSource else {
-            lock.unlock()
-            return
-        }
+        let isRunning = currentState.isRunning
+        let isActive = currentState.isActive
+        let source = activeSource
+        let currentDevice = activeOutputDevice
         let generation = sessionGeneration
         lock.unlock()
+
+        guard isActive, let source else {
+            return
+        }
+
+        if isRunning, let currentDevice,
+            isSelectionTargetingCurrentDevice(selection, currentDevice: currentDevice)
+        {
+            lock.lock()
+            let stillSameSession =
+                sessionGeneration == generation
+                && currentState.isRunning
+                && currentOutputDeviceSelection == selection
+            lock.unlock()
+            if stillSameSession {
+                attachMonitor(
+                    generation: generation,
+                    source: source,
+                    outputDevice: currentDevice,
+                    followDefaultOutputDevice: selection.isSystemDefault
+                )
+                return
+            }
+        }
 
         scheduleReconfiguration(
             generation: generation,
@@ -613,7 +681,21 @@ package final class ProcessTapAudioEngine: @unchecked Sendable {
         lock.unlock()
 
         previousWorkItem?.cancel()
-        immediateSession?.teardown()
+        if let immediateSession {
+            let detachedTap = immediateSession.teardownAndDetachReusableTap()
+            if let detachedTap {
+                var previousTapToInvalidate: (any ReusableProcessTap)?
+                lock.lock()
+                if sessionGeneration == generation {
+                    previousTapToInvalidate = retainedReusableTap
+                    retainedReusableTap = detachedTap
+                } else {
+                    previousTapToInvalidate = detachedTap
+                }
+                lock.unlock()
+                previousTapToInvalidate?.invalidate()
+            }
+        }
         handler?(.stateChanged(reconfiguringState))
 
         enqueue(workItem: workItem, delay: reconfigurationDebounceInterval)
@@ -632,17 +714,43 @@ package final class ProcessTapAudioEngine: @unchecked Sendable {
         }
         let requestedSelection = currentOutputDeviceSelection
         let oldSession = activeSession
+        let existingReusableTap = retainedReusableTap
         let oldMonitor = activeMonitor
         activeSession = nil
+        retainedReusableTap = nil
         activeMonitor = nil
         pendingReconfigurationWorkItem = nil
         lock.unlock()
 
         oldMonitor?.stop()
-        oldSession?.teardown()
+        let tapToReuse: (any ReusableProcessTap)?
+        if let oldSession {
+            existingReusableTap?.invalidate()
+            // Fade out the active output to exact silence, then detach the muted Process Tap
+            // so the tapped process remains continuously muted while rebuilding the Aggregate Device.
+            oldSession.beginMutedHandoff()
+            oldSession.waitUntilMutedHandoffSilent(timeout: Self.defaultHandoffMuteTimeout) { [weak self] in
+                guard let self else {
+                    return true
+                }
+                return !self.isCurrentGeneration(generation)
+            }
+            tapToReuse = oldSession.teardownAndDetachReusableTap()
+        } else {
+            tapToReuse = existingReusableTap
+        }
+
+        guard isCurrentGeneration(generation) else {
+            tapToReuse?.invalidate()
+            return
+        }
 
         do {
-            let newSession = try backend.startSession(for: source, outputDeviceSelection: requestedSelection)
+            let newSession = try backend.startSession(
+                for: source,
+                outputDeviceSelection: requestedSelection,
+                reusingTap: tapToReuse
+            )
             let resolution = newSession.outputDeviceResolution
             let newState = AudioEngineState.running(source: source, outputDevice: newSession.outputDevice)
 
@@ -713,17 +821,26 @@ package final class ProcessTapAudioEngine: @unchecked Sendable {
                     )
                 }
 
+                var previousTapToInvalidate: (any ReusableProcessTap)?
                 lock.lock()
                 guard sessionGeneration == generation else {
                     lock.unlock()
+                    tapToReuse?.invalidate()
                     return
                 }
+                if let existing = retainedReusableTap, existing !== tapToReuse {
+                    previousTapToInvalidate = existing
+                }
+                retainedReusableTap = tapToReuse
                 pendingReconfigurationWorkItem = retryWorkItem
                 lock.unlock()
 
+                previousTapToInvalidate?.invalidate()
                 enqueue(workItem: retryWorkItem, delay: reconfigurationRetryDelay)
                 return
             }
+
+            tapToReuse?.invalidate()
 
             lock.lock()
             guard sessionGeneration == generation else {
@@ -750,6 +867,28 @@ package final class ProcessTapAudioEngine: @unchecked Sendable {
         }
     }
 
+    private func isCurrentGeneration(_ generation: UInt64) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return sessionGeneration == generation
+    }
+
+    private func isSelectionTargetingCurrentDevice(
+        _ selection: AudioOutputDeviceSelection,
+        currentDevice: AudioOutputDevice
+    ) -> Bool {
+        switch selection {
+        case .device(let rawUID):
+            let trimmed = rawUID.trimmingCharacters(in: .whitespacesAndNewlines)
+            return !trimmed.isEmpty && currentDevice.uid == trimmed
+        case .systemDefault:
+            guard let observedDefault = currentOutputDeviceProvider() else {
+                return false
+            }
+            return isEquivalentOutputDevice(currentDevice, observedDefault)
+        }
+    }
+
     private func isEquivalentOutputDevice(
         _ lhs: AudioOutputDevice,
         _ rhs: AudioOutputDevice
@@ -769,6 +908,7 @@ package final class ProcessTapAudioEngine: @unchecked Sendable {
 
     private struct DetachedResources {
         let session: (any AudioPassthroughSession)?
+        let reusableTap: (any ReusableProcessTap)?
         let monitor: (any AudioSessionMonitoring)?
         let workItem: DispatchWorkItem?
     }
@@ -776,10 +916,12 @@ package final class ProcessTapAudioEngine: @unchecked Sendable {
     private func detachActiveResourcesLocked() -> DetachedResources {
         let detached = DetachedResources(
             session: activeSession,
+            reusableTap: retainedReusableTap,
             monitor: activeMonitor,
             workItem: pendingReconfigurationWorkItem
         )
         activeSession = nil
+        retainedReusableTap = nil
         activeMonitor = nil
         activeSource = nil
         activeOutputDevice = nil
@@ -792,5 +934,6 @@ package final class ProcessTapAudioEngine: @unchecked Sendable {
         detached.workItem?.cancel()
         detached.monitor?.stop()
         detached.session?.teardown()
+        detached.reusableTap?.invalidate()
     }
 }

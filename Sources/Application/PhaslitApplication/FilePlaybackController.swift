@@ -21,6 +21,8 @@ final class FilePlaybackController {
     @ObservationIgnored var onClearFeedback: (@MainActor () -> Void)?
     @ObservationIgnored var onClearError: (@MainActor () -> Void)?
     @ObservationIgnored var onStatusNotice: (@MainActor (String?) -> Void)?
+    @ObservationIgnored var onOutputDeviceFallback: (@MainActor (String?, AudioOutputDevice) -> Void)?
+    @ObservationIgnored var onOutputDeviceReconfigured: (@MainActor (AudioOutputDevice) -> Void)?
     @ObservationIgnored var onPresentError: (@MainActor (any Error) -> Void)?
     @ObservationIgnored var onStateDidChange: (@MainActor () -> Void)?
     @ObservationIgnored var onPlaybackRateDidChange: (@MainActor () -> Void)?
@@ -361,18 +363,26 @@ final class FilePlaybackController {
 
         case .outputDeviceReconfigured(let outputDevice):
             onClearError?()
-            onStatusNotice?(
-                PhaslitFormatting.formatReconfiguredNotice(
-                    reason: .defaultOutputDeviceChanged,
-                    outputDevice: outputDevice
+            if let onOutputDeviceReconfigured {
+                onOutputDeviceReconfigured(outputDevice)
+            } else {
+                onStatusNotice?(
+                    PhaslitFormatting.formatReconfiguredNotice(
+                        reason: .defaultOutputDeviceChanged,
+                        outputDevice: outputDevice
+                    )
                 )
-            )
+            }
 
-        case .outputDeviceFallbackToSystemDefault(_, let fallbackDevice):
+        case .outputDeviceFallbackToSystemDefault(let unavailableDeviceUID, let fallbackDevice):
             onClearError?()
-            onStatusNotice?(
-                PhaslitFormatting.formatOutputDeviceFallbackNotice(fallbackDevice: fallbackDevice)
-            )
+            if let onOutputDeviceFallback {
+                onOutputDeviceFallback(unavailableDeviceUID, fallbackDevice)
+            } else {
+                onStatusNotice?(
+                    PhaslitFormatting.formatOutputDeviceFallbackNotice(fallbackDevice: fallbackDevice)
+                )
+            }
 
         case .playbackError(let error):
             onStatusNotice?(nil)

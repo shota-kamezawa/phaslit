@@ -39,6 +39,7 @@ package struct RawAudioOutputDeviceDescriptor: Equatable, Sendable {
     package let sampleRate: Double
     package let transportType: AudioDeviceTransportType
     package let isAlive: Bool
+    package let isHidden: Bool
 
     package init(
         id: AudioDeviceID,
@@ -47,7 +48,8 @@ package struct RawAudioOutputDeviceDescriptor: Equatable, Sendable {
         outputChannelCount: Int,
         sampleRate: Double,
         transportType: AudioDeviceTransportType = .other,
-        isAlive: Bool = true
+        isAlive: Bool = true,
+        isHidden: Bool = false
     ) {
         self.id = id
         self.uid = uid
@@ -56,6 +58,7 @@ package struct RawAudioOutputDeviceDescriptor: Equatable, Sendable {
         self.sampleRate = sampleRate
         self.transportType = transportType
         self.isAlive = isAlive
+        self.isHidden = isHidden
     }
 }
 
@@ -149,6 +152,7 @@ package enum AudioOutputDeviceCatalog {
                 rawTransportType: CoreAudioHAL.deviceTransportType(for: deviceID)
             )
             let isAlive = CoreAudioHAL.isDeviceAlive(deviceID)
+            let isHidden = CoreAudioHAL.isDeviceHidden(deviceID)
 
             descriptors.append(
                 RawAudioOutputDeviceDescriptor(
@@ -158,7 +162,8 @@ package enum AudioOutputDeviceCatalog {
                     outputChannelCount: outputChannels,
                     sampleRate: sampleRate,
                     transportType: transportType,
-                    isAlive: isAlive
+                    isAlive: isAlive,
+                    isHidden: isHidden
                 )
             )
         }
@@ -197,7 +202,7 @@ package enum AudioOutputDeviceCatalog {
         excludingUIDPrefixes: [String] = defaultExcludedUIDPrefixes
     ) -> [AudioOutputDevice] {
         let filtered = descriptors.compactMap { descriptor -> AudioOutputDevice? in
-            guard descriptor.isAlive, descriptor.outputChannelCount > 0 else {
+            guard descriptor.isAlive, !descriptor.isHidden, descriptor.outputChannelCount > 0 else {
                 return nil
             }
             guard let rawUID = descriptor.uid?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -209,6 +214,9 @@ package enum AudioOutputDeviceCatalog {
                 return nil
             }
             let resolvedName = resolveDisplayName(for: descriptor)
+            if AudioInputDeviceCatalog.defaultExcludedNamePrefixes.contains(where: { resolvedName.hasPrefix($0) }) {
+                return nil
+            }
             return AudioOutputDevice(
                 id: descriptor.id,
                 uid: rawUID,

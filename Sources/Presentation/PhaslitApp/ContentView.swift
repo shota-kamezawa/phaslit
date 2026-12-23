@@ -223,17 +223,19 @@ struct ContentView: View {
     }
 
     private func trailingColumn(isTwoColumn: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 5) {
             presetSection
             spatialControlsSection
             frequencyFilterSection
+            outputDeviceSection
             InputMonitorSectionView(monitor: viewModel.inputMonitor)
             residencySection
-            if isTwoColumn {
-                Spacer(minLength: 0)
-            }
         }
-        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .frame(
+            maxWidth: .infinity,
+            maxHeight: isTwoColumn ? .infinity : nil,
+            alignment: .topLeading
+        )
     }
 
     private var liveModeDropOverlay: some View {
@@ -475,7 +477,7 @@ struct ContentView: View {
     // MARK: - Spatial DSP Controls
 
     private var spatialControlsSection: some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text("Mode")
                     .font(.subheadline.weight(.medium))
@@ -510,7 +512,7 @@ struct ContentView: View {
             processingLatencyRow
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 7)
+        .padding(.vertical, 6)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
     }
@@ -634,7 +636,7 @@ struct ContentView: View {
     // MARK: - Frequency Band Filter Controls (HPF / LPF)
 
     private var frequencyFilterSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .center, spacing: 8) {
                 Button {
                     viewModel.isFrequencyFilterExpanded.toggle()
@@ -713,7 +715,7 @@ struct ContentView: View {
             }
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 8)
+        .padding(.vertical, 6)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
     }
@@ -743,6 +745,61 @@ struct ContentView: View {
                 .controlSize(.small)
                 .opacity(isEnabled.wrappedValue ? 1.0 : 0.55)
         }
+    }
+
+    // MARK: - Shared Output Device Selection
+
+    private var outputDeviceSection: some View {
+        HStack(alignment: .center, spacing: 6) {
+            Label("出力先", systemImage: "speaker.wave.2")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: true, vertical: false)
+
+            Picker("出力デバイス", selection: outputDeviceSelectionBinding) {
+                Text(viewModel.systemDefaultOutputDeviceOption.label)
+                    .tag(viewModel.systemDefaultOutputDeviceOption.id)
+
+                if !viewModel.outputDeviceOptions.isEmpty || viewModel.orphanedOutputDeviceOption != nil {
+                    Divider()
+                }
+
+                ForEach(viewModel.outputDeviceOptions) { option in
+                    Text(option.label)
+                        .tag(option.id)
+                }
+
+                if let orphaned = viewModel.orphanedOutputDeviceOption {
+                    Text(orphaned.label)
+                        .tag(orphaned.id)
+                }
+            }
+            .labelsHidden()
+            .pickerStyle(.menu)
+            .controlSize(.small)
+            .frame(maxWidth: .infinity)
+
+            Button {
+                viewModel.refreshOutputDevices()
+            } label: {
+                Image(systemName: "arrow.clockwise")
+                    .font(.caption)
+            }
+            .buttonStyle(.borderless)
+            .help("出力オーディオデバイス一覧を更新")
+            .accessibilityLabel("出力オーディオデバイス一覧を更新")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private var outputDeviceSelectionBinding: Binding<String> {
+        Binding(
+            get: { viewModel.selectedOutputDeviceOptionID },
+            set: { viewModel.selectOutputDevice(optionID: $0) }
+        )
     }
 
     // MARK: - Menu Bar Residency Controls

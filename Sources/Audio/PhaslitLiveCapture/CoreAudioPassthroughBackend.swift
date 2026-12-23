@@ -20,6 +20,9 @@ internal struct PassthroughRenderContext {
     let pitchShiftStage: Unmanaged<RealtimePitchShiftStage>
     let pitchShiftControl: UnsafePointer<PhaslitAtomicPitchShiftControl>
     let latencySnapshot: UnsafeMutablePointer<PhaslitAtomicLatencySnapshot>
+    let handoffMuteFlag: UnsafePointer<PhaslitAtomicGeneration>
+    let handoffMuteSilentFlag: UnsafeMutablePointer<PhaslitAtomicGeneration>
+    var handoffMuteState: LiveHandoffMuteState
 }
 
 /// C-compatible Core Audio IOProc callback executing on the real-time audio thread.
@@ -29,6 +32,16 @@ internal let passthroughIOProc: AudioDeviceIOProc = {
         return noErr
     }
     let context = inClientData.assumingMemoryBound(to: PassthroughRenderContext.self)
+    if phaslit_atomic_generation_load(context.pointee.handoffMuteFlag) != 0 {
+        context.pointee.handoffMuteState.armMute()
+    }
+    if context.pointee.handoffMuteState.isFullySilent {
+        AudioBufferRouter.zeroOutput(output: outOutputData)
+        if phaslit_atomic_generation_load(context.pointee.handoffMuteSilentFlag) == 0 {
+            phaslit_atomic_generation_increment(context.pointee.handoffMuteSilentFlag)
+        }
+        return noErr
+    }
     LivePipelineSwapBox.pollSwap(
         slot: context.pointee.pipelineSlot,
         activePipeline: &context.pointee.activePipeline,
@@ -41,19 +54,22 @@ internal let passthroughIOProc: AudioDeviceIOProc = {
     let pitchShiftStage = context.pointee.pitchShiftStage
     let pitchShiftControl = context.pointee.pitchShiftControl
     let routedFrames = withUnsafeMutablePointer(to: &context.pointee.declickState) { declickPointer in
-        activePipeline._withUnsafeGuaranteedRef { pipeline in
-            scratch._withUnsafeGuaranteedRef { scratchRef in
-                pitchShiftStage._withUnsafeGuaranteedRef { pitchStageRef in
-                    AudioBufferRouter.routeWithPipeline(
-                        input: inInputData,
-                        output: outOutputData,
-                        layout: layout,
-                        pipeline: pipeline,
-                        scratch: scratchRef,
-                        declickState: declickPointer,
-                        pitchShiftStage: pitchStageRef,
-                        pitchShiftControl: pitchShiftControl
-                    )
+        withUnsafeMutablePointer(to: &context.pointee.handoffMuteState) { handoffMutePointer in
+            activePipeline._withUnsafeGuaranteedRef { pipeline in
+                scratch._withUnsafeGuaranteedRef { scratchRef in
+                    pitchShiftStage._withUnsafeGuaranteedRef { pitchStageRef in
+                        AudioBufferRouter.routeWithPipeline(
+                            input: inInputData,
+                            output: outOutputData,
+                            layout: layout,
+                            pipeline: pipeline,
+                            scratch: scratchRef,
+                            declickState: declickPointer,
+                            pitchShiftStage: pitchStageRef,
+                            pitchShiftControl: pitchShiftControl,
+                            handoffMuteState: handoffMutePointer
+                        )
+                    }
                 }
             }
         }
@@ -138,6 +154,43 @@ internal struct CoreAudioPassthroughHAL: Sendable {
         startDevice: { AudioDeviceStart($0, $1) },
         stopDevice: { AudioDeviceStop($0, $1) }
     )
+}
+
+/// RAII wrapper owning a Core Audio Process Tap handle so it can be detached across Aggregate
+/// Device rebuilds and is guaranteed to be destroyed exactly once on invalidation or deallocation.
+internal final class CoreAudioProcessTap: ReusableProcessTap, @unchecked Sendable {
+    private let lock = NSLock()
+    private var tapID: AudioObjectID
+    private let destroyTap: @Sendable (AudioObjectID) -> OSStatus
+
+    init(
+        tapID: AudioObjectID,
+        destroyTap: @escaping @Sendable (AudioObjectID) -> OSStatus
+    ) {
+        self.tapID = tapID
+        self.destroyTap = destroyTap
+    }
+
+    deinit {
+        invalidate()
+    }
+
+    var activeTapID: AudioObjectID? {
+        lock.lock()
+        defer { lock.unlock() }
+        return tapID == kAudioObjectUnknown ? nil : tapID
+    }
+
+    func invalidate() {
+        lock.lock()
+        let current = tapID
+        tapID = kAudioObjectUnknown
+        lock.unlock()
+
+        if current != kAudioObjectUnknown {
+            _ = destroyTap(current)
+        }
+    }
 }
 
 /// Live Core Audio Process Tap + Aggregate Device backend.
@@ -273,6 +326,14 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
         for source: AudioCaptureSource,
         outputDeviceSelection: AudioOutputDeviceSelection
     ) throws -> any AudioPassthroughSession {
+        try startSession(for: source, outputDeviceSelection: outputDeviceSelection, reusingTap: nil)
+    }
+
+    package func startSession(
+        for source: AudioCaptureSource,
+        outputDeviceSelection: AudioOutputDeviceSelection,
+        reusingTap reusableTap: (any ReusableProcessTap)?
+    ) throws -> any AudioPassthroughSession {
         let activeDSPConfig = dspConfiguration
 
         // Resolve target output device first (also ensures a HAL client connection exists for self-PID lookup).
@@ -283,22 +344,22 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
             kAudioDevicePropertyScopeInput
         ).count
 
-        // Build and create the Process Tap.
-        let tapDescription = try makeTapDescription(for: source)
-        let (tapStatus, tapID) = hal.createProcessTap(tapDescription)
-        guard tapStatus == noErr, tapID != kAudioObjectUnknown else {
-            if AudioCaptureError.isPermissionStatus(tapStatus) {
-                throw AudioCaptureError.permissionDenied(status: tapStatus)
-            }
-            throw AudioCaptureError.tapCreationFailed(status: tapStatus)
-        }
+        let prepared = try prepareTapAndAggregate(
+            for: source,
+            baseOutputDevice: baseOutputDevice,
+            reusingTap: reusableTap
+        )
+        let ownedTap = prepared.ownedTap
+        let tapWasReused = prepared.tapWasReused
+        let aggregateDeviceID = prepared.aggregateDeviceID
+        let tapFormat = prepared.tapFormat
 
         // Track resources so any subsequent failure cleans up everything in reverse order.
-        var aggregateDeviceID = AudioDeviceID(kAudioObjectUnknown)
         var ioProcID: AudioDeviceIOProcID?
         var renderContext: UnsafeMutablePointer<PassthroughRenderContext>?
         var pipelineSwapBox: LivePipelineSwapBox?
         let latencySnapshotBox = AtomicLatencySnapshotBox()
+        let handoffMuteFlag = AtomicHandoffMuteFlag()
         var didStartIO = false
 
         func rollback() {
@@ -311,8 +372,8 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
             if aggregateDeviceID != kAudioObjectUnknown {
                 _ = hal.destroyAggregateDevice(aggregateDeviceID)
             }
-            if tapID != kAudioObjectUnknown {
-                _ = hal.destroyProcessTap(tapID)
+            if !tapWasReused {
+                ownedTap.invalidate()
             }
             pipelineSwapBox?.releaseAllAfterAudioStopped()
             if let context = renderContext {
@@ -324,21 +385,6 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
         }
 
         do {
-            let tapUID = try hal.tapUID(tapID)
-            let tapFormat = try hal.tapFormat(tapID)
-
-            let aggregateDescription = AggregateDeviceConfiguration.makeDescription(
-                outputDeviceUID: baseOutputDevice.uid,
-                tapUID: tapUID
-            )
-            let (aggregateStatus, createdAggregateID) = hal.createAggregateDevice(
-                aggregateDescription as CFDictionary
-            )
-            aggregateDeviceID = createdAggregateID
-            guard aggregateStatus == noErr, aggregateDeviceID != kAudioObjectUnknown else {
-                throw AudioCaptureError.aggregateDeviceCreationFailed(status: aggregateStatus)
-            }
-
             let outputFormat = try resolveOutputFormat(
                 aggregateDeviceID: aggregateDeviceID,
                 fallbackOutputDeviceID: baseOutputDevice.id
@@ -388,6 +434,9 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
                 maxFrames: scratch.capacity
             )
 
+            var initialDeclickState = LivePipelineDeclickState(sampleRate: resolvedSampleRate)
+            initialDeclickState.beginTransition(newPipelineLatencySamples: pipeline.latencySamples)
+
             let allocatedContext = UnsafeMutablePointer<PassthroughRenderContext>.allocate(capacity: 1)
             allocatedContext.initialize(
                 to: PassthroughRenderContext(
@@ -396,11 +445,14 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
                     pipelineSlot: createdPipelineSwapBox.slotPointer,
                     activePipeline: createdPipelineSwapBox.initialUnmanagedPipeline,
                     observedPipelineGeneration: LivePipelineSwapBox.initialGeneration,
-                    declickState: LivePipelineDeclickState(sampleRate: resolvedSampleRate),
+                    declickState: initialDeclickState,
                     scratch: Unmanaged.passRetained(scratch),
                     pitchShiftStage: Unmanaged.passRetained(pitchShiftStage),
                     pitchShiftControl: UnsafePointer(pitchShiftControlStore.pointer),
-                    latencySnapshot: latencySnapshotBox.pointer
+                    latencySnapshot: latencySnapshotBox.pointer,
+                    handoffMuteFlag: handoffMuteFlag.pointer,
+                    handoffMuteSilentFlag: handoffMuteFlag.silentMutablePointer,
+                    handoffMuteState: LiveHandoffMuteState(sampleRate: resolvedSampleRate)
                 )
             )
             renderContext = allocatedContext
@@ -441,11 +493,12 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
                 dspConfiguration: activeDSPConfig,
                 halLatencyInfo: halLatencyInfo,
                 latencySnapshotBox: latencySnapshotBox,
+                handoffMuteFlag: handoffMuteFlag,
                 pitchShiftControlStore: pitchShiftControlStore,
                 pitchShiftConfiguredLatencySeconds: pitchShiftStage.configuredLatencySeconds,
                 pipelineSwapBox: createdPipelineSwapBox,
                 spectralProcessorFactory: spectralProcessorFactory,
-                tapID: tapID,
+                ownedTap: ownedTap,
                 aggregateDeviceID: aggregateDeviceID,
                 ioProcID: createdIOProcID,
                 renderContext: allocatedContext,
@@ -455,6 +508,87 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
             rollback()
             throw error
         }
+    }
+
+    private func prepareTapAndAggregate(
+        for source: AudioCaptureSource,
+        baseOutputDevice: AudioOutputDevice,
+        reusingTap reusableTap: (any ReusableProcessTap)?
+    ) throws -> (
+        ownedTap: CoreAudioProcessTap,
+        tapWasReused: Bool,
+        aggregateDeviceID: AudioDeviceID,
+        tapFormat: AudioStreamBasicDescription
+    ) {
+        if let candidateTap = reusableTap as? CoreAudioProcessTap,
+            let existingTapID = candidateTap.activeTapID
+        {
+            do {
+                let (aggregateID, format) = try attachAggregateDevice(
+                    tapID: existingTapID,
+                    outputDeviceUID: baseOutputDevice.uid
+                )
+                return (
+                    ownedTap: candidateTap,
+                    tapWasReused: true,
+                    aggregateDeviceID: aggregateID,
+                    tapFormat: format
+                )
+            } catch {
+                // If reusing the existing tap fails, destroy it and fall back to creating a fresh tap.
+                candidateTap.invalidate()
+            }
+        } else {
+            reusableTap?.invalidate()
+        }
+
+        let tapDescription = try makeTapDescription(for: source)
+        let (tapStatus, tapID) = hal.createProcessTap(tapDescription)
+        guard tapStatus == noErr, tapID != kAudioObjectUnknown else {
+            if AudioCaptureError.isPermissionStatus(tapStatus) {
+                throw AudioCaptureError.permissionDenied(status: tapStatus)
+            }
+            throw AudioCaptureError.tapCreationFailed(status: tapStatus)
+        }
+
+        let freshTap = CoreAudioProcessTap(tapID: tapID, destroyTap: hal.destroyProcessTap)
+        do {
+            let (aggregateID, format) = try attachAggregateDevice(
+                tapID: tapID,
+                outputDeviceUID: baseOutputDevice.uid
+            )
+            return (
+                ownedTap: freshTap,
+                tapWasReused: false,
+                aggregateDeviceID: aggregateID,
+                tapFormat: format
+            )
+        } catch {
+            freshTap.invalidate()
+            throw error
+        }
+    }
+
+    private func attachAggregateDevice(
+        tapID: AudioObjectID,
+        outputDeviceUID: String
+    ) throws -> (aggregateDeviceID: AudioDeviceID, tapFormat: AudioStreamBasicDescription) {
+        let tapUID = try hal.tapUID(tapID)
+        let tapFormat = try hal.tapFormat(tapID)
+        let aggregateDescription = AggregateDeviceConfiguration.makeDescription(
+            outputDeviceUID: outputDeviceUID,
+            tapUID: tapUID
+        )
+        let (aggregateStatus, createdAggregateID) = hal.createAggregateDevice(
+            aggregateDescription as CFDictionary
+        )
+        guard aggregateStatus == noErr, createdAggregateID != kAudioObjectUnknown else {
+            if createdAggregateID != kAudioObjectUnknown {
+                _ = hal.destroyAggregateDevice(createdAggregateID)
+            }
+            throw AudioCaptureError.aggregateDeviceCreationFailed(status: aggregateStatus)
+        }
+        return (aggregateDeviceID: createdAggregateID, tapFormat: tapFormat)
     }
 
     internal func resolveOutputDevice(
@@ -516,7 +650,7 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
         description.name = "Phaslit Process Tap"
         description.uuid = UUID()
         description.isPrivate = true
-        description.muteBehavior = .mutedWhenTapped
+        description.muteBehavior = .muted
         return description
     }
 
@@ -579,10 +713,13 @@ package final class CoreAudioPassthroughBackend: AudioPassthroughBackend, @unche
 
 /// Owns live Core Audio handles for an active passthrough session and tears them down deterministically.
 internal final class CoreAudioPassthroughSession: AudioPassthroughSession, @unchecked Sendable {
+    static let handoffMutePollInterval: TimeInterval = 0.001
+
     let outputDeviceResolution: AudioOutputDeviceResolution
     var outputDevice: AudioOutputDevice { outputDeviceResolution.device }
     private let halLatencyInfo: CoreAudioDeviceLatencyInfo
     private let latencySnapshotBox: AtomicLatencySnapshotBox
+    private let handoffMuteFlag: AtomicHandoffMuteFlag
     private let pitchShiftControlStore: PitchShiftControlStore
     private let pitchShiftConfiguredLatencySeconds: TimeInterval
     private let pipelineSwapBox: LivePipelineSwapBox
@@ -592,7 +729,7 @@ internal final class CoreAudioPassthroughSession: AudioPassthroughSession, @unch
     private let lock = NSLock()
     private let dspUpdateLock = NSLock()
     private var currentDSPConfiguration: DSPConfiguration
-    private var tapID: AudioObjectID
+    private var ownedTap: CoreAudioProcessTap?
     private var aggregateDeviceID: AudioDeviceID
     private var ioProcID: AudioDeviceIOProcID?
     private var renderContext: UnsafeMutablePointer<PassthroughRenderContext>?
@@ -603,11 +740,12 @@ internal final class CoreAudioPassthroughSession: AudioPassthroughSession, @unch
         dspConfiguration: DSPConfiguration,
         halLatencyInfo: CoreAudioDeviceLatencyInfo,
         latencySnapshotBox: AtomicLatencySnapshotBox,
+        handoffMuteFlag: AtomicHandoffMuteFlag,
         pitchShiftControlStore: PitchShiftControlStore,
         pitchShiftConfiguredLatencySeconds: TimeInterval,
         pipelineSwapBox: LivePipelineSwapBox,
         spectralProcessorFactory: @escaping @Sendable (DSPConfiguration, Double) -> (any StereoSpectralProcessor)?,
-        tapID: AudioObjectID,
+        ownedTap: CoreAudioProcessTap,
         aggregateDeviceID: AudioDeviceID,
         ioProcID: AudioDeviceIOProcID?,
         renderContext: UnsafeMutablePointer<PassthroughRenderContext>,
@@ -617,11 +755,12 @@ internal final class CoreAudioPassthroughSession: AudioPassthroughSession, @unch
         self.currentDSPConfiguration = dspConfiguration
         self.halLatencyInfo = halLatencyInfo
         self.latencySnapshotBox = latencySnapshotBox
+        self.handoffMuteFlag = handoffMuteFlag
         self.pitchShiftControlStore = pitchShiftControlStore
         self.pitchShiftConfiguredLatencySeconds = pitchShiftConfiguredLatencySeconds
         self.pipelineSwapBox = pipelineSwapBox
         self.spectralProcessorFactory = spectralProcessorFactory
-        self.tapID = tapID
+        self.ownedTap = ownedTap
         self.aggregateDeviceID = aggregateDeviceID
         self.ioProcID = ioProcID
         self.renderContext = renderContext
@@ -706,22 +845,61 @@ internal final class CoreAudioPassthroughSession: AudioPassthroughSession, @unch
         return true
     }
 
+    func beginMutedHandoff() {
+        lock.lock()
+        let active = !isTornDown
+        lock.unlock()
+        guard active else {
+            return
+        }
+        handoffMuteFlag.arm()
+    }
+
+    func waitUntilMutedHandoffSilent(timeout: TimeInterval, shouldCancel: @Sendable () -> Bool) {
+        let clampedTimeout = max(0, timeout)
+        let deadline = Date().addingTimeInterval(clampedTimeout)
+        while true {
+            if handoffMuteFlag.isSilent {
+                return
+            }
+            lock.lock()
+            let tornDown = isTornDown
+            lock.unlock()
+            if tornDown || shouldCancel() {
+                return
+            }
+            let remaining = deadline.timeIntervalSinceNow
+            if remaining <= 0 {
+                return
+            }
+            Thread.sleep(forTimeInterval: min(Self.handoffMutePollInterval, remaining))
+        }
+    }
+
+    func teardownAndDetachReusableTap() -> (any ReusableProcessTap)? {
+        teardownInternal(detachTap: true)
+    }
+
     func teardown() {
+        _ = teardownInternal(detachTap: false)
+    }
+
+    private func teardownInternal(detachTap: Bool) -> CoreAudioProcessTap? {
         lock.lock()
         guard !isTornDown else {
             lock.unlock()
-            return
+            return nil
         }
         isTornDown = true
 
         let procID = ioProcID
         let aggID = aggregateDeviceID
-        let currentTapID = tapID
+        let tap = ownedTap
         let context = renderContext
 
         ioProcID = nil
         aggregateDeviceID = kAudioObjectUnknown
-        tapID = kAudioObjectUnknown
+        ownedTap = nil
         renderContext = nil
         lock.unlock()
 
@@ -735,10 +913,6 @@ internal final class CoreAudioPassthroughSession: AudioPassthroughSession, @unch
             _ = hal.destroyAggregateDevice(aggID)
         }
 
-        if currentTapID != kAudioObjectUnknown {
-            _ = hal.destroyProcessTap(currentTapID)
-        }
-
         pipelineSwapBox.releaseAllAfterAudioStopped()
 
         if let context {
@@ -747,5 +921,11 @@ internal final class CoreAudioPassthroughSession: AudioPassthroughSession, @unch
             context.deinitialize(count: 1)
             context.deallocate()
         }
+
+        if detachTap {
+            return tap
+        }
+        tap?.invalidate()
+        return nil
     }
 }

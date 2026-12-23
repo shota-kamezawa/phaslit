@@ -63,7 +63,7 @@ struct CoreAudioPassthroughBackendTests {
         #expect(session.outputDevice.id == 100)
         #expect(session.outputDevice.sampleRate == 48_000)
         #expect(state.lastTapDescription?.isPrivate == true)
-        #expect(state.lastTapDescription?.muteBehavior == .mutedWhenTapped)
+        #expect(state.lastTapDescription?.muteBehavior == .muted)
         #expect(state.events == ["createTap", "createAggregate", "createIOProc", "startDevice"])
 
         // Invoke captured IOProc directly (including nil clientData guard and valid/invalid timestamps).
@@ -544,6 +544,284 @@ struct CoreAudioPassthroughBackendTests {
             )
         }
     }
+
+    @Test("beginMutedHandoff silences IOProc output while keeping Process Tap alive until teardown")
+    func beginMutedHandoffSilencesOutputAndKeepsTapAlive() throws {
+        let state = MockPassthroughHALState()
+        let backend = CoreAudioPassthroughBackend(
+            dspConfiguration: DSPConfiguration(fftSize: 512, hopSize: 128),
+            hal: state.hal
+        )
+        let session = try #require(try backend.startSession(for: .systemAudio) as? CoreAudioPassthroughSession)
+        let capturedProc = try #require(state.capturedIOProc)
+        let clientData = try #require(state.capturedClientData)
+
+        var now = AudioTimeStamp()
+        var inTime = AudioTimeStamp()
+        var outTime = AudioTimeStamp()
+        let tapBuffer = [Float](repeating: 0.5, count: 1_024)
+
+        // Warm up past STFT latency + startup fade-in so output is non-zero before handoff.
+        var activePeak: Float = 0
+        for _ in 0..<4 {
+            let outBuffer = [Float](repeating: 0.0, count: 1_024)
+            withMockAudioBufferList(buffers: [(2, tapBuffer)]) { inList in
+                withMockMutableAudioBufferList(buffers: [(2, outBuffer)]) { outList, readOut in
+                    let status = capturedProc(300, &now, inList, &inTime, outList, &outTime, clientData)
+                    #expect(status == noErr)
+                    let samples = readOut()[0]
+                    for sample in samples {
+                        activePeak = max(activePeak, abs(sample))
+                    }
+                }
+            }
+        }
+        #expect(activePeak > 0.1)
+
+        // Enter muted handoff: Process Tap and IOProc must remain alive (no stop/destroy events yet).
+        session.beginMutedHandoff()
+        #expect(!state.events.contains { $0.hasPrefix("destroyTap") || $0.hasPrefix("stopDevice") })
+
+        // First callback fades out the tail to exact silence.
+        withMockAudioBufferList(buffers: [(2, tapBuffer)]) { inList in
+            withMockMutableAudioBufferList(buffers: [(2, [Float](repeating: 0.25, count: 1_024))]) { outList, readOut in
+                let status = capturedProc(300, &now, inList, &inTime, outList, &outTime, clientData)
+                #expect(status == noErr)
+                let samples = readOut()[0]
+                #expect(samples.suffix(256).allSatisfy { $0 == 0 })
+            }
+        }
+
+        // Subsequent callbacks write exact zeros while keeping the tap alive.
+        withMockAudioBufferList(buffers: [(2, tapBuffer)]) { inList in
+            withMockMutableAudioBufferList(buffers: [(2, [Float](repeating: 0.9, count: 1_024))]) { outList, readOut in
+                let status = capturedProc(300, &now, inList, &inTime, outList, &outTime, clientData)
+                #expect(status == noErr)
+                #expect(readOut()[0].allSatisfy { $0 == 0 })
+            }
+        }
+        #expect(!state.events.contains { $0.hasPrefix("destroyTap") || $0.hasPrefix("stopDevice") })
+
+        session.teardown()
+        #expect(state.events.contains("stopDevice:300"))
+        #expect(state.events.contains("destroyTap:200"))
+    }
+
+    @Test("waitUntilMutedHandoffSilent waits for fade-out silence and honors cancellation and timeout")
+    func waitUntilMutedHandoffSilentBehavior() throws {
+        let state = MockPassthroughHALState()
+        let backend = CoreAudioPassthroughBackend(
+            dspConfiguration: DSPConfiguration(fftSize: 512, hopSize: 128),
+            hal: state.hal
+        )
+        let session = try #require(try backend.startSession(for: .systemAudio) as? CoreAudioPassthroughSession)
+        let capturedProc = try #require(state.capturedIOProc)
+        let clientData = try #require(state.capturedClientData)
+
+        // 1. Timeout exits promptly when mute has not completed.
+        let timeoutStart = Date()
+        session.waitUntilMutedHandoffSilent(timeout: 0.02, shouldCancel: { false })
+        #expect(Date().timeIntervalSince(timeoutStart) < 0.25)
+
+        // 2. Cancellation exits immediately without waiting for the full timeout.
+        let cancelStart = Date()
+        session.waitUntilMutedHandoffSilent(timeout: 1.0, shouldCancel: { true })
+        #expect(Date().timeIntervalSince(cancelStart) < 0.2)
+
+        // 3. Arm muted handoff, run IOProc until fade-out completes and exact silence latches, then confirm fast return.
+        var now = AudioTimeStamp()
+        var inTime = AudioTimeStamp()
+        var outTime = AudioTimeStamp()
+        let tapBuffer = [Float](repeating: 0.5, count: 1_024)
+        withMockAudioBufferList(buffers: [(2, tapBuffer)]) { inList in
+            withMockMutableAudioBufferList(buffers: [(2, [Float](repeating: 0.0, count: 1_024))]) { outList, _ in
+                _ = capturedProc(300, &now, inList, &inTime, outList, &outTime, clientData)
+            }
+        }
+        session.beginMutedHandoff()
+        // First callback performs fade-out; second callback hits isFullySilent and sets silent flag.
+        for _ in 0..<2 {
+            withMockAudioBufferList(buffers: [(2, tapBuffer)]) { inList in
+                withMockMutableAudioBufferList(buffers: [(2, [Float](repeating: 0.0, count: 1_024))]) { outList, _ in
+                    _ = capturedProc(300, &now, inList, &inTime, outList, &outTime, clientData)
+                }
+            }
+        }
+        let silentStart = Date()
+        session.waitUntilMutedHandoffSilent(timeout: 1.0, shouldCancel: { false })
+        #expect(Date().timeIntervalSince(silentStart) < 0.2)
+
+        session.teardown()
+    }
+
+    @Test("Reuses detached Process Tap across output device switches and destroys it once on final teardown")
+    func reusesDetachedProcessTapAcrossOutputDeviceSwitch() throws {
+        let speakers = AudioOutputDevice(
+            id: 100,
+            uid: "BuiltInSpeakers",
+            name: "MacBook Speakers",
+            outputChannelCount: 2,
+            sampleRate: 48_000,
+            isDefault: true
+        )
+        let headphones = AudioOutputDevice(
+            id: 250,
+            uid: "Headphones",
+            name: "Headphones",
+            outputChannelCount: 2,
+            sampleRate: 48_000,
+            isDefault: false
+        )
+        let state = MockPassthroughHALState()
+        state.outputDevice = speakers
+        state.availableOutputDevices = [speakers, headphones]
+        state.createAggregateResults = [(noErr, 300), (noErr, 301)]
+        let backend = CoreAudioPassthroughBackend(hal: state.hal)
+
+        let firstSession = try backend.startSession(for: .systemAudio, outputDeviceSelection: .systemDefault)
+        let detachedTap = try #require(firstSession.teardownAndDetachReusableTap())
+        // Subsequent detach on an already torn-down session returns nil and does not repeat teardown.
+        #expect(firstSession.teardownAndDetachReusableTap() == nil)
+        #expect(
+            state.events == [
+                "createTap",
+                "createAggregate",
+                "createIOProc",
+                "startDevice",
+                "stopDevice:300",
+                "destroyIOProc:300",
+                "destroyAggregate:300",
+            ]
+        )
+
+        let secondSession = try backend.startSession(
+            for: .systemAudio,
+            outputDeviceSelection: .device(uid: headphones.uid),
+            reusingTap: detachedTap
+        )
+        #expect(secondSession.outputDevice.id == headphones.id)
+        let subDevices = state.lastAggregateDescription?[kAudioAggregateDeviceSubDeviceListKey] as? [[String: Any]]
+        #expect(subDevices?.first?[kAudioSubDeviceUIDKey] as? String == headphones.uid)
+        let tapList = state.lastAggregateDescription?[kAudioAggregateDeviceTapListKey] as? [[String: Any]]
+        #expect(tapList?.first?[kAudioSubTapUIDKey] as? String == state.tapUIDValue)
+        // Only one createTap occurred across both sessions.
+        #expect(state.events.filter { $0 == "createTap" }.count == 1)
+
+        secondSession.teardown()
+        #expect(state.events.filter { $0.hasPrefix("destroyTap:") } == ["destroyTap:200"])
+
+        // Invalidating an unused tap destroys it exactly once.
+        do {
+            let unusedState = MockPassthroughHALState()
+            let unusedBackend = CoreAudioPassthroughBackend(hal: unusedState.hal)
+            let session = try unusedBackend.startSession(for: .systemAudio)
+            let unusedTap = try #require(session.teardownAndDetachReusableTap())
+            unusedTap.invalidate()
+            unusedTap.invalidate()
+            #expect(unusedState.events.filter { $0.hasPrefix("destroyTap:") } == ["destroyTap:200"])
+        }
+    }
+
+    @Test("Falls back to creating a fresh Process Tap when reusing a tap fails during tapUID or aggregate creation")
+    func fallsBackToFreshTapWhenReusedTapFailsAggregateCreation() throws {
+        // 1. Reused tap fails createAggregateDevice -> invalidates old tap (200), creates fresh tap (201), succeeds.
+        do {
+            let state = MockPassthroughHALState()
+            state.createTapResults = [(noErr, 200), (noErr, 201)]
+            state.createAggregateResults = [
+                (noErr, 300),
+                (OSStatus(-10851), kAudioObjectUnknown),
+                (noErr, 301),
+            ]
+            let backend = CoreAudioPassthroughBackend(hal: state.hal)
+
+            let firstSession = try backend.startSession(for: .systemAudio)
+            let detachedTap = try #require(firstSession.teardownAndDetachReusableTap())
+
+            let secondSession = try backend.startSession(
+                for: .systemAudio,
+                outputDeviceSelection: .systemDefault,
+                reusingTap: detachedTap
+            )
+            #expect(state.events.filter { $0 == "createTap" }.count == 2)
+            #expect(state.events.contains("destroyTap:200"))
+            #expect(!state.events.contains("destroyTap:201"))
+
+            secondSession.teardown()
+            #expect(state.events.filter { $0.hasPrefix("destroyTap:") } == ["destroyTap:200", "destroyTap:201"])
+        }
+
+        // 2. Reused tap fails tapUID lookup -> invalidates old tap (200), creates fresh tap (201), succeeds.
+        do {
+            let state = MockPassthroughHALState()
+            state.createTapResults = [(noErr, 200), (noErr, 201)]
+            state.createAggregateResults = [(noErr, 300), (noErr, 301)]
+            let backend = CoreAudioPassthroughBackend(hal: state.hal)
+
+            let firstSession = try backend.startSession(for: .systemAudio)
+            let detachedTap = try #require(firstSession.teardownAndDetachReusableTap())
+
+            state.queuedTapUIDErrors = [
+                AudioCaptureError.devicePropertyUnavailable(property: "tapUID", status: -50)
+            ]
+            let secondSession = try backend.startSession(
+                for: .systemAudio,
+                outputDeviceSelection: .systemDefault,
+                reusingTap: detachedTap
+            )
+            #expect(state.events.filter { $0 == "createTap" }.count == 2)
+            #expect(state.events.contains("destroyTap:200"))
+            secondSession.teardown()
+            #expect(state.events.filter { $0.hasPrefix("destroyTap:") } == ["destroyTap:200", "destroyTap:201"])
+        }
+    }
+
+    @Test("Detached Process Tap survives outputDeviceUnavailable and post-aggregate startDevice rollback")
+    func reusedTapSurvivesOutputDeviceUnavailableAndPostAggregateRollback() throws {
+        let state = MockPassthroughHALState()
+        state.createAggregateResults = [(noErr, 300), (noErr, 301), (noErr, 302)]
+        let backend = CoreAudioPassthroughBackend(hal: state.hal)
+
+        let firstSession = try backend.startSession(for: .systemAudio)
+        let detachedTap = try #require(firstSession.teardownAndDetachReusableTap())
+
+        // 1. resolveOutputDevice fails -> reused tap is NOT destroyed.
+        state.outputDeviceAlive = false
+        #expect(throws: AudioCaptureError.outputDeviceUnavailable(name: "Mock Output")) {
+            _ = try backend.startSession(
+                for: .systemAudio,
+                outputDeviceSelection: .systemDefault,
+                reusingTap: detachedTap
+            )
+        }
+        #expect(!state.events.contains { $0.hasPrefix("destroyTap:") })
+
+        // 2. Aggregate creation succeeds but startDevice fails -> aggregate/IOProc rolled back, reused tap preserved.
+        state.outputDeviceAlive = true
+        state.startDeviceStatus = OSStatus(-10863)
+        #expect(throws: AudioCaptureError.ioStartFailed(status: OSStatus(-10863))) {
+            _ = try backend.startSession(
+                for: .systemAudio,
+                outputDeviceSelection: .systemDefault,
+                reusingTap: detachedTap
+            )
+        }
+        #expect(state.events.contains("destroyIOProc:301"))
+        #expect(state.events.contains("destroyAggregate:301"))
+        #expect(!state.events.contains { $0.hasPrefix("destroyTap:") })
+
+        // 3. Next retry succeeds reusing the exact same Process Tap without calling createProcessTap again.
+        state.startDeviceStatus = noErr
+        let recoveredSession = try backend.startSession(
+            for: .systemAudio,
+            outputDeviceSelection: .systemDefault,
+            reusingTap: detachedTap
+        )
+        #expect(state.events.filter { $0 == "createTap" }.count == 1)
+
+        recoveredSession.teardown()
+        #expect(state.events.filter { $0.hasPrefix("destroyTap:") } == ["destroyTap:200"])
+    }
 }
 
 // MARK: - Test Doubles
@@ -565,7 +843,9 @@ private final class MockPassthroughHALState: @unchecked Sendable {
     var processPIDs: [AudioObjectID: pid_t] = [:]
 
     var createTapResult: (OSStatus, AudioObjectID) = (noErr, 200)
+    var createTapResults: [(OSStatus, AudioObjectID)] = []
     var tapUIDValue = "mock-tap-uid"
+    var queuedTapUIDErrors: [any Error] = []
     var tapFormat = AudioStreamBasicDescription(
         mSampleRate: 48_000,
         mFormatID: kAudioFormatLinearPCM,
@@ -579,6 +859,8 @@ private final class MockPassthroughHALState: @unchecked Sendable {
     )
 
     var createAggregateResult: (OSStatus, AudioDeviceID) = (noErr, 300)
+    var createAggregateResults: [(OSStatus, AudioDeviceID)] = []
+    private var createdAggregateIDs: Set<AudioDeviceID> = []
     var aggregateOutputStreamIDs: [AudioStreamID] = [401]
     var aggregateInputStreamIDs: [AudioStreamID] = [402]
     var streamVirtualFormats: [AudioStreamID: AudioStreamBasicDescription] = [
@@ -627,7 +909,7 @@ private final class MockPassthroughHALState: @unchecked Sendable {
                 self.outputDeviceAlive && !self.deadDeviceIDs.contains(deviceID)
             },
             streamConfigurationChannelCounts: { deviceID, scope in
-                if deviceID != self.createAggregateResult.1 && scope == kAudioDevicePropertyScopeInput {
+                if !self.createdAggregateIDs.contains(deviceID) && scope == kAudioDevicePropertyScopeInput {
                     return self.outputDeviceInputChannelCounts
                 }
                 return self.aggregateInputChannelCounts
@@ -638,18 +920,33 @@ private final class MockPassthroughHALState: @unchecked Sendable {
             createProcessTap: { description in
                 self.lastTapDescription = description
                 self.events.append("createTap")
+                if !self.createTapResults.isEmpty {
+                    return self.createTapResults.removeFirst()
+                }
                 return self.createTapResult
             },
             destroyProcessTap: { tapID in
                 self.events.append("destroyTap:\(tapID)")
                 return noErr
             },
-            tapUID: { _ in self.tapUIDValue },
+            tapUID: { _ in
+                if !self.queuedTapUIDErrors.isEmpty {
+                    throw self.queuedTapUIDErrors.removeFirst()
+                }
+                return self.tapUIDValue
+            },
             tapFormat: { _ in self.tapFormat },
             createAggregateDevice: { description in
                 self.lastAggregateDescription = description as? [String: Any]
                 self.events.append("createAggregate")
-                return self.createAggregateResult
+                let result =
+                    self.createAggregateResults.isEmpty
+                    ? self.createAggregateResult
+                    : self.createAggregateResults.removeFirst()
+                if result.0 == noErr, result.1 != kAudioObjectUnknown {
+                    self.createdAggregateIDs.insert(result.1)
+                }
+                return result
             },
             destroyAggregateDevice: { deviceID in
                 self.events.append("destroyAggregate:\(deviceID)")
@@ -667,10 +964,10 @@ private final class MockPassthroughHALState: @unchecked Sendable {
                 throw AudioCaptureError.devicePropertyUnavailable(property: "streamVirtualFormat", status: -50)
             },
             deviceStreamFormat: { deviceID, _ in
-                if deviceID != self.createAggregateResult.1, let format = self.baseDeviceOutputFormat {
+                if !self.createdAggregateIDs.contains(deviceID), let format = self.baseDeviceOutputFormat {
                     return format
                 }
-                if deviceID == self.createAggregateResult.1, let format = self.aggregateDeviceOutputFormat {
+                if self.createdAggregateIDs.contains(deviceID), let format = self.aggregateDeviceOutputFormat {
                     return format
                 }
                 throw AudioCaptureError.devicePropertyUnavailable(property: "deviceStreamFormat", status: -50)

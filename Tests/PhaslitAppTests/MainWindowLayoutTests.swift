@@ -4,6 +4,7 @@ import PhaslitApplication
 import PhaslitCoreAudioHAL
 import PhaslitDSP
 import PhaslitFilePlayback
+import PhaslitInputMonitor
 import PhaslitLiveCapture
 import SwiftUI
 import Testing
@@ -262,6 +263,112 @@ struct MainWindowLayoutTests {
             to: CGSize(
                 width: MainWindowLayoutMetrics.defaultWidth,
                 height: MainWindowLayoutMetrics.defaultHeight
+            )
+        )
+        host.layoutAndPump()
+        #expect(viewModel.isVisualizationAttached)
+    }
+
+    @Test("Output device picker, fallback notice banner, and input monitor output/feedback warning lay out cleanly")
+    func outputDeviceUIAndFeedbackWarningLayout() throws {
+        let builtInSpeakers = AudioOutputDevice(
+            id: 10,
+            uid: "builtin-speakers",
+            name: "MacBook Pro スピーカー",
+            outputChannelCount: 2,
+            sampleRate: 48_000,
+            transportType: .builtIn,
+            isDefault: true
+        )
+        let usbDAC = AudioOutputDevice(
+            id: 20,
+            uid: "usb-dac",
+            name: "USB DAC",
+            outputChannelCount: 2,
+            sampleRate: 96_000,
+            transportType: .usb,
+            isDefault: false
+        )
+        let builtInMic = AudioInputDevice(
+            id: 100,
+            uid: "builtin-mic",
+            name: "MacBook Pro マイク",
+            inputChannelCount: 1,
+            sampleRate: 48_000,
+            transportType: .builtIn,
+            isDefault: true
+        )
+
+        let monitorEngine = InputMonitorAudioEngine(
+            backend: LayoutTestMonitorBackend(),
+            permissionChecker: LayoutTestMicPermissionChecker(),
+            deviceCatalog: LayoutTestInputDeviceCatalog(devices: [builtInMic], defaultDevice: builtInMic),
+            reconfigurationDebounceInterval: 0,
+            reconfigurationRetryDelay: 0
+        )
+        let inputMonitor = InputMonitorViewModel(
+            engine: monitorEngine,
+            deviceObserverFactory: NoOpAudioInputDeviceObserverFactory(),
+            outputDeviceProvider: { builtInSpeakers }
+        )
+        let outputCatalog = LayoutTestOutputDeviceCatalog(
+            devices: [builtInSpeakers, usbDAC],
+            defaultDevice: builtInSpeakers
+        )
+        let viewModel = PhaslitViewModel(
+            engine: ProcessTapAudioEngine(backend: LayoutTestLiveBackend()),
+            fileEngine: AudioFilePlaybackEngine(backend: LayoutTestFileBackend()),
+            parameterStore: SpatialParameterStore(),
+            processFetcher: { [] },
+            observerStarter: { _ in {} },
+            outputDeviceCatalog: outputCatalog,
+            inputMonitor: inputMonitor
+        )
+        inputMonitor.refreshInputDevices()
+
+        let defaultSize = CGSize(
+            width: MainWindowLayoutMetrics.defaultWidth,
+            height: MainWindowLayoutMetrics.defaultHeight
+        )
+        let host = LayoutContentViewHost(viewModel: viewModel, size: defaultSize)
+        defer {
+            viewModel.shutdown()
+            host.tearDown()
+        }
+
+        // Default collapsed state with multiple output devices fits without vertical scrolling.
+        #expect(viewModel.outputDeviceOptions.count == 2)
+        #expect(viewModel.selectedOutputDeviceOptionID == viewModel.systemDefaultOutputDeviceOption.id)
+        host.layoutAndPump()
+
+        let scroll = try #require(host.findScrollView())
+        let docHeight = try #require(scroll.documentView).frame.height
+        let viewportHeight = scroll.contentView.bounds.height
+        #expect(
+            docHeight <= viewportHeight + 1.0,
+            "Default layout with output device picker overflowed vertically: doc=\(docHeight), viewport=\(viewportHeight)"
+        )
+
+        // Explicit selection, fallback notice banner, and expanded input monitor with feedback-risk warning.
+        viewModel.selectOutputDevice(.device(uid: usbDAC.uid))
+        #expect(!inputMonitor.hasFeedbackRisk)
+        host.layoutAndPump()
+
+        viewModel.handleOutputDeviceFallback(
+            unavailableDeviceUID: usbDAC.uid,
+            fallbackDevice: builtInSpeakers
+        )
+        inputMonitor.isExpanded = true
+        #expect(inputMonitor.hasFeedbackRisk)
+        #expect(viewModel.statusNotice != nil)
+        host.layoutAndPump()
+        #expect(viewModel.isVisualizationAttached)
+
+        // Minimum-width single-column layout stays attached without clipping errors.
+        host.resize(
+            to: CGSize(
+                width: MainWindowLayoutMetrics.minWidth,
+                height: MainWindowLayoutMetrics.minHeight
             )
         )
         host.layoutAndPump()
@@ -616,5 +723,53 @@ private final class LayoutTestFileBackend: AudioFilePlaybackBackend, @unchecked 
         let handler = eventHandler
         lock.unlock()
         handler?(.stateChanged(newState))
+    }
+}
+
+private struct LayoutTestOutputDeviceCatalog: AudioOutputDeviceCataloging {
+    let devices: [AudioOutputDevice]
+    let defaultDevice: AudioOutputDevice?
+    func fetchOutputDevices() throws -> [AudioOutputDevice] { devices }
+    func fetchDefaultOutputDevice() throws -> AudioOutputDevice? { defaultDevice }
+}
+
+private struct LayoutTestMicPermissionChecker: MicrophonePermissionChecking {
+    func checkStatus() -> MicrophonePermissionStatus { .authorized }
+    func requestAccess() async -> MicrophonePermissionStatus { .authorized }
+    var systemSettingsURL: URL? { nil }
+}
+
+private struct LayoutTestInputDeviceCatalog: AudioInputDeviceCataloging {
+    let devices: [AudioInputDevice]
+    let defaultDevice: AudioInputDevice?
+    func fetchInputDevices() throws -> [AudioInputDevice] { devices }
+    func fetchDefaultInputDevice() throws -> AudioInputDevice? { defaultDevice }
+}
+
+private final class LayoutTestMonitorSession: InputMonitorSession, @unchecked Sendable {
+    let inputDevice: AudioInputDevice
+    let outputDevice = AudioOutputDevice(id: 10, uid: "builtin-speakers", name: "Speakers", sampleRate: 48_000)
+    let requestedBufferSize: InputMonitorBufferSize
+    let actualBufferFrameSize: UInt32
+    let isAggregateDevice = false
+    let levelSnapshot: InputMonitorLevelSnapshot = .silent
+    let latencyMetrics: InputMonitorLatencyMetrics? = nil
+
+    init(inputDevice: AudioInputDevice, bufferSize: InputMonitorBufferSize) {
+        self.inputDevice = inputDevice
+        self.requestedBufferSize = bufferSize
+        self.actualBufferFrameSize = bufferSize.rawValue
+    }
+
+    func teardown() {}
+}
+
+private final class LayoutTestMonitorBackend: InputMonitorBackend, @unchecked Sendable {
+    func startSession(
+        inputDevice: AudioInputDevice,
+        bufferSize: InputMonitorBufferSize,
+        controlStore: InputMonitorControlStore
+    ) throws -> any InputMonitorSession {
+        LayoutTestMonitorSession(inputDevice: inputDevice, bufferSize: bufferSize)
     }
 }

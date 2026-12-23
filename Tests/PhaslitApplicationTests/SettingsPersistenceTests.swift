@@ -57,7 +57,8 @@ struct SettingsPersistenceTests {
                 gain: 1.4,
                 bufferSize: .frames64,
                 isExpanded: true
-            )
+            ),
+            selectedOutputDeviceUID: "usb-dac-output-1"
         )
 
         store.save(expected)
@@ -74,6 +75,7 @@ struct SettingsPersistenceTests {
         #expect(abs(loaded.inputMonitor.gain - 1.4) < 1e-5)
         #expect(loaded.inputMonitor.bufferSize == .frames64)
         #expect(loaded.inputMonitor.isExpanded)
+        #expect(loaded.selectedOutputDeviceUID == "usb-dac-output-1")
     }
 
     @Test("UserDefaultsSettingsStore falls back safely on empty, invalid, and partially corrupted payloads")
@@ -559,5 +561,27 @@ struct SettingsPersistenceTests {
         #expect(decodedSanitized.userPresets.count == 2)
         #expect(decodedSanitized.userPresets[0].parameters.makeupGainDb == SpatialParameters.makeupGainRange.lowerBound)
         #expect(decodedSanitized.userPresets[1].parameters.makeupGainDb == SpatialParameters.defaultMakeupGainDb)
+    }
+
+    @Test("PersistedAppSettings decodes legacy payloads without selectedOutputDeviceUID and sanitizes whitespace UIDs")
+    func persistedSelectedOutputDeviceUIDBackwardCompatibilityAndSanitization() throws {
+        let legacyJSON = Data(#"{"schemaVersion":1,"inputMode":"liveCapture"}"#.utf8)
+        let decodedLegacy = try JSONDecoder().decode(PersistedAppSettings.self, from: legacyJSON)
+        #expect(decodedLegacy.selectedOutputDeviceUID == nil)
+
+        let blankJSON = Data(#"{"schemaVersion":1,"selectedOutputDeviceUID":"   \n\t  "}"#.utf8)
+        let decodedBlank = try JSONDecoder().decode(PersistedAppSettings.self, from: blankJSON)
+        #expect(decodedBlank.selectedOutputDeviceUID == nil)
+
+        let trimmedJSON = Data(#"{"schemaVersion":1,"selectedOutputDeviceUID":"  usb-dac-uid  "}"#.utf8)
+        let decodedTrimmed = try JSONDecoder().decode(PersistedAppSettings.self, from: trimmedJSON)
+        #expect(decodedTrimmed.selectedOutputDeviceUID == "usb-dac-uid")
+
+        let invalidTypeJSON = Data(#"{"schemaVersion":1,"selectedOutputDeviceUID":12345}"#.utf8)
+        let decodedInvalid = try JSONDecoder().decode(PersistedAppSettings.self, from: invalidTypeJSON)
+        #expect(decodedInvalid.selectedOutputDeviceUID == nil)
+
+        #expect(PersistedAppSettings(selectedOutputDeviceUID: "   ").selectedOutputDeviceUID == nil)
+        #expect(PersistedAppSettings(selectedOutputDeviceUID: "  dac-1  ").selectedOutputDeviceUID == "dac-1")
     }
 }

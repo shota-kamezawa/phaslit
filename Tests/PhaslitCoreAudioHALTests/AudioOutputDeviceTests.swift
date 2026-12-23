@@ -815,4 +815,55 @@ struct AudioOutputDeviceTests {
             )
         }
     }
+
+    @Test("Excludes CADefaultDeviceAggregate and hidden devices while keeping user aggregate devices")
+    func excludesSystemDefaultAggregateAndHiddenDevices() {
+        let descriptors: [RawAudioOutputDeviceDescriptor] = [
+            RawAudioOutputDeviceDescriptor(
+                id: 1,
+                uid: "builtin-speakers",
+                name: "MacBook Pro Speakers",
+                outputChannelCount: 2,
+                sampleRate: 48_000,
+                transportType: .builtIn
+            ),
+            RawAudioOutputDeviceDescriptor(
+                id: 2,
+                uid: "CADefaultDeviceAggregate-12345-0",
+                name: "Default Output",
+                outputChannelCount: 2,
+                sampleRate: 48_000,
+                transportType: .aggregate
+            ),
+            RawAudioOutputDeviceDescriptor(
+                id: 3,
+                uid: "system-default-alt-uid",
+                name: "CADefaultDeviceAggregate-12345-1",
+                outputChannelCount: 2,
+                sampleRate: 48_000,
+                transportType: .aggregate
+            ),
+            RawAudioOutputDeviceDescriptor(
+                id: 4,
+                uid: "hidden-device-uid",
+                name: "Hidden Output",
+                outputChannelCount: 2,
+                sampleRate: 48_000,
+                transportType: .virtual,
+                isHidden: true
+            ),
+            RawAudioOutputDeviceDescriptor(
+                id: 5,
+                uid: "user-aggregate",
+                name: "My Aggregate",
+                outputChannelCount: 4,
+                sampleRate: 48_000,
+                transportType: .aggregate,
+                isHidden: false
+            ),
+        ]
+
+        let list = AudioOutputDeviceCatalog.buildDeviceList(from: descriptors, defaultDeviceID: 1)
+        #expect(list.map(\.uid) == ["builtin-speakers", "user-aggregate"])
+    }
 }

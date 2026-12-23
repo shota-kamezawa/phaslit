@@ -49,6 +49,9 @@ package final class PhaslitViewModel {
     package static let loopNudgeStep: TimeInterval = 0.1
 
     package private(set) var inputMode: AudioInputMode = .liveCapture
+    package private(set) var outputDevices: [AudioOutputDevice] = []
+    package private(set) var defaultOutputDevice: AudioOutputDevice?
+    package private(set) var outputDeviceSelection: AudioOutputDeviceSelection = .systemDefault
     package private(set) var statusNotice: String?
     package private(set) var errorMessage: String?
     package private(set) var errorRecoverySuggestion: String?
@@ -104,8 +107,12 @@ package final class PhaslitViewModel {
 
     private let coordinator: AudioInputCoordinator
     private let settingsStore: any SettingsPersisting
+    private let outputDeviceCatalog: any AudioOutputDeviceCataloging
+    private let outputDeviceObserverFactory: any AudioOutputDeviceObserverFactory
     private let suddenTerminationGuard: SuddenTerminationGuard
     @ObservationIgnored private let latencyTimer = PlaybackPositionTimer()
+    @ObservationIgnored private var outputDeviceObserver: (any AudioOutputDeviceObserving)?
+    private var lastHandledFallbackKey: OutputDeviceFallbackKey?
     private var isInitializing: Bool = true
 
     package convenience init(
@@ -141,6 +148,8 @@ package final class PhaslitViewModel {
             spectrumBuffer: spectrumBuffer,
             settingsStore: settingsStore,
             restorePersistedParameters: initialParameters == nil,
+            outputDeviceCatalog: CoreAudioOutputDeviceCatalog(),
+            outputDeviceObserverFactory: CoreAudioOutputDeviceObserverFactory(),
             inputMonitor: inputMonitor
         )
     }
@@ -161,9 +170,12 @@ package final class PhaslitViewModel {
         permissionChecker: any AudioCapturePermissionChecking = CoreAudioCapturePermissionChecker(),
         urlOpener: @escaping URLOpener = { NSWorkspace.shared.open($0) },
         suddenTerminationController: any SuddenTerminationControlling = ProcessInfoSuddenTerminationController(),
+        outputDeviceCatalog: any AudioOutputDeviceCataloging = EmptyAudioOutputDeviceCatalog(),
+        outputDeviceObserverFactory: any AudioOutputDeviceObserverFactory = NoOpAudioOutputDeviceObserverFactory(),
         inputMonitor: InputMonitorViewModel? = nil
     ) {
         let persisted = settingsStore.load()
+        let initialOutputSelection = AudioOutputDeviceSelection(deviceUID: persisted.selectedOutputDeviceUID)
         let resolvedParameters: SpatialParameters
         if restorePersistedParameters {
             resolvedParameters = persisted.parameters
@@ -184,9 +196,14 @@ package final class PhaslitViewModel {
             ?? AudioFilePlaybackEngine(
                 dspConfiguration: resolvedFFTPreset.configuration,
                 parameterStore: parameterStore,
-                spectrumBuffer: spectrumBuffer
+                spectrumBuffer: spectrumBuffer,
+                outputDeviceSelection: initialOutputSelection
             )
-        let coordinator = AudioInputCoordinator(liveEngine: engine, fileEngine: resolvedFileEngine)
+        let coordinator = AudioInputCoordinator(
+            liveEngine: engine,
+            fileEngine: resolvedFileEngine,
+            outputDeviceSelection: initialOutputSelection
+        )
         coordinator.switchMode(to: persisted.inputMode)
         if restorePersistedParameters {
             try? coordinator.updateDSPConfiguration(resolvedFFTPreset.configuration)
@@ -212,7 +229,10 @@ package final class PhaslitViewModel {
         let resolvedInputMonitor =
             inputMonitor
             ?? InputMonitorViewModel(
-                engine: InputMonitorAudioEngine(bufferSize: persisted.inputMonitor.bufferSize),
+                engine: InputMonitorAudioEngine(
+                    bufferSize: persisted.inputMonitor.bufferSize,
+                    outputDeviceSelection: initialOutputSelection
+                ),
                 deviceObserverFactory: NoOpAudioInputDeviceObserverFactory(),
                 outputDeviceProvider: { nil },
                 urlOpener: urlOpener,
@@ -221,6 +241,7 @@ package final class PhaslitViewModel {
 
         self.coordinator = coordinator
         self.inputMode = persisted.inputMode
+        self.outputDeviceSelection = initialOutputSelection
         self.parameterStore = parameterStore
         self.spectrumBuffer = spectrumBuffer
         self.spectrumRenderCache = SpectrumRenderCache(configuration: spectrumBuffer.configuration)
@@ -229,6 +250,8 @@ package final class PhaslitViewModel {
         self.presetController = presetController
         self.inputMonitor = resolvedInputMonitor
         self.settingsStore = settingsStore
+        self.outputDeviceCatalog = outputDeviceCatalog
+        self.outputDeviceObserverFactory = outputDeviceObserverFactory
         self.parameters = resolvedParameters
         self.fftPreset = resolvedFFTPreset
         self.latencyMetrics = coordinator.currentLatencyMetrics
@@ -240,6 +263,8 @@ package final class PhaslitViewModel {
         self.isInitializing = false
 
         bindSubControllers()
+        resolvedInputMonitor.setOutputDeviceSelection(initialOutputSelection)
+        refreshOutputDevices()
         updateLatencyTimer()
         syncEngineSideEffects()
 
@@ -337,6 +362,24 @@ package final class PhaslitViewModel {
         case .filePlayback:
             return filePlayback.activeOutputDevice
         }
+    }
+
+    /// Output device currently resolved for `outputDeviceSelection` (selected explicit device or current system default).
+    package var resolvedSelectedOutputDevice: AudioOutputDevice? {
+        switch outputDeviceSelection {
+        case .systemDefault:
+            return defaultOutputDevice ?? outputDevices.first(where: \.isDefault)
+        case .device(let uid):
+            if let matched = outputDevices.first(where: { $0.uid == uid }) {
+                return matched
+            }
+            return defaultOutputDevice ?? outputDevices.first(where: \.isDefault)
+        }
+    }
+
+    /// Active running engine output device, or the resolved selected/default output device while stopped.
+    package var effectiveOutputDevice: AudioOutputDevice? {
+        activeOutputDevice ?? resolvedSelectedOutputDevice
     }
 
     package var activeOutputDeviceName: String? {
@@ -533,11 +576,115 @@ package final class PhaslitViewModel {
         bypass.toggle()
     }
 
+    // MARK: - Output Device Selection & Observation
+
+    package func startObservingOutputDevices() {
+        refreshOutputDevices()
+        guard outputDeviceObserver == nil else {
+            return
+        }
+        let observer = outputDeviceObserverFactory.makeObserver { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.refreshOutputDevices()
+            }
+        }
+        observer.start()
+        outputDeviceObserver = observer
+    }
+
+    package func stopObservingOutputDevices() {
+        outputDeviceObserver?.stop()
+        outputDeviceObserver = nil
+    }
+
+    /// Refreshes available output devices and reconciles explicit selections against connected hardware.
+    package func refreshOutputDevices() {
+        do {
+            let fetched = try outputDeviceCatalog.fetchOutputDevices()
+            let fetchedDefault =
+                try outputDeviceCatalog.fetchDefaultOutputDevice()
+                ?? fetched.first(where: \.isDefault)
+            outputDevices = fetched
+            defaultOutputDevice = fetchedDefault
+
+            if case .device(let pinnedUID) = outputDeviceSelection {
+                if fetched.contains(where: { $0.uid == pinnedUID }) {
+                    inputMonitor.updateResolvedOutputDevice(resolvedSelectedOutputDevice)
+                } else if !fetched.isEmpty || fetchedDefault != nil {
+                    if let fallbackDevice = fetchedDefault {
+                        handleOutputDeviceFallback(
+                            unavailableDeviceUID: pinnedUID,
+                            fallbackDevice: fallbackDevice
+                        )
+                    } else {
+                        outputDeviceSelection = .systemDefault
+                        coordinator.setOutputDeviceSelection(.systemDefault)
+                        inputMonitor.setOutputDeviceSelection(.systemDefault, resolvedOutputDevice: nil)
+                        persistSettings()
+                    }
+                }
+            } else if !fetched.isEmpty || fetchedDefault != nil {
+                inputMonitor.updateResolvedOutputDevice(resolvedSelectedOutputDevice)
+            }
+        } catch {
+            presentError(error)
+        }
+    }
+
+    /// Updates the shared output device selection across live capture, file playback, and input monitor.
+    package func selectOutputDevice(_ selection: AudioOutputDeviceSelection) {
+        let normalized = AudioOutputDeviceSelection(deviceUID: selection.deviceUID)
+        guard normalized != outputDeviceSelection else {
+            return
+        }
+        lastHandledFallbackKey = nil
+        clearFeedback()
+        outputDeviceSelection = normalized
+        let resolvedDevice = resolvedSelectedOutputDevice
+        coordinator.setOutputDeviceSelection(normalized)
+        inputMonitor.setOutputDeviceSelection(normalized, resolvedOutputDevice: resolvedDevice)
+        persistSettings()
+    }
+
+    /// Synchronizes an engine-reported or catalog-detected unplug fallback to system default across all 3 engines.
+    package func handleOutputDeviceFallback(
+        unavailableDeviceUID: String?,
+        fallbackDevice: AudioOutputDevice
+    ) {
+        let key = OutputDeviceFallbackKey(
+            unavailableDeviceUID: unavailableDeviceUID,
+            fallbackDeviceUID: fallbackDevice.uid
+        )
+        let alreadyHandled =
+            lastHandledFallbackKey == key
+            || (outputDeviceSelection.isSystemDefault
+                && lastHandledFallbackKey?.fallbackDeviceUID == fallbackDevice.uid)
+        lastHandledFallbackKey = key
+
+        let selectionChanged = outputDeviceSelection != .systemDefault
+        outputDeviceSelection = .systemDefault
+        defaultOutputDevice = fallbackDevice
+        coordinator.setOutputDeviceSelection(.systemDefault)
+        inputMonitor.setOutputDeviceSelection(.systemDefault, resolvedOutputDevice: fallbackDevice)
+        inputMonitor.updateResolvedOutputDevice(fallbackDevice)
+
+        if selectionChanged {
+            persistSettings()
+        }
+
+        guard !alreadyHandled else {
+            return
+        }
+        clearError()
+        statusNotice = PhaslitFormatting.formatOutputDeviceFallbackNotice(fallbackDevice: fallbackDevice)
+    }
+
     // MARK: - App Lifecycle, Input Mode & DSP Configuration
 
     package func handleApplicationDidBecomeActive() {
         liveCapture.refreshPermissionStatus()
         liveCapture.refreshProcesses()
+        refreshOutputDevices()
         inputMonitor.handleApplicationDidBecomeActive()
     }
 
@@ -586,6 +733,7 @@ package final class PhaslitViewModel {
     package func shutdown() {
         latencyTimer.stop()
         stopObservingProcesses()
+        stopObservingOutputDevices()
         coordinator.shutdown()
         inputMonitor.shutdown()
         liveCapture.shutdown()
@@ -615,12 +763,23 @@ package final class PhaslitViewModel {
             inputMode: inputMode,
             isFrequencyFilterExpanded: isFrequencyFilterExpanded,
             fftPreset: fftPreset,
-            inputMonitor: inputMonitor.persistedSettings
+            inputMonitor: inputMonitor.persistedSettings,
+            selectedOutputDeviceUID: outputDeviceSelection.deviceUID
         )
         settingsStore.save(snapshot)
     }
 
     // MARK: - Private Helpers
+
+    private struct OutputDeviceFallbackKey: Equatable {
+        let unavailableDeviceUID: String?
+        let fallbackDeviceUID: String
+    }
+
+    private func shouldSuppressOutputReconfiguredNotice(for outputDevice: AudioOutputDevice) -> Bool {
+        outputDeviceSelection.isSystemDefault
+            && lastHandledFallbackKey?.fallbackDeviceUID == outputDevice.uid
+    }
 
     private func bindSubControllers() {
         liveCapture.onPrepareStart = { [weak self] in
@@ -638,6 +797,21 @@ package final class PhaslitViewModel {
         }
         liveCapture.onStatusNotice = { [weak self] notice in
             self?.statusNotice = notice
+        }
+        liveCapture.onOutputDeviceFallback = { [weak self] unavailableDeviceUID, fallbackDevice in
+            self?.handleOutputDeviceFallback(
+                unavailableDeviceUID: unavailableDeviceUID,
+                fallbackDevice: fallbackDevice
+            )
+        }
+        liveCapture.onOutputDeviceReconfigured = { [weak self] reason, outputDevice in
+            guard let self, !self.shouldSuppressOutputReconfiguredNotice(for: outputDevice) else {
+                return
+            }
+            self.statusNotice = PhaslitFormatting.formatReconfiguredNotice(
+                reason: reason,
+                outputDevice: outputDevice
+            )
         }
         liveCapture.onPresentError = { [weak self] error in
             self?.presentError(error)
@@ -679,6 +853,21 @@ package final class PhaslitViewModel {
         filePlayback.onStatusNotice = { [weak self] notice in
             self?.statusNotice = notice
         }
+        filePlayback.onOutputDeviceFallback = { [weak self] unavailableDeviceUID, fallbackDevice in
+            self?.handleOutputDeviceFallback(
+                unavailableDeviceUID: unavailableDeviceUID,
+                fallbackDevice: fallbackDevice
+            )
+        }
+        filePlayback.onOutputDeviceReconfigured = { [weak self] outputDevice in
+            guard let self, !self.shouldSuppressOutputReconfiguredNotice(for: outputDevice) else {
+                return
+            }
+            self.statusNotice = PhaslitFormatting.formatReconfiguredNotice(
+                reason: .defaultOutputDeviceChanged,
+                outputDevice: outputDevice
+            )
+        }
         filePlayback.onPresentError = { [weak self] error in
             self?.presentError(error)
         }
@@ -697,6 +886,29 @@ package final class PhaslitViewModel {
         }
         inputMonitor.onActiveStateChanged = { [weak self] in
             self?.syncEngineSideEffects()
+        }
+        inputMonitor.onOutputDeviceFallback = { [weak self] unavailableDeviceUID, fallbackDevice in
+            self?.handleOutputDeviceFallback(
+                unavailableDeviceUID: unavailableDeviceUID,
+                fallbackDevice: fallbackDevice
+            )
+        }
+        inputMonitor.shouldSuppressOutputReconfiguredNotice = { [weak self] reason, outputDevice in
+            guard let self else {
+                return false
+            }
+            switch reason {
+            case .defaultOutputDeviceChanged, .outputDeviceSelectionChanged, .outputDeviceDisconnected:
+                return self.shouldSuppressOutputReconfiguredNotice(for: outputDevice)
+            case .inputSampleRateChanged,
+                .outputSampleRateChanged,
+                .inputStreamConfigurationChanged,
+                .outputStreamConfigurationChanged:
+                return false
+            }
+        }
+        inputMonitor.resolvedOutputDeviceProvider = { [weak self] in
+            self?.resolvedSelectedOutputDevice
         }
     }
 
@@ -776,5 +988,16 @@ package final class PhaslitViewModel {
         return {
             observer.stop()
         }
+    }
+}
+
+/// No-op output device catalog used by default in isolated unit tests.
+private struct EmptyAudioOutputDeviceCatalog: AudioOutputDeviceCataloging {
+    func fetchOutputDevices() throws -> [AudioOutputDevice] {
+        []
+    }
+
+    func fetchDefaultOutputDevice() throws -> AudioOutputDevice? {
+        nil
     }
 }
