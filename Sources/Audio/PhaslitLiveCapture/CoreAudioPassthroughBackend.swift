@@ -74,6 +74,11 @@ internal let passthroughIOProc: AudioDeviceIOProc = {
             }
         }
     }
+    if context.pointee.handoffMuteState.isFullySilent,
+        phaslit_atomic_generation_load(context.pointee.handoffMuteSilentFlag) == 0
+    {
+        phaslit_atomic_generation_increment(context.pointee.handoffMuteSilentFlag)
+    }
     let inFlags = inInputTime.pointee.mFlags
     let outFlags = inOutputTime.pointee.mFlags
     if inFlags.contains(.sampleTimeValid) && outFlags.contains(.sampleTimeValid) {
