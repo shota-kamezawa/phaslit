@@ -364,46 +364,37 @@ package struct LiveHandoffMuteState: Sendable {
     }
 }
 
-/// Heap-allocated wrapper owning a C11 atomic flag signaling the IOProc to enter muted handoff mode.
+/// Heap-allocated wrapper owning C11 atomic flags signaling the IOProc to enter muted handoff mode
+/// and confirming once the fade-out has completed and exact silence is being rendered.
 internal final class AtomicHandoffMuteFlag: @unchecked Sendable {
     private let storage: UnsafeMutablePointer<PhaslitAtomicGeneration>
+    private let silentStorage: UnsafeMutablePointer<PhaslitAtomicGeneration>
 
     var pointer: UnsafePointer<PhaslitAtomicGeneration> {
         UnsafePointer(storage)
     }
 
+    var silentMutablePointer: UnsafeMutablePointer<PhaslitAtomicGeneration> {
+        silentStorage
+    }
+
+    var isSilent: Bool {
+        phaslit_atomic_generation_load(silentStorage) != 0
+    }
+
     init() {
         self.storage = UnsafeMutablePointer<PhaslitAtomicGeneration>.allocate(capacity: 1)
+        self.silentStorage = UnsafeMutablePointer<PhaslitAtomicGeneration>.allocate(capacity: 1)
         phaslit_atomic_generation_init(self.storage)
+        phaslit_atomic_generation_init(self.silentStorage)
     }
 
     deinit {
         storage.deallocate()
+        silentStorage.deallocate()
     }
 
     func arm() {
         phaslit_atomic_generation_increment(storage)
-    }
-}
-
-/// Heap-allocated wrapper owning a C11 atomic counter tracking completed IOProc callback entries.
-internal final class AtomicIOCallbackCounter: @unchecked Sendable {
-    private let storage: UnsafeMutablePointer<PhaslitAtomicGeneration>
-
-    var mutablePointer: UnsafeMutablePointer<PhaslitAtomicGeneration> {
-        storage
-    }
-
-    init() {
-        self.storage = UnsafeMutablePointer<PhaslitAtomicGeneration>.allocate(capacity: 1)
-        phaslit_atomic_generation_init(self.storage)
-    }
-
-    deinit {
-        storage.deallocate()
-    }
-
-    func load() -> UInt64 {
-        phaslit_atomic_generation_load(storage)
     }
 }
