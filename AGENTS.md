@@ -41,7 +41,12 @@
 - **形骸化テストの禁止**: アサーション（`#expect` / `#require` / `Issue.record`）を持たない `@Test`、`#expect(true)` / `#expect(false)`（失敗経路は `Issue.record`）、および埋め込み値・差異検証を伴わない `errorDescription?.isEmpty == false` 単独チェックを追加しない。
 - **対象モジュール・実行条件の明示**: `@Test` を含むファイルは対応する本番モジュールを `import` し、`ProcessInfo.processInfo.environment[...]` を参照するテストは `.enabled(if:)` / `.disabled(if:)` で通常テストから分離する。
 
-## 7. ローカル検証コマンド
+## 7. 形式検証ガードレール（Quint）
+
+- **対象範囲**: 音声↔制御スレッド間のロックフリー共有状態・ライフサイクル管理（`CPhaslitAtomics` / `Unmanaged` 等）、および複数エンジン・リソース間の排他制御・順序付きティアダウン・ハンドオフ／リトライ状態遷移を対象とし、単一スレッドの純粋計算（DSP 数値処理・UI レイアウト等）は対象外とする。
+- **運用・品質基準**: 新規・改修は設計先行（Spec-First）で `specs/quint/` の仕様を検証し、既モデル化領域の並行バグは先に仕様・再現テストを追加してから実装を修正する。各仕様は正常不変条件の通過に加え、意図的バグ注入による反例検知を必須とする（詳細: [`docs/development.md`](docs/development.md)）。
+
+## 8. ローカル検証コマンド
 
 変更後は以下で規約・品質チェックを確認してください（`lefthook` の `pre-commit` / `pre-push` および CI の `lint` / `build-and-test` でも検証されます）。
 

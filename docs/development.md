@@ -1,12 +1,12 @@
 <!--
-役割: 開発者・メンテナー向け運用ガイド（環境構築・コマンドの使い分け・.app 生成・解析 CLI・スクリーンショット生成・ロック/フック運用・バックログ/Issue 運用方針）。
+役割: 開発者・メンテナー向け運用ガイド（環境構築・コマンドの使い分け・Quint 形式検証運用・.app 生成・解析 CLI・スクリーンショット生成・ロック/フック運用・バックログ/Issue 運用方針）。
 Non-Goals: AGENTS.md の検証コマンド一覧の単純重複、設定ファイル（mise.toml / lefthook.yml / dependabot.yml）の内容転記、時系列の変更履歴は書かない。
 メンテナンス原則: 追記ではなく置換（Replace, don't append）。
 -->
 
 # 開発・運用ガイド
 
-Phaslit のローカル開発環境構築、検証スクリプトの使い分け、`.app` バンドル生成、オフライン解析 CLI、スクリーンショット再生成、依存ロック・Git フック運用、およびバックログ・Issue 運用方針をまとめています。
+Phaslit のローカル開発環境構築、検証スクリプトの使い分け、Quint 形式プロトコル検証の運用、`.app` バンドル生成、オフライン解析 CLI、スクリーンショット再生成、依存ロック・Git フック運用、およびバックログ・Issue 運用方針をまとめています。
 
 - ローカル検証コマンド一覧・開発ガードレール: [AGENTS.md](../AGENTS.md)
 - 設計・ターゲット構成・依存規則・不変条件: [docs/architecture.md](architecture.md)
@@ -34,10 +34,23 @@ mise x -- lefthook install
 - **単体テスト（`mise run test`）**: Xcode 未インストール（Command Line Tools のみ）＋ Swift 6.4 系環境では Swift Build のツールチェーン選択が非決定的に揺れ、素の `swift test` が `plugin for module 'TestingMacros' not found` で断続的に失敗することがあります。テスト実行時は解決パスを明示する `mise run test` を使用してください。
 - **カバレッジ計測・閾値検証**: `mise run coverage` で `Sources/` 配下の全体・ターゲット別・ファイル別カバレッジを、`mise run coverage:scripts` で `scripts/*.py` のラインカバレッジを集計出力し、最低ラインカバレッジ閾値を検証します（計測のみ行う場合は `--no-threshold`、Swift の `--filter` / `--skip` や Python の `-p` / `-k` 指定時は閾値検証を自動スキップ、Python の未カバー行表示は `--show-missing`）。
 - **サニタイザ検証**: `mise run test:asan`（ASan + C 向け UBSan、`ASAN_OPTIONS=halt_on_error=1`）と `mise run test:tsan`（TSan、`TSAN_OPTIONS=halt_on_error=1`）の 2 軸で全 8 テストターゲットを実行します。通常ビルドと成果物を分離するため `.build/sanitizers/{asan,tsan}` をスクラッチパスに使用し、`--filter` 等の引数はそのまま透過できます（macOS の Swift Build では `--sanitize=undefined` 単独がリンク失敗するため、UBSan ランタイムを同梱する ASan と組み合わせて実行）。
-- **形式プロトコル検証**: `mise run check:formal` は `specs/quint/` 配下の全 Quint 仕様に対して `quint typecheck`・`quint test`・`quint run` を実行し、正常時の安全不変条件の通過とバグ注入・仮説反証ケースの反例検知の両方を検証します。外部バイナリの暗黙ダウンロードを避けるため `--backend=typescript` でオフライン完結・固定シード再現性を保ちます。対象 Swift 実装（例: `LivePipelineSwapSlot.swift`）や `.qnt` 仕様を変更した際は `pre-commit` でも自動実行されます。
+- **形式プロトコル検証**: `mise run check:formal` は `specs/quint/` 配下の全 Quint 仕様に対して `quint typecheck`・`quint test`・`quint run` を実行します（`--backend=typescript` でオフライン完結・固定シード再現）。対象実装ファイル（`LivePipelineSwapSlot.swift`・`phaslit_atomics.c` 等）や `.qnt` 仕様の変更時は `pre-commit` でも自動実行されます。運用基準・フローは後述の「形式プロトコル検証（Quint）の運用」を参照してください。
 - **自動フォーマット・リント修正**: 検査（`mise run lint:swift` / `mise run lint:python` / `mise run lint:dprint`）で指摘が出た場合は、`mise run format:swift`（Swift）、`mise run format:python`（Python / [`ruff.toml`](../ruff.toml) による安全な自動修正・整形）、`mise run format:dprint`（[`dprint.json`](../dprint.json) 対象の Swift・Python 以外）、または `mise run format`（一括）で整形します。
 - **厳密なアーキテクチャ検証**: 通常は静的パーサで高速に検証する `mise run check:arch` を使用し、`Package.swift` 変更時など SwiftPM マニフェストを実解決して照合したい場合は `mise run check:arch --dump-package` を実行します。
 - **タスク一覧**: 利用可能なタスクの一覧は `mise tasks ls` で確認できます。
+
+## 形式プロトコル検証（Quint）の運用
+
+- **モデル化要否の判定基準**:
+  - **対象**: リアルタイム音声スレッド↔制御スレッド間のロックフリー共有状態・ライフサイクル管理（`CPhaslitAtomics`・`Unmanaged` による遅延回収等）、および複数エンジン・リソース間の排他制御・順序付きティアダウン・ハンドオフ／リトライ状態遷移。
+  - **対象外**: 単一スレッドで完結する純粋計算（DSP 数値処理・UI レイアウト等）。過剰適用を避け、通常の単体テスト・ベンチマーク・サニタイザで検証します。
+- **設計先行（Spec-First）フロー**:
+  - 新規並行プロトコルや既存プロトコルの状態遷移・不変条件を変更する改修では、実装前に `specs/quint/` の仕様を追加・更新し、`mise run check:formal` で前提と安全不変条件を検証してから実装に着手します。
+  - 新規仕様または対応実装ファイルを追加した際は、`scripts/check-formal.py` の `SPEC_SUITES`（`source_files`）と `lefthook.yml` の `check:formal` `glob` を合わせて更新してください（存在・整合は `check:formal` および `test:scripts` で機械検証）。
+- **バグ修正時フロー**:
+  - すでに Quint でモデル化されている領域で並行バグが発生した場合は、先に Quint 仕様・アクションテスト・再現シナリオを追加してバグの再現および反例検知を確認してから、仕様と実装を修正します。
+- **各モデルの最低品質基準（バグ注入必須）**:
+  - 正常モデルに対する安全不変条件の通過とアクションテスト通過だけでなく、意図的バグ注入（ミューテーション）または仮説反証ケース（`expect_violation` 指定）による反例検知を必須とします（`scripts/check-formal.py` で機械検証）。
 
 ## `.app` バンドルの生成と起動
 
