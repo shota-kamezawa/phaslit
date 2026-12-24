@@ -85,6 +85,14 @@ run = "python3 scripts/build-app.py"
 description = "Swift 単体テストを実行"
 run = "python3 scripts/run-tests.py"
 
+[tasks."test:asan"]
+description = "ASan + C UBSan を有効にして Swift 単体テストを実行"
+run = "python3 scripts/run-tests.py --sanitizer asan"
+
+[tasks."test:tsan"]
+description = "TSan を有効にして Swift 単体テストを実行"
+run = "python3 scripts/run-tests.py --sanitizer tsan"
+
 [tasks.coverage]
 description = "Swift 単体テストのカバレッジ計測・集計および閾値検証"
 run = "python3 scripts/run-coverage.py"

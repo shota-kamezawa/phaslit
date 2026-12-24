@@ -53,6 +53,8 @@ mise run check
 mise run test
 
 # 個別実行の例（全タスク一覧は mise tasks ls）
+mise run test:asan
+mise run test:tsan
 mise run check:arch --dump-package
 mise run check:secrets
 ```
