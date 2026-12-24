@@ -90,7 +90,7 @@ flowchart TB
   - Seqlock: `SpatialParameterStore`（DSP パラメータ）、`PitchShiftControlStore`（ライブピッチシフト制御）、`InputMonitorControlStore`（モニター制御）、`LivePipelineSwapBox`（ライブ STFT パイプライン差し替え）、遅延・入力レベルスナップショット
   - SPSC トリプルバッファ: `SpatialSpectrumBuffer`（2D スペクトルフレーム）
   - 単調増加世代カウンタ: `PipelineResetHandle`（DSP リセット要求）、`AtomicHandoffMuteFlag`（無音化ハンドオフ要求・完了通知）
-- **`LivePipelineSwapBox` 遅延回収**: 音声スレッドの世代 acknowledge 後、非音声スレッド（次回 `publish`・`latencyMetrics` の `reclaimRetired()`・停止後 `releaseAllAfterAudioStopped()`）で旧パイプラインを解放する。音声スレッドの ARC 解放ゼロを維持し、滞留は最大 1 世代分で有界のため現行据え置き。
+- **`LivePipelineSwapBox` 遅延回収**: 世代 acknowledge 後に非音声スレッド（`publish` / `reclaimRetired()` / `releaseAllAfterAudioStopped()`）で解放し音声スレッドの ARC 解放ゼロを維持。`pollSwap()` 前の連続 `publish()` で一時的に複数世代滞留し得るが UAF・二重解放・停止後リークは発生しない。
 - **デクリック武装**: 起動時・切替時（`pollSwap`）に `LivePipelineDeclickState` を武装し、先頭 `latencySamples` をゼロ出力してコールドスタートの循環畳み込みリンギングを抑止し、raised-cosine フェード（切替時は 2 ms 減衰＋4 ms 立ち上がり）で接続する。
 
 ### 2. 設定永続化スキーマの後方互換性

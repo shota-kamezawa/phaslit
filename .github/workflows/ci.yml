@@ -53,6 +53,9 @@ jobs:
       - name: Run test quality checks
         run: mise run check:tests
 
+      - name: Run formal protocol checks with Quint
+        run: mise run check:formal
+
       - name: Lint GitHub Actions & Dependabot
         env:
           GITHUB_TOKEN: ${{ github.token }}

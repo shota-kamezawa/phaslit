@@ -46,7 +46,7 @@
 変更後は以下で規約・品質チェックを確認してください（`lefthook` の `pre-commit` / `pre-push` および CI の `lint` / `build-and-test` でも検証されます）。
 
 ```bash
-# 静的検証・スクリプトテストの一括実行（compliance / arch / tests / actions / shell / swift / python / dprint / scripts）
+# 静的検証・スクリプトテストの一括実行（compliance / arch / tests / formal / actions / shell / swift / python / dprint / scripts）
 mise run check
 
 # 単体テスト（カバレッジ計測・閾値検証付きで確認する場合は mise run coverage）
@@ -55,6 +55,7 @@ mise run test
 # 個別実行の例（全タスク一覧は mise tasks ls）
 mise run test:asan
 mise run test:tsan
+mise run check:formal
 mise run check:arch --dump-package
 mise run check:secrets
 ```

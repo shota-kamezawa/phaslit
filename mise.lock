@@ -45,6 +45,32 @@ url = "https://github.com/dprint/dprint/releases/download/0.67.1/dprint-x86_64-a
 url_api = "https://api.github.com/repos/dprint/dprint/releases/assets/872117659"
 provenance = "github-attestations"
 
+[[tools."github:quint-co/quint"]]
+version = "0.35.0"
+backend = "github:quint-co/quint"
+specifiers = ["0.35.0"]
+
+[tools."github:quint-co/quint".options]
+version_prefix = "v"
+
+[tools."github:quint-co/quint"."platforms.linux-x64"]
+checksum = "sha256:97168714b661bda7383383f1104e1482d2fc5bda245ac8f49d292c17464c0b39"
+checksum_source = "mise-versions"
+url = "https://github.com/quint-co/quint/releases/download/v0.35.0/quint-linux-amd64"
+url_api = "https://api.github.com/repos/quint-co/quint/releases/assets/800656238"
+
+[tools."github:quint-co/quint"."platforms.macos-arm64"]
+checksum = "sha256:1d4a83e1a13d6b13a35a8b51a952ab16419e372ee7c3507b69e869abd1b0d7aa"
+checksum_source = "mise-versions"
+url = "https://github.com/quint-co/quint/releases/download/v0.35.0/quint-macos-arm64"
+url_api = "https://api.github.com/repos/quint-co/quint/releases/assets/800657009"
+
+[tools."github:quint-co/quint"."platforms.macos-x64"]
+checksum = "sha256:9c3ad51ef9f7baead8653bfde24d2d14bb8eaef3fd4ca819d462a3d041004bd2"
+checksum_source = "mise-versions"
+url = "https://github.com/quint-co/quint/releases/download/v0.35.0/quint-macos-amd64"
+url_api = "https://api.github.com/repos/quint-co/quint/releases/assets/800657346"
+
 [[tools.gitleaks]]
 version = "8.30.1"
 backend = "aqua:gitleaks/gitleaks"
