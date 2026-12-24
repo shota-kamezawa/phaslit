@@ -37,6 +37,30 @@ class MaskSwiftNonCodeTests(unittest.TestCase):
         self.assertNotIn("}", masked)
         self.assertIn("#expect(value == 1)", masked)
 
+    def test_masks_string_interpolation_with_nested_quotes_and_comments(self) -> None:
+        source = "\n".join(
+            [
+                'let msg = "prefix \\(dict["key"] ?? ")") suffix"',
+                'let raw = #"raw \\#(dict["a"] ?? "") /* comment */ end"#',
+                'let nested = "outer \\(fn(/* ) */ "inner \\(1 + 2)")) tail"',
+                "#expect(true)",
+            ]
+        )
+        masked = ctq.mask_swift_non_code(source)
+        self.assertEqual(masked.count("\n"), source.count("\n"))
+        self.assertNotIn("prefix", masked)
+        self.assertNotIn("suffix", masked)
+        self.assertNotIn("end", masked)
+        self.assertNotIn("tail", masked)
+        self.assertIn("#expect(true)", masked)
+
+        violations, _ = ctq.check_swift_source(
+            "Tests/PhaslitDSPTests/InterpTests.swift",
+            f"import PhaslitDSP\nimport Testing\nstruct S {{\n@Test func f() {{\n{source}\n}}\n}}\n",
+        )
+        self.assertEqual([v.rule for v in violations], ["tautological-expect"])
+        self.assertEqual(violations[0].line, 8)
+
 
 class CheckSwiftSourceRulesTests(unittest.TestCase):
     def test_passes_valid_test_file_and_ignores_commented_patterns(self) -> None:
@@ -155,6 +179,40 @@ struct EnvTests {
         ok_violations, _ = ctq.check_swift_source("Tests/PhaslitAppTests/EnvTests.swift", conditioned)
         self.assertEqual(ok_violations, [])
 
+        suite_conditioned = """\
+import Foundation
+import PhaslitApp
+import Testing
+
+@Suite("Env Suite", .enabled(if: false))
+struct EnvSuiteTests {
+    @Test("inherits suite condition")
+    func inherited() throws {
+        let dir = try #require(ProcessInfo.processInfo.environment["PHASLIT_SCREENSHOT_OUTPUT_DIR"])
+        #expect(!dir.isEmpty)
+    }
+}
+"""
+        suite_ok, _ = ctq.check_swift_source("Tests/PhaslitAppTests/EnvTests.swift", suite_conditioned)
+        self.assertEqual(suite_ok, [])
+
+        plain_suite = """\
+import Foundation
+import PhaslitApp
+import Testing
+
+@Suite("Plain Suite")
+struct PlainSuiteTests {
+    @Test("no condition")
+    func plain() {
+        let dir = ProcessInfo.processInfo.environment["PHASLIT_SCREENSHOT_OUTPUT_DIR"]
+        #expect(dir == nil)
+    }
+}
+"""
+        plain_violations, _ = ctq.check_swift_source("Tests/PhaslitAppTests/EnvTests.swift", plain_suite)
+        self.assertEqual([v.rule for v in plain_violations], ["unconditioned-env-test"])
+
     def test_detects_weak_error_description_only_and_allows_substantive_checks(self) -> None:
         weak = """\
 import PhaslitDSP
@@ -187,6 +245,72 @@ struct ErrorTests {
 """
         ok_violations, _ = ctq.check_swift_source("Tests/PhaslitDSPTests/ErrorTests.swift", strong)
         self.assertEqual(ok_violations, [])
+
+        nil_coalesced = """\
+import PhaslitDSP
+import Testing
+
+struct ErrorTests {
+    @Test("nil coalesced weak check")
+    func nilCoalesced() {
+        let error = STFTPipelineError.invalidSampleRate(0)
+        #expect(!(error.errorDescription ?? "").isEmpty)
+    }
+}
+"""
+        nc_violations, _ = ctq.check_swift_source("Tests/PhaslitDSPTests/ErrorTests.swift", nil_coalesced)
+        self.assertEqual([v.rule for v in nc_violations], ["weak-error-description-only"])
+
+        local_weak = """\
+import PhaslitDSP
+import Testing
+
+struct ErrorTests {
+    @Test("local var weak check")
+    func localWeak() throws {
+        let error = STFTPipelineError.invalidSampleRate(0)
+        let desc = try #require(error.errorDescription)
+        #expect(!desc.isEmpty)
+    }
+}
+"""
+        lw_violations, _ = ctq.check_swift_source("Tests/PhaslitDSPTests/ErrorTests.swift", local_weak)
+        self.assertEqual([v.rule for v in lw_violations], ["weak-error-description-only"])
+        self.assertEqual(lw_violations[0].line, 9)
+
+        local_strong = """\
+import PhaslitDSP
+import Testing
+
+struct ErrorTests {
+    @Test("local var strong check")
+    func localStrong() throws {
+        let error = STFTPipelineError.invalidSampleRate(0)
+        let desc = try #require(error.errorDescription)
+        #expect(!desc.isEmpty)
+        #expect(desc.contains("0.0"))
+    }
+}
+"""
+        ls_violations, _ = ctq.check_swift_source("Tests/PhaslitDSPTests/ErrorTests.swift", local_strong)
+        self.assertEqual(ls_violations, [])
+
+        local_eq = """\
+import PhaslitDSP
+import Testing
+
+struct ErrorTests {
+    @Test("local var equality check")
+    func localEq() throws {
+        let error = STFTPipelineError.invalidSampleRate(0)
+        let desc = try #require(error.errorDescription)
+        #expect(!desc.isEmpty)
+        #expect(desc == "expected")
+    }
+}
+"""
+        leq_violations, _ = ctq.check_swift_source("Tests/PhaslitDSPTests/ErrorTests.swift", local_eq)
+        self.assertEqual(leq_violations, [])
 
     def test_handles_multiline_attr_and_skips_unclosed_or_non_test_declarations(self) -> None:
         source = """\

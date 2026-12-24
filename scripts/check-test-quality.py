@@ -15,10 +15,15 @@ if TYPE_CHECKING:
 ASSERTION_PATTERN = re.compile(r"#expect\s*\(|#require\s*\(|Issue\.record\s*\(")
 TAUTOLOGICAL_EXPECT_PATTERN = re.compile(r"#expect\s*\(\s*(true|false)\s*[,)]")
 TEST_ATTR_PATTERN = re.compile(r"@Test\b")
+SUITE_ATTR_PATTERN = re.compile(r"@Suite\b")
 FUNC_DECL_PATTERN = re.compile(r"\bfunc\s+([A-Za-z_]\w*)\s*\(")
+TYPE_DECL_PATTERN = re.compile(r"\b(?:struct|class|actor|enum|extension)\b")
 ENV_ACCESS_PATTERN = re.compile(r"ProcessInfo\.processInfo\.environment\s*\[")
 CONDITION_TRAIT_PATTERN = re.compile(r"\.(?:enabled|disabled)\s*\(\s*if\s*:")
-WEAK_ERROR_DESC_PATTERN = re.compile(r"errorDescription\?\.\s*isEmpty\s*==\s*false")
+WEAK_ERROR_DESC_PATTERN = re.compile(
+    r"errorDescription\?\.\s*isEmpty\s*==\s*false|!\s*\(\s*[^()\n]*\berrorDescription\s*\?\?\s+\)\s*\.isEmpty"
+)
+ERROR_DESC_BINDING_PATTERN = re.compile(r"\blet\s+([A-Za-z_]\w*)\s*=\s*[^\n]*\berrorDescription\b")
 STRONG_ERROR_CHECK_PATTERN = re.compile(
     r"\.contains\s*\(|Set\s*\(|errorDescription\s*(?:==|!=)\s*(?!nil\b)|errorDescription\?\.(?!isEmpty\b)"
 )
@@ -107,19 +112,68 @@ def _skip_block_comment(source: str, idx: int, out: list[str]) -> int:
     return idx
 
 
+def _skip_string_interpolation(source: str, idx: int, out: list[str]) -> int:
+    """Mask a Swift string interpolation body starting right after `\\(` until its matching `)`."""
+    n = len(source)
+    depth = 1
+    while idx < n and depth > 0:
+        ch = source[idx]
+        if ch == "/" and idx + 1 < n:
+            nxt = source[idx + 1]
+            if nxt == "/":
+                idx = _skip_line_comment(source, idx, out)
+                continue
+            if nxt == "*":
+                idx = _skip_block_comment(source, idx, out)
+                continue
+
+        if ch == "#":
+            hash_end = idx
+            while hash_end < n and source[hash_end] == "#":
+                hash_end += 1
+            if hash_end < n and source[hash_end] == '"':
+                idx = _skip_string_literal(source, hash_end, out, hash_count=hash_end - idx)
+                continue
+
+        if ch == '"':
+            idx = _skip_string_literal(source, idx, out, hash_count=0)
+            continue
+
+        if ch == "(":
+            depth += 1
+            out.append(" ")
+            idx += 1
+            continue
+        if ch == ")":
+            depth -= 1
+            out.append(" ")
+            idx += 1
+            continue
+
+        out.append("\n" if ch == "\n" else " ")
+        idx += 1
+    return idx
+
+
 def _skip_string_literal(source: str, idx: int, out: list[str], *, hash_count: int) -> int:
     n = len(source)
     is_multiline = source[idx : idx + 3] == '"""'
     delimiter = ('"""' if is_multiline else '"') + ("#" * hash_count)
     open_len = hash_count + (3 if is_multiline else 1)
     escape_prefix = "\\" + ("#" * hash_count)
+    interp_prefix = escape_prefix + "("
 
     out.extend(" " * open_len)
     idx += open_len - hash_count
     delim_len = len(delimiter)
     esc_len = len(escape_prefix)
+    interp_len = len(interp_prefix)
 
     while idx < n:
+        if source[idx : idx + interp_len] == interp_prefix:
+            out.extend(" " * interp_len)
+            idx = _skip_string_interpolation(source, idx + interp_len, out)
+            continue
         if source[idx : idx + esc_len] == escape_prefix:
             step = min(esc_len + 1, n - idx)
             out.extend("\n" if source[idx + j] == "\n" else " " for j in range(step))
@@ -238,6 +292,68 @@ def extract_test_functions(masked: str) -> list[TestFunction]:
     return results
 
 
+def extract_conditioned_suite_ranges(masked: str) -> list[tuple[int, int]]:
+    """Return `(body_start, body_end)` spans for `@Suite` types with `.enabled(if:)` / `.disabled(if:)`."""
+    ranges: list[tuple[int, int]] = []
+    n = len(masked)
+
+    for match in SUITE_ATTR_PATTERN.finditer(masked):
+        pos = match.end()
+        while pos < n and masked[pos].isspace():
+            pos += 1
+        if pos >= n or masked[pos] != "(":
+            continue
+        close_paren = _find_matching_delimiter(masked, pos, "(", ")")
+        if close_paren == -1:
+            continue
+        attr_text = masked[pos : close_paren + 1]
+        if not CONDITION_TRAIT_PATTERN.search(attr_text):
+            continue
+
+        type_match = TYPE_DECL_PATTERN.search(masked, close_paren + 1)
+        if type_match is None:
+            continue
+        intervening = masked[close_paren + 1 : type_match.start()]
+        if "{" in intervening or "}" in intervening:
+            continue
+
+        brace_start = masked.find("{", type_match.end())
+        if brace_start == -1:
+            continue
+        brace_end = _find_matching_delimiter(masked, brace_start, "{", "}")
+        if brace_end == -1:
+            continue
+        ranges.append((brace_start, brace_end))
+
+    return ranges
+
+
+def find_weak_error_description_line(masked: str, test_fn: TestFunction) -> int | None:
+    """Return the line number of a standalone weak errorDescription non-empty check, if any."""
+    body = test_fn.body
+    has_global_strong_check = STRONG_ERROR_CHECK_PATTERN.search(body) is not None
+
+    direct_match = WEAK_ERROR_DESC_PATTERN.search(body)
+    if direct_match and not has_global_strong_check:
+        return _line_number(masked, test_fn.body_start_offset + direct_match.start())
+
+    if has_global_strong_check:
+        return None
+
+    for bind_match in ERROR_DESC_BINDING_PATTERN.finditer(body):
+        var_name = bind_match.group(1)
+        escaped = re.escape(var_name)
+        weak_var_pattern = re.compile(rf"!\s*\b{escaped}\.isEmpty\b|\b{escaped}\.isEmpty\s*==\s*false")
+        weak_var_match = weak_var_pattern.search(body)
+        if weak_var_match is None:
+            continue
+        strong_var_pattern = re.compile(rf"\b{escaped}\s*(?:==|!=)\s*(?!nil\b)|\b{escaped}\.(?!isEmpty\b)")
+        if strong_var_pattern.search(body) is None:
+            return _line_number(masked, test_fn.body_start_offset + weak_var_match.start())
+
+    return None
+
+
 def expected_production_module(rel_path: str) -> str | None:
     parts = Path(rel_path).parts
     if len(parts) < 3 or parts[0] != "Tests":
@@ -281,6 +397,7 @@ def check_swift_source(rel_path: str, source: str) -> tuple[list[TestQualityViol
                 )
             )
 
+    conditioned_suite_ranges = extract_conditioned_suite_ranges(masked)
     tests = extract_test_functions(masked)
     for test_fn in tests:
         # Rule 1: forbid assertion-free @Test functions
@@ -296,8 +413,11 @@ def check_swift_source(rel_path: str, source: str) -> tuple[list[TestQualityViol
                 )
             )
 
-        # Rule 4: require .enabled(if:) / .disabled(if:) when reading ProcessInfo environment variables
-        if ENV_ACCESS_PATTERN.search(test_fn.body) and not CONDITION_TRAIT_PATTERN.search(test_fn.attr_text):
+        # Rule 4: require .enabled(if:) / .disabled(if:) on @Test or enclosing @Suite when reading env vars
+        is_conditioned = CONDITION_TRAIT_PATTERN.search(test_fn.attr_text) is not None or any(
+            start < test_fn.body_start_offset < end for start, end in conditioned_suite_ranges
+        )
+        if ENV_ACCESS_PATTERN.search(test_fn.body) and not is_conditioned:
             violations.append(
                 TestQualityViolation(
                     path=rel_path,
@@ -310,17 +430,16 @@ def check_swift_source(rel_path: str, source: str) -> tuple[list[TestQualityViol
                 )
             )
 
-        # Rule 5: forbid standalone errorDescription?.isEmpty == false without content checks
-        weak_match = WEAK_ERROR_DESC_PATTERN.search(test_fn.body)
-        if weak_match and not STRONG_ERROR_CHECK_PATTERN.search(test_fn.body):
-            line = _line_number(masked, test_fn.body_start_offset + weak_match.start())
+        # Rule 5: forbid standalone errorDescription non-empty checks without content checks
+        weak_line = find_weak_error_description_line(masked, test_fn)
+        if weak_line is not None:
             violations.append(
                 TestQualityViolation(
                     path=rel_path,
-                    line=line,
+                    line=weak_line,
                     rule="weak-error-description-only",
                     message=(
-                        f"@Test '{test_fn.name}' は errorDescription?.isEmpty == false のみ検証しています。"
+                        f"@Test '{test_fn.name}' は errorDescription の非空チェックのみ検証しています。"
                         "埋め込み値やケース間差異（.contains / Set / == / !=）も検証してください。"
                     ),
                 )
