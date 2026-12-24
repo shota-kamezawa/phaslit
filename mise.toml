@@ -25,6 +25,10 @@ run = "python3 scripts/check-compliance.py"
 description = "アーキテクチャ検査（依存方向・禁止 import・ドキュメント 2 軸バジェット）"
 run = "python3 scripts/check-architecture.py"
 
+[tasks."check:tests"]
+description = "Swift テスト品質チェック（アサーション欠如・恒真テスト・対象モジュール未 import 等）"
+run = "python3 scripts/check-test-quality.py"
+
 [tasks."check:release-version"]
 description = "リリースバージョンと Info.plist の整合性検証"
 run = "python3 scripts/release.py verify-version"
@@ -102,6 +106,7 @@ description = "ローカル静的検証・スクリプトテストを一括実�
 depends = [
   "check:compliance",
   "check:arch",
+  "check:tests",
   "lint:actions",
   "lint:shell",
   "lint:swift",

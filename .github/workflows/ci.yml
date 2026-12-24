@@ -50,6 +50,9 @@ jobs:
       - name: Run architecture checks
         run: mise run check:arch
 
+      - name: Run test quality checks
+        run: mise run check:tests
+
       - name: Lint GitHub Actions & Dependabot
         env:
           GITHUB_TOKEN: ${{ github.token }}

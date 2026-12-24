@@ -34,12 +34,19 @@
 - **変更経緯を書かない**: 時系列の変更履歴はドキュメントへ残さず、Git 履歴・Issue / PR・GitHub Releases へ委ねる。
 - **2 軸バジェットの遵守**: `mise run check:arch`（`scripts/check-architecture.py`）が検証する行数・総文字数上限（`AGENTS.md`: 80 行 / 3,500 文字、`docs/architecture.md`: 200 行 / 8,000 文字）を超過させない。
 
-## 6. ローカル検証コマンド
+## 6. テスト品質ガードレール
+
+`mise run check:tests`（`scripts/check-test-quality.py`）で以下を機械検証する（`Tests/` 配下が対象）。
+
+- **形骸化テストの禁止**: アサーション（`#expect` / `#require` / `Issue.record`）を持たない `@Test`、`#expect(true)` / `#expect(false)`（失敗経路は `Issue.record`）、および埋め込み値・差異検証を伴わない `errorDescription?.isEmpty == false` 単独チェックを追加しない。
+- **対象モジュール・実行条件の明示**: `@Test` を含むファイルは対応する本番モジュールを `import` し、`ProcessInfo.processInfo.environment[...]` を参照するテストは `.enabled(if:)` / `.disabled(if:)` で通常テストから分離する。
+
+## 7. ローカル検証コマンド
 
 変更後は以下で規約・品質チェックを確認してください（`lefthook` の `pre-commit` / `pre-push` および CI の `lint` / `build-and-test` でも検証されます）。
 
 ```bash
-# 静的検証・スクリプトテストの一括実行（compliance / arch / actions / shell / swift / python / dprint / scripts）
+# 静的検証・スクリプトテストの一括実行（compliance / arch / tests / actions / shell / swift / python / dprint / scripts）
 mise run check
 
 # 単体テスト（カバレッジ計測・閾値検証付きで確認する場合は mise run coverage）
