@@ -10,7 +10,7 @@ struct SpatialFieldMeterView: View {
     let isRunning: Bool
     let onResetPan: () -> Void
 
-    private static let ln2: Double = 0.6931471805599453
+    nonisolated private static let ln2: Double = 0.6931471805599453
     private static let curveSamples = 96
 
     var body: some View {
@@ -140,7 +140,7 @@ struct SpatialFieldMeterView: View {
 
     /// Evaluates the same Gaussian soft-mask gain curve used by `SpatialIsolationProcessor`
     /// for in-phase sources located at `panPosition` in `[-1.0, +1.0]`.
-    static func maskGain(at panPosition: Double, parameters: SpatialParameters) -> Double {
+    nonisolated static func maskGain(at panPosition: Double, parameters: SpatialParameters) -> Double {
         let halfWidth = max(Double(SpatialParameters.widthRange.lowerBound) * 0.5, Double(parameters.width) * 0.5)
         let distance = abs(panPosition - Double(parameters.pan))
         let softMask = exp((-ln2 / (halfWidth * halfWidth)) * distance * distance)
