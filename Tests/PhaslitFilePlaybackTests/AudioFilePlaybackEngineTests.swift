@@ -714,20 +714,24 @@ struct AudioFilePlaybackEngineTests {
     }
 
     @Test("Error descriptions are localized and wrap preserves playback errors")
-    func errorDescriptions() {
-        let errors: [AudioFilePlaybackError] = [
-            .fileNotFound(fileName: "a.wav"),
-            .unsupportedFormat(fileName: "a.txt", reason: "x"),
-            .emptyAudioFile(fileName: "a.wav"),
-            .invalidAudioFormat(description: "0 Hz"),
-            .noFileLoaded,
-            .engineSetupFailed(description: "x"),
-            .playbackStartFailed(description: "x"),
-            .seekFailed(description: "x"),
+    func errorDescriptions() throws {
+        let errorsWithExpectedTokens: [(AudioFilePlaybackError, [String])] = [
+            (.fileNotFound(fileName: "a.wav"), ["a.wav"]),
+            (.unsupportedFormat(fileName: "a.txt", reason: "reason-detail"), ["a.txt", "reason-detail"]),
+            (.emptyAudioFile(fileName: "a.wav"), ["a.wav"]),
+            (.invalidAudioFormat(description: "0 Hz"), ["0 Hz"]),
+            (.noFileLoaded, []),
+            (.engineSetupFailed(description: "setup-err"), ["setup-err"]),
+            (.playbackStartFailed(description: "start-err"), ["start-err"]),
+            (.seekFailed(description: "seek-err"), ["seek-err"]),
         ]
-        for error in errors {
-            #expect(error.errorDescription?.isEmpty == false)
+        for (error, expectedTokens) in errorsWithExpectedTokens {
+            let description = try #require(error.errorDescription)
+            #expect(!description.isEmpty)
             #expect(error.recoverySuggestion?.isEmpty == false)
+            for token in expectedTokens {
+                #expect(description.contains(token), "Expected '\(token)' in '\(description)'")
+            }
             #expect(AudioFilePlaybackError.wrap(error) == error)
         }
         let wrapped = AudioFilePlaybackError.wrap(CocoaError(.fileNoSuchFile))

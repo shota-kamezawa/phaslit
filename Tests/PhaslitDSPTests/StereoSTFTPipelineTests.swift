@@ -21,8 +21,12 @@ struct StereoSTFTPipelineTests {
             }
         }
 
+        let invalidConfigErr = STFTPipelineError.invalidConfiguration(fftSize: 1000, hopSize: 250)
+        #expect(invalidConfigErr.errorDescription?.contains("1000") == true)
+        #expect(invalidConfigErr.errorDescription?.contains("250") == true)
+
         let err = STFTPipelineError.fftSetupCreationFailed(fftSize: 2048)
-        #expect(err.errorDescription?.isEmpty == false)
+        #expect(err.errorDescription?.contains("2048") == true)
 
         let invalidRates: [Double] = [0.0, -48_000.0, .nan, .infinity, -.infinity]
         for rate in invalidRates {
@@ -31,7 +35,7 @@ struct StereoSTFTPipelineTests {
             }
         }
         let rateErr = STFTPipelineError.invalidSampleRate(sampleRate: 0.0)
-        #expect(rateErr.errorDescription?.isEmpty == false)
+        #expect(rateErr.errorDescription?.contains("0.0") == true)
     }
 
     @Test("Propagates configured sampleRate into StereoSpectrumBuffers")

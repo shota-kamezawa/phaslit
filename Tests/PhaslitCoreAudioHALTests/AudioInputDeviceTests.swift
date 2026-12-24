@@ -370,7 +370,8 @@ struct AudioInputDeviceTests {
         let error = AudioCaptureError.noDefaultInputDevice
         #expect(error.isRetryableOnReconfiguration)
         #expect(!error.isLikelyPermissionError)
-        #expect(error.errorDescription?.isEmpty == false)
+        #expect(error.errorDescription?.contains("入力デバイス") == true)
+        #expect(error.errorDescription != AudioCaptureError.noDefaultOutputDevice.errorDescription)
         #expect(error.recoverySuggestion?.isEmpty == false)
     }
 
