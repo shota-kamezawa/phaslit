@@ -92,10 +92,13 @@ enum TestAudioFile {
                 interleaved: false,
                 channelLayout: layout
             )
-            settings[AVChannelLayoutKey] = Data(
-                bytes: layout.layout,
-                count: MemoryLayout<AudioChannelLayout>.size
+            var rawLayout = AudioChannelLayout(
+                mChannelLayoutTag: channelLayoutTag,
+                mChannelBitmap: [],
+                mNumberChannelDescriptions: 0,
+                mChannelDescriptions: AudioChannelDescription()
             )
+            settings[AVChannelLayoutKey] = withUnsafeBytes(of: &rawLayout) { Data($0) }
         } else if let format = AVAudioFormat(
             commonFormat: .pcmFormatFloat32,
             sampleRate: sampleRate,

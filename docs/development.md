@@ -33,6 +33,7 @@ mise x -- lefthook install
 - **ビルド確認**: `mise run build`
 - **単体テスト（`mise run test`）**: Xcode 未インストール（Command Line Tools のみ）＋ Swift 6.4 系環境では Swift Build のツールチェーン選択が非決定的に揺れ、素の `swift test` が `plugin for module 'TestingMacros' not found` で断続的に失敗することがあります。テスト実行時は解決パスを明示する `mise run test` を使用してください。
 - **カバレッジ計測・閾値検証**: `mise run coverage` で `Sources/` 配下の全体・ターゲット別・ファイル別カバレッジを、`mise run coverage:scripts` で `scripts/*.py` のラインカバレッジを集計出力し、最低ラインカバレッジ閾値を検証します（計測のみ行う場合は `--no-threshold`、Swift の `--filter` / `--skip` や Python の `-p` / `-k` 指定時は閾値検証を自動スキップ、Python の未カバー行表示は `--show-missing`）。
+- **サニタイザ検証**: `mise run test:asan`（ASan + C 向け UBSan、`ASAN_OPTIONS=halt_on_error=1`）と `mise run test:tsan`（TSan、`TSAN_OPTIONS=halt_on_error=1`）の 2 軸で全 8 テストターゲットを実行します。通常ビルドと成果物を分離するため `.build/sanitizers/{asan,tsan}` をスクラッチパスに使用し、`--filter` 等の引数はそのまま透過できます（macOS の Swift Build では `--sanitize=undefined` 単独がリンク失敗するため、UBSan ランタイムを同梱する ASan と組み合わせて実行）。
 - **自動フォーマット・リント修正**: 検査（`mise run lint:swift` / `mise run lint:python` / `mise run lint:dprint`）で指摘が出た場合は、`mise run format:swift`（Swift）、`mise run format:python`（Python / [`ruff.toml`](../ruff.toml) による安全な自動修正・整形）、`mise run format:dprint`（[`dprint.json`](../dprint.json) 対象の Swift・Python 以外）、または `mise run format`（一括）で整形します。
 - **厳密なアーキテクチャ検証**: 通常は静的パーサで高速に検証する `mise run check:arch` を使用し、`Package.swift` 変更時など SwiftPM マニフェストを実解決して照合したい場合は `mise run check:arch --dump-package` を実行します。
 - **タスク一覧**: 利用可能なタスクの一覧は `mise tasks ls` で確認できます。

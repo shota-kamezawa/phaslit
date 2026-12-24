@@ -7,11 +7,95 @@ import os
 import shutil
 import subprocess
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Mapping, Sequence
+
+
+@dataclass(frozen=True)
+class SanitizerPreset:
+    name: str
+    scratch_relpath: Path
+    swift_test_args: tuple[str, ...]
+    env_var: str
+    default_options: str
+
+
+SANITIZER_PRESETS: dict[str, SanitizerPreset] = {
+    "asan": SanitizerPreset(
+        name="asan",
+        scratch_relpath=Path(".build") / "sanitizers" / "asan",
+        swift_test_args=(
+            "--sanitize=address",
+            "-Xcc",
+            "-fsanitize=undefined",
+            "-Xcc",
+            "-fno-sanitize-recover=undefined",
+        ),
+        env_var="ASAN_OPTIONS",
+        default_options="halt_on_error=1",
+    ),
+    "tsan": SanitizerPreset(
+        name="tsan",
+        scratch_relpath=Path(".build") / "sanitizers" / "tsan",
+        swift_test_args=("--sanitize=thread",),
+        env_var="TSAN_OPTIONS",
+        default_options="halt_on_error=1",
+    ),
+}
+
+
+def parse_args(argv: Sequence[str]) -> tuple[str | None, list[str]]:
+    """Split wrapper options (--sanitizer) from pass-through swift test args."""
+    sanitizer: str | None = None
+    extra_args: list[str] = []
+
+    idx = 0
+    while idx < len(argv):
+        arg = argv[idx]
+        if arg == "--":
+            extra_args.extend(argv[idx + 1 :])
+            break
+        if arg == "--sanitizer":
+            if idx + 1 >= len(argv):
+                raise ValueError("--sanitizer requires a value (asan, tsan).")
+            sanitizer = argv[idx + 1]
+            idx += 2
+            continue
+        if arg.startswith("--sanitizer="):
+            sanitizer = arg.split("=", 1)[1]
+            idx += 1
+            continue
+        extra_args.append(arg)
+        idx += 1
+
+    if sanitizer is not None and sanitizer not in SANITIZER_PRESETS:
+        supported = ", ".join(sorted(SANITIZER_PRESETS))
+        raise ValueError(f"Unsupported sanitizer '{sanitizer}'. Supported values: {supported}.")
+
+    return sanitizer, extra_args
+
+
+def has_scratch_path_arg(extra_args: Sequence[str]) -> bool:
+    """Return True when extra arguments already specify --scratch-path."""
+    return any(arg == "--scratch-path" or arg.startswith("--scratch-path=") for arg in extra_args)
+
+
+def build_sanitizer_env(
+    sanitizer: str | None,
+    base_env: Mapping[str, str] | None = None,
+) -> dict[str, str] | None:
+    """Build environment variables with halt_on_error=1 for the selected sanitizer."""
+    if sanitizer is None:
+        return None
+    preset = SANITIZER_PRESETS[sanitizer]
+    env = dict(os.environ if base_env is None else base_env)
+    existing = env.get(preset.env_var, "").strip()
+    env[preset.env_var] = f"{preset.default_options}:{existing}" if existing else preset.default_options
+    return env
 
 
 def find_swiftc(
@@ -42,6 +126,7 @@ def build_swift_test_command(
     extra_args: Sequence[str] = (),
     *,
     swiftc_path: Path | None = None,
+    sanitizer: str | None = None,
 ) -> list[str]:
     args: list[str] = ["swift", "test", "--package-path", str(root_dir)]
 
@@ -73,6 +158,12 @@ def build_swift_test_command(
                     ]
                 )
 
+    if sanitizer is not None:
+        preset = SANITIZER_PRESETS[sanitizer]
+        if not has_scratch_path_arg(extra_args):
+            args.extend(["--scratch-path", str(root_dir / preset.scratch_relpath)])
+        args.extend(preset.swift_test_args)
+
     args.extend(extra_args)
     return args
 
@@ -81,14 +172,27 @@ def main(
     argv: Sequence[str] | None = None,
     *,
     root_dir: Path | None = None,
+    environ: Mapping[str, str] | None = None,
     which: Callable[[str], str | None] = shutil.which,
     runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
 ) -> int:
-    extra_args = list(sys.argv[1:] if argv is None else argv)
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    try:
+        sanitizer, extra_args = parse_args(raw_argv)
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+
     resolved_root = Path(__file__).resolve().parent.parent if root_dir is None else root_dir
     swiftc_path = find_swiftc(which=which, runner=runner)
-    cmd = build_swift_test_command(resolved_root, extra_args, swiftc_path=swiftc_path)
-    result = runner(cmd)
+    cmd = build_swift_test_command(
+        resolved_root,
+        extra_args,
+        swiftc_path=swiftc_path,
+        sanitizer=sanitizer,
+    )
+    env = build_sanitizer_env(sanitizer, base_env=environ)
+    result = runner(cmd) if env is None else runner(cmd, env=env)
     return int(result.returncode)
 
 
