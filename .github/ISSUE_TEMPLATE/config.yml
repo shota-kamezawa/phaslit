@@ -3,6 +3,6 @@ contact_links:
   - name: アイデア提案・機能要望（Discussions / Ideas）
     url: https://github.com/shota-kamezawa/phaslit/discussions/categories/ideas
     about: 新機能のアイデアや未採用の構想・要件の壁打ちは Discussions の Ideas カテゴリへ投稿してください。
-  - name: 質問・使い方相談（Discussions / Q&A）
+  - name: 質問・使い方・不具合の相談（Discussions / Q&A）
     url: https://github.com/shota-kamezawa/phaslit/discussions/categories/q-a
-    about: 使い方・設定・ビルド方法などの質問は Discussions の Q&A カテゴリをご利用ください。
+    about: 使い方・設定・ビルド方法の質問や不具合の相談は Discussions の Q&A カテゴリをご利用ください。
