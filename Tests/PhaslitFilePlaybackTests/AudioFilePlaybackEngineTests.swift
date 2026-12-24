@@ -870,17 +870,25 @@ struct AudioFilePlaybackEngineTests {
             _ = try AudioFileLoopRange(start: 0.0, end: 1.0, fileDuration: 0.0)
         }
 
-        for loopError in [
-            AudioFileLoopError.nonFiniteTime,
-            .outOfBounds(start: 0, end: 5, duration: 3),
-            .invertedRange(start: 3, end: 1),
-            .rangeTooShort(duration: 0.01, minimumDuration: 0.05),
-            .incompleteEndpoints,
-        ] {
-            #expect(loopError.errorDescription?.isEmpty == false)
+        let loopErrorsWithExpectedTokens: [(AudioFileLoopError, [String])] = [
+            (.nonFiniteTime, []),
+            (.outOfBounds(start: 0, end: 5, duration: 3), []),
+            (.invertedRange(start: 3, end: 1), []),
+            (.rangeTooShort(duration: 0.01, minimumDuration: 0.05), ["0.05"]),
+            (.incompleteEndpoints, []),
+        ]
+        var seenLoopDescriptions: Set<String> = []
+        for (loopError, expectedTokens) in loopErrorsWithExpectedTokens {
+            let description = try #require(loopError.errorDescription)
+            #expect(!description.isEmpty)
             #expect(loopError.recoverySuggestion?.isEmpty == false)
+            for token in expectedTokens {
+                #expect(description.contains(token), "Expected '\(token)' in '\(description)'")
+            }
             #expect(AudioFilePlaybackError.wrap(loopError) == .invalidLoopRange(loopError))
+            seenLoopDescriptions.insert(description)
         }
+        #expect(seenLoopDescriptions.count == loopErrorsWithExpectedTokens.count)
     }
 
     @Test("AudioFileLoopState manages setting, auto-enabling, nudging, validation, and clearing")
