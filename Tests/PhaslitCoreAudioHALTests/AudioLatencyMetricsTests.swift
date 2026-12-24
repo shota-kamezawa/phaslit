@@ -303,7 +303,8 @@ struct AudioLatencyMetricsTests {
         #expect(abs(wrapped.primaryLatencyMilliseconds - lowLatency.totalOutputLatencySeconds * 1_000.0) < 1e-6)
     }
 
-    @Test("CoreAudioHAL latency property helpers handle invalid object IDs safely")
+    // Protects fail-safe fallback contract when querying latency for a stale/disconnected AudioObjectID.
+    @Test("CoreAudioHAL latency property helpers return nil/zero fallbacks for stale or unknown object IDs")
     func coreAudioHALLatencyQueriesHandleUnknownObjects() {
         let invalidID = AudioDeviceID(kAudioObjectUnknown)
         #expect(CoreAudioHAL.bufferFrameSize(for: invalidID) == nil)
