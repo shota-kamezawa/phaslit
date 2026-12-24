@@ -101,10 +101,10 @@ flowchart TB
 
 ### 3. モード切替時の排他制御（`AudioInputCoordinator`）
 
-- `ProcessTapAudioEngine`（ライブキャプチャ）と `AudioFilePlaybackEngine`（ファイル再生）は同時に音声 I/O を所有しない。モード切替時は **必ず旧モードのリソース解放を完了してから新モードを開始** する。
-  - ライブ → ファイル: `liveEngine.stop()` で IOProc・Aggregate Device・Process Tap の破棄および対象アプリのミュート解除を完了させてから開始する。
-  - ファイル → ライブ: `fileEngine.releasePlaybackResources()` で `AVAudioEngine` 側 I/O を解放してから開始する。
-- `InputMonitorAudioEngine` は STFT DSP を経由しない独立した低遅延パスであり、上記 2 モードと並列動作できる。
+- 呼び出しは `@MainActor` で直列化し、`ProcessTapAudioEngine` と `AudioFilePlaybackEngine` の同時 I/O 所有を禁止する。切替時は **旧モード解放後に新モードを開始** する（`updateDSPConfiguration` 失敗時は非アクティブ側もロールバック）。
+  - ライブ→ファイル: `liveEngine.stop()` で Tap/Aggregate 破棄・ミュート解除を完了後に開始する。
+  - ファイル→ライブ: 一時停止中も含め `fileEngine.releasePlaybackResources()` でグラフを解放後に開始する。
+- `InputMonitorAudioEngine` は独立した低遅延パスのため上記 2 モードと並列動作できる。
 
 ### 4. ライブ入力の Process Tap 再利用・無音化ハンドオフ・デバイス列挙
 
