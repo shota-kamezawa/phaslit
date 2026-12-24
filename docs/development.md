@@ -79,7 +79,7 @@ mise run generate:screenshots
 mise run generate:screenshots --output-dir /tmp/phaslit-screenshots
 ```
 
-通常の `mise run test` 実行時（`PHASLIT_SCREENSHOT_OUTPUT_DIR` 未指定時）はメモリ上で PNG 生成・ピクセル検証のみを行い、`docs/images/` は書き換えません。
+通常の `mise run test` / `mise run coverage` 実行時（`PHASLIT_SCREENSHOT_OUTPUT_DIR` 未指定時）はこのテストがスキップされるため、ユニットテストのカバレッジ計測とは分離されています。
 
 ## アプリアイコン派生アセットの自動生成
 
