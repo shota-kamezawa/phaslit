@@ -57,6 +57,7 @@ class SimulationCase:
 class FormalSpecSuite:
     rel_path: str
     test_module: str
+    source_files: tuple[str, ...]
     simulations: tuple[SimulationCase, ...]
 
 
@@ -64,6 +65,10 @@ SPEC_SUITES: tuple[FormalSpecSuite, ...] = (
     FormalSpecSuite(
         rel_path="specs/quint/LivePipelineSwapBox.qnt",
         test_module="LivePipelineSwapBox",
+        source_files=(
+            "Sources/Audio/PhaslitLiveCapture/LivePipelineSwapSlot.swift",
+            "Sources/Core/CPhaslitAtomics/phaslit_atomics.c",
+        ),
         simulations=(
             SimulationCase(
                 name="safety",
@@ -192,6 +197,19 @@ def validate_spec_registry(root_dir: Path, suites: Sequence[FormalSpecSuite]) ->
         spec_path = root_dir / suite.rel_path
         if not spec_path.is_file():
             errors.append(f"Registered Quint specification not found: {suite.rel_path}")
+        if not suite.source_files:
+            errors.append(f"Registered Quint specification has no source_files: {suite.rel_path}")
+        errors.extend(
+            f"Registered implementation file not found for {suite.rel_path}: {src}"
+            for src in suite.source_files
+            if not (root_dir / src).is_file()
+        )
+        if not any(case.expect_violation is None for case in suite.simulations):
+            errors.append(f"Registered Quint specification has no safety simulation: {suite.rel_path}")
+        if not any(case.expect_violation is not None for case in suite.simulations):
+            errors.append(
+                f"Registered Quint specification has no bug-injection/refutation simulation: {suite.rel_path}"
+            )
 
     specs_dir = root_dir / SPECS_SUBDIR
     if specs_dir.is_dir():

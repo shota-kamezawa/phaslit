@@ -12,6 +12,10 @@ import unittest
 from dataclasses import dataclass
 from pathlib import Path
 
+from _loader import load_script_module
+
+check_formal = load_script_module("check_formal", "check-formal.py")
+
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 SCRIPTS_DIR = REPO_ROOT / "scripts"
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
@@ -35,6 +39,70 @@ DPRINT_PLUGIN_PATTERN = re.compile(
 def is_pinned_dprint_plugin(spec: object) -> bool:
     """Return True when a dprint plugin spec has a fixed SemVer version and a sha256 checksum."""
     return isinstance(spec, str) and DPRINT_PLUGIN_PATTERN.match(spec) is not None
+
+
+def _strip_yaml_scalar(raw: str) -> str:
+    value = raw.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+        return value[1:-1]
+    return value
+
+
+def extract_lefthook_job_globs(lefthook_text: str, job_name: str) -> list[str]:
+    """Extract `glob` patterns for the named job from lefthook.yml without external deps."""
+    lines = lefthook_text.splitlines()
+    job_pattern = re.compile(r'^-\s+name:\s*["\']?' + re.escape(job_name) + r'["\']?\s*$')
+
+    start_idx: int | None = None
+    job_indent = 0
+    for idx, line in enumerate(lines):
+        stripped = line.strip()
+        if job_pattern.match(stripped):
+            start_idx = idx + 1
+            job_indent = len(line) - len(line.lstrip(" "))
+            break
+
+    if start_idx is None:
+        raise LookupError(f"Job '{job_name}' not found in lefthook.yml")
+
+    idx = start_idx
+    while idx < len(lines):
+        line = lines[idx]
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            idx += 1
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        if indent <= job_indent:
+            break
+        if stripped.startswith("glob:"):
+            rest = stripped[len("glob:") :].strip()
+            if rest.startswith("[") and rest.endswith("]"):
+                inner = rest[1:-1].strip()
+                if not inner:
+                    return []
+                return [_strip_yaml_scalar(item) for item in inner.split(",") if item.strip()]
+            if rest:
+                return [_strip_yaml_scalar(rest)]
+
+            glob_indent = indent
+            globs: list[str] = []
+            idx += 1
+            while idx < len(lines):
+                item_line = lines[idx]
+                item_stripped = item_line.strip()
+                if not item_stripped or item_stripped.startswith("#"):
+                    idx += 1
+                    continue
+                item_indent = len(item_line) - len(item_line.lstrip(" "))
+                if item_indent <= glob_indent or not item_stripped.startswith("- "):
+                    break
+                globs.append(_strip_yaml_scalar(item_stripped[2:]))
+                idx += 1
+            return globs
+        idx += 1
+
+    return []
 
 
 @dataclass(frozen=True)
@@ -373,6 +441,71 @@ class LefthookContractTests(unittest.TestCase):
         self.assertIn("mise run format:python {staged_files}", lefthook_text)
         self.assertIn("mise run lint:python {staged_files}", lefthook_text)
         self.assertIn("mise run lint:python\n", lefthook_text)
+
+    def test_extract_lefthook_job_globs_handles_scalar_inline_and_block_lists(self) -> None:
+        sample = """\
+pre-commit:
+  jobs:
+    - name: block-job
+      glob:
+        - "specs/quint/**"
+        # comment
+        - 'Sources/A.swift'
+      run: echo block
+    - name: scalar-job
+      glob: "*.py"
+      run: echo scalar
+    - name: inline-job
+      glob: ["a.swift", 'b.c']
+      run: echo inline
+    - name: empty-inline-job
+      glob: []
+      run: echo empty
+    - name: no-glob-job
+      run: echo none
+"""
+        self.assertEqual(
+            extract_lefthook_job_globs(sample, "block-job"),
+            ["specs/quint/**", "Sources/A.swift"],
+        )
+        self.assertEqual(extract_lefthook_job_globs(sample, "scalar-job"), ["*.py"])
+        self.assertEqual(extract_lefthook_job_globs(sample, "inline-job"), ["a.swift", "b.c"])
+        self.assertEqual(extract_lefthook_job_globs(sample, "empty-inline-job"), [])
+        self.assertEqual(extract_lefthook_job_globs(sample, "no-glob-job"), [])
+        with self.assertRaises(LookupError):
+            extract_lefthook_job_globs(sample, "missing-job")
+
+    def test_check_formal_globs_match_spec_suite_source_files(self) -> None:
+        lefthook_text = (REPO_ROOT / "lefthook.yml").read_text(encoding="utf-8")
+        globs = extract_lefthook_job_globs(lefthook_text, "check:formal")
+        self.assertIn("specs/quint/**", globs)
+        self.assertIn("scripts/check-formal.py", globs)
+
+        suites = check_formal.SPEC_SUITES
+        self.assertGreater(len(suites), 0)
+
+        expected_sources: set[str] = set()
+        for suite in suites:
+            with self.subTest(spec=suite.rel_path):
+                self.assertGreater(len(suite.source_files), 0)
+                for src in suite.source_files:
+                    self.assertTrue(
+                        (REPO_ROOT / src).is_file(),
+                        msg=f"SPEC_SUITES source file does not exist: {src}",
+                    )
+                    self.assertIn(
+                        src,
+                        globs,
+                        msg=f"lefthook.yml check:formal glob is missing source file: {src}",
+                    )
+                    expected_sources.add(src)
+
+        actual_sources = {g for g in globs if g.startswith("Sources/")}
+        self.assertEqual(
+            actual_sources,
+            expected_sources,
+            msg="lefthook.yml check:formal Sources/ globs must exactly match SPEC_SUITES source_files",
+        )
 
 
 class ScriptsHygieneContractTests(unittest.TestCase):
