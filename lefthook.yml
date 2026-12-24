@@ -26,6 +26,9 @@ pre-commit:
             run: mise run check:compliance --staged
           - name: check:arch
             run: mise run check:arch
+          - name: check:tests
+            glob: "Tests/**/*.swift"
+            run: mise run check:tests {staged_files}
           - name: lint:actions
             glob: ".github/**"
             run: mise run lint:actions
