@@ -875,17 +875,24 @@ struct RealtimePitchShiftStageTests {
     }
 
     @Test("RealtimePitchShiftError provides Japanese descriptions and recovery suggestions for all cases")
-    func errorDescriptionsAndSuggestions() {
-        let cases: [RealtimePitchShiftError] = [
-            .invalidSampleRate(0),
-            .invalidMaxFrames(-1),
-            .audioUnitComponentNotFound,
-            .audioUnitFailure(operation: "AudioUnitInitialize", status: -50),
+    func errorDescriptionsAndSuggestions() throws {
+        let casesWithExpectedTokens: [(RealtimePitchShiftError, [String])] = [
+            (.invalidSampleRate(0), ["0.0"]),
+            (.invalidMaxFrames(-1), ["-1"]),
+            (.audioUnitComponentNotFound, ["NewTimePitch"]),
+            (.audioUnitFailure(operation: "AudioUnitInitialize", status: -50), ["AudioUnitInitialize", "-50"]),
         ]
-        for error in cases {
-            #expect(error.errorDescription?.isEmpty == false)
+        var seenDescriptions: Set<String> = []
+        for (error, expectedTokens) in casesWithExpectedTokens {
+            let description = try #require(error.errorDescription)
+            #expect(!description.isEmpty)
             #expect(error.recoverySuggestion?.isEmpty == false)
+            for token in expectedTokens {
+                #expect(description.contains(token), "Expected '\(token)' in '\(description)'")
+            }
+            seenDescriptions.insert(description)
         }
+        #expect(seenDescriptions.count == casesWithExpectedTokens.count)
     }
 }
 
