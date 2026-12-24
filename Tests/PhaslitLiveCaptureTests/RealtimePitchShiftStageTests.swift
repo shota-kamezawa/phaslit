@@ -710,6 +710,170 @@ struct RealtimePitchShiftStageTests {
         }
     }
 
+    @Test("Shifts polyphonic chords accurately and preserves stereo separation, panning, and center coherence")
+    func polyphonicChordStereoSeparationAndPanning() throws {
+        let sampleRate = 48_000.0
+        let totalFrames = 65_536
+        let steady = 24_576..<(24_576 + 32_768)
+
+        // Polyphonic A-major triad (220 Hz, 277.18 Hz, 329.63 Hz)
+        let baseFreqs = [220.0, 220.0 * pow(2.0, 4.0 / 12.0), 220.0 * pow(2.0, 7.0 / 12.0)]
+        let chord = (0..<totalFrames).map { index -> Float in
+            let t = Double(index) / sampleRate
+            let sum = baseFreqs.reduce(0.0) { $0 + sin(2.0 * Double.pi * $1 * t) }
+            return Float(0.25 * sum)
+        }
+
+        for semitones in [-12, -2, 2, 12] {
+            let store = PitchShiftControlStore(initial: PitchTranspose(semitones: semitones), isBypassed: false)
+            let stage = try RealtimePitchShiftStage(sampleRate: sampleRate, initialControl: store.load())
+            var outLeft = [Float](repeating: 0, count: totalFrames)
+            var outRight = [Float](repeating: 0, count: totalFrames)
+            processBlocks(
+                stage: stage,
+                store: store,
+                inputLeft: chord,
+                inputRight: chord,
+                outputLeft: &outLeft,
+                outputRight: &outRight,
+                blockSizes: [512]
+            )
+            #expect(allFinite(outLeft))
+            #expect(allFinite(outRight))
+
+            let spectrum = analyzeSpectrum(outLeft[steady], sampleRate: sampleRate)
+            let ratio = pow(2.0, Double(semitones) / 12.0)
+            let expectedFreqs = baseFreqs.map { $0 * ratio }
+            let chordSNR = computeToneSNRDB(
+                magnitudes: spectrum.magnitudes,
+                binHz: spectrum.binHz,
+                targetFrequencies: expectedFreqs
+            )
+            #expect(chordSNR > 55.0)
+
+            for expected in expectedFreqs {
+                let measured = findLocalPeakHz(
+                    magnitudes: spectrum.magnitudes,
+                    binHz: spectrum.binHz,
+                    aroundHz: expected,
+                    halfWindowHz: 10.0
+                )
+                let partialCentsError = abs(1200.0 * log2(measured / expected))
+                #expect(partialCentsError < 5.0)
+            }
+        }
+
+        // Stereo separation, intermediate constant-power panning (-0.5), and center coherence
+        let sine440 = makeSineWave(frequencyHz: 440.0, amplitude: 0.5, sampleRate: sampleRate, frameCount: totalFrames)
+        let silence = [Float](repeating: 0, count: totalFrames)
+        let panL = Float(cos(Double.pi / 8.0))
+        let panR = Float(sin(Double.pi / 8.0))
+        let expectedPanDB = 20.0 * log10(Double(panL) / Double(panR))
+        let pannedLeft = sine440.map { $0 * panL }
+        let pannedRight = sine440.map { $0 * panR }
+
+        for semitones in [-12, -2, 0, 2, 12] {
+            let store = PitchShiftControlStore(initial: PitchTranspose(semitones: semitones), isBypassed: false)
+
+            // Hard-left only -> zero crosstalk into right channel
+            let hardLeftStage = try RealtimePitchShiftStage(sampleRate: sampleRate, initialControl: store.load())
+            var hardLeftOutL = [Float](repeating: 0, count: totalFrames)
+            var hardLeftOutR = [Float](repeating: 0, count: totalFrames)
+            processBlocks(
+                stage: hardLeftStage,
+                store: store,
+                inputLeft: sine440,
+                inputRight: silence,
+                outputLeft: &hardLeftOutL,
+                outputRight: &hardLeftOutR,
+                blockSizes: [512]
+            )
+            let hardSepDB =
+                20.0
+                * log10(
+                    max(1e-12, computeRMS(hardLeftOutL[steady])) / max(1e-12, computeRMS(hardLeftOutR[steady]))
+                )
+            #expect(hardSepDB > 80.0)
+
+            // Intermediate pan (-0.5)
+            let panStage = try RealtimePitchShiftStage(sampleRate: sampleRate, initialControl: store.load())
+            var panOutL = [Float](repeating: 0, count: totalFrames)
+            var panOutR = [Float](repeating: 0, count: totalFrames)
+            processBlocks(
+                stage: panStage,
+                store: store,
+                inputLeft: pannedLeft,
+                inputRight: pannedRight,
+                outputLeft: &panOutL,
+                outputRight: &panOutR,
+                blockSizes: [512]
+            )
+            let panRatioDB =
+                20.0
+                * log10(
+                    max(1e-12, computeRMS(panOutL[steady])) / max(1e-12, computeRMS(panOutR[steady]))
+                )
+            #expect(abs(panRatioDB - expectedPanDB) < 0.5)
+
+            // Center (L == R) coherence
+            let centerStage = try RealtimePitchShiftStage(sampleRate: sampleRate, initialControl: store.load())
+            var centerOutL = [Float](repeating: 0, count: totalFrames)
+            var centerOutR = [Float](repeating: 0, count: totalFrames)
+            processBlocks(
+                stage: centerStage,
+                store: store,
+                inputLeft: sine440,
+                inputRight: sine440,
+                outputLeft: &centerOutL,
+                outputRight: &centerOutR,
+                blockSizes: [512]
+            )
+            #expect(computeCorrelation(centerOutL[steady], centerOutR[steady]) > 0.999)
+        }
+    }
+
+    @Test("Configured latency aligns with impulse response and stays under 100 ms")
+    func configuredLatencyAlignsWithImpulseResponse() throws {
+        for sampleRate in [44_100.0, 48_000.0] {
+            for semitones in [0, -12, 2, 12] {
+                let store = PitchShiftControlStore(initial: PitchTranspose(semitones: semitones), isBypassed: false)
+                let stage = try RealtimePitchShiftStage(sampleRate: sampleRate, initialControl: store.load())
+
+                let reportedLatencyMs = stage.configuredLatencySeconds * 1000.0
+                #expect(reportedLatencyMs > 0.0)
+                #expect(reportedLatencyMs < 100.0)
+
+                let impulseIndex = 4096
+                var impulse = [Float](repeating: 0, count: 20_480)
+                impulse[impulseIndex] = 1.0
+                var outLeft = [Float](repeating: 0, count: impulse.count)
+                var outRight = [Float](repeating: 0, count: impulse.count)
+                processBlocks(
+                    stage: stage,
+                    store: store,
+                    inputLeft: impulse,
+                    inputRight: impulse,
+                    outputLeft: &outLeft,
+                    outputRight: &outRight,
+                    blockSizes: [512]
+                )
+
+                var peakIndex = impulseIndex
+                var peakAmplitude: Float = 0
+                for index in impulseIndex..<outLeft.count {
+                    let magnitude = abs(outLeft[index])
+                    if magnitude > peakAmplitude {
+                        peakAmplitude = magnitude
+                        peakIndex = index
+                    }
+                }
+                let measuredLatencyMs = Double(peakIndex - impulseIndex) / sampleRate * 1000.0
+                #expect(measuredLatencyMs < 100.0)
+                #expect(abs(measuredLatencyMs - reportedLatencyMs) < 2.0)
+            }
+        }
+    }
+
     @Test("RealtimePitchShiftError provides Japanese descriptions and recovery suggestions for all cases")
     func errorDescriptionsAndSuggestions() {
         let cases: [RealtimePitchShiftError] = [
@@ -895,18 +1059,63 @@ private func analyzeSpectrum(
         }
     }
 
-    let refinedBin: Double
-    if maxBin > 1, maxBin < magnitudes.count - 1 {
-        let y0 = log(max(1e-12, magnitudes[maxBin - 1]))
-        let y1 = log(max(1e-12, magnitudes[maxBin]))
-        let y2 = log(max(1e-12, magnitudes[maxBin + 1]))
-        let denom = y0 - 2.0 * y1 + y2
-        refinedBin = abs(denom) > 1e-12 ? Double(maxBin) + 0.5 * (y0 - y2) / denom : Double(maxBin)
-    } else {
-        refinedBin = Double(maxBin)
-    }
+    let refinedBin = parabolicPeakBin(magnitudes: magnitudes, centerBin: maxBin)
     let binHz = sampleRate / Double(fftSize)
     return (refinedBin * binHz, magnitudes, binHz)
+}
+
+private func parabolicPeakBin(magnitudes: [Double], centerBin: Int) -> Double {
+    guard centerBin > 1, centerBin < magnitudes.count - 1 else {
+        return Double(centerBin)
+    }
+    let y0 = log(max(1e-12, magnitudes[centerBin - 1]))
+    let y1 = log(max(1e-12, magnitudes[centerBin]))
+    let y2 = log(max(1e-12, magnitudes[centerBin + 1]))
+    let denom = y0 - 2.0 * y1 + y2
+    guard abs(denom) > 1e-12 else {
+        return Double(centerBin)
+    }
+    return Double(centerBin) + 0.5 * (y0 - y2) / denom
+}
+
+private func findLocalPeakHz(
+    magnitudes: [Double],
+    binHz: Double,
+    aroundHz: Double,
+    halfWindowHz: Double
+) -> Double {
+    let center = Int((aroundHz / binHz).rounded())
+    let halfBins = max(2, Int((halfWindowHz / binHz).rounded()))
+    let lower = max(1, center - halfBins)
+    let upper = min(magnitudes.count - 1, center + halfBins)
+    var bestBin = lower
+    for bin in lower...upper where magnitudes[bin] > magnitudes[bestBin] {
+        bestBin = bin
+    }
+    return parabolicPeakBin(magnitudes: magnitudes, centerBin: bestBin) * binHz
+}
+
+private func computeToneSNRDB(
+    magnitudes: [Double],
+    binHz: Double,
+    targetFrequencies: [Double],
+    halfBandwidthHz: Double = 35.0
+) -> Double {
+    var signalPower = 0.0
+    var noisePower = 0.0
+    for (bin, mag) in magnitudes.enumerated() where bin >= 2 {
+        let freq = Double(bin) * binHz
+        let power = mag * mag
+        if targetFrequencies.contains(where: { abs(freq - $0) <= halfBandwidthHz }) {
+            signalPower += power
+        } else {
+            noisePower += power
+        }
+    }
+    guard noisePower > 1e-20 else {
+        return 120.0
+    }
+    return 10.0 * log10(max(1e-20, signalPower) / noisePower)
 }
 
 private func withAudioBufferList(
