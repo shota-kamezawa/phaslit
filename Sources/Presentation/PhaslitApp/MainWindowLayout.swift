@@ -152,3 +152,25 @@ struct AdaptiveTwoColumnLayout: Layout {
         }
     }
 }
+
+/// Preference key propagating measured banner/section frames for layout verification.
+struct MainWindowLayoutElementFramesKey: PreferenceKey {
+    static let defaultValue: [String: CGRect] = [:]
+
+    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
+        value.merge(nextValue()) { _, new in new }
+    }
+}
+
+extension View {
+    func reportMainWindowLayoutFrame(_ id: String) -> some View {
+        background(
+            GeometryReader { proxy in
+                Color.clear.preference(
+                    key: MainWindowLayoutElementFramesKey.self,
+                    value: [id: proxy.frame(in: .global)]
+                )
+            }
+        )
+    }
+}

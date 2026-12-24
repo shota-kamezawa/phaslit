@@ -341,12 +341,15 @@ struct MainWindowLayoutTests {
         #expect(viewModel.selectedOutputDeviceOptionID == viewModel.systemDefaultOutputDeviceOption.id)
         host.layoutAndPump()
 
+        #expect(host.elementFrame(for: "statusNoticeBanner") == nil)
+        #expect(host.elementFrame(for: "inputMonitorFeedbackWarningBanner") == nil)
+
         let scroll = try #require(host.findScrollView())
-        let docHeight = try #require(scroll.documentView).frame.height
+        let collapsedDocHeight = try #require(scroll.documentView).frame.height
         let viewportHeight = scroll.contentView.bounds.height
         #expect(
-            docHeight <= viewportHeight + 1.0,
-            "Default layout with output device picker overflowed vertically: doc=\(docHeight), viewport=\(viewportHeight)"
+            collapsedDocHeight <= viewportHeight + 1.0,
+            "Default layout with output device picker overflowed vertically: doc=\(collapsedDocHeight), viewport=\(viewportHeight)"
         )
 
         // Explicit selection, fallback notice banner, and expanded input monitor with feedback-risk warning.
@@ -364,7 +367,16 @@ struct MainWindowLayoutTests {
         host.layoutAndPump()
         #expect(viewModel.isVisualizationAttached)
 
-        // Minimum-width single-column layout stays attached without clipping errors.
+        let noticeFrame = try #require(host.elementFrame(for: "statusNoticeBanner"))
+        #expect(noticeFrame.width > 100 && noticeFrame.height > 16)
+
+        let warningFrame = try #require(host.elementFrame(for: "inputMonitorFeedbackWarningBanner"))
+        #expect(warningFrame.width > 100 && warningFrame.height > 16)
+
+        let expandedDocHeight = try #require(scroll.documentView).frame.height
+        #expect(expandedDocHeight > collapsedDocHeight)
+
+        // Minimum-width single-column layout stays attached and keeps both banners within bounds.
         host.resize(
             to: CGSize(
                 width: MainWindowLayoutMetrics.minWidth,
@@ -372,7 +384,22 @@ struct MainWindowLayoutTests {
             )
         )
         host.layoutAndPump()
+        let narrowNoticeFrame = try #require(host.elementFrame(for: "statusNoticeBanner"))
+        #expect(narrowNoticeFrame.width > 0 && narrowNoticeFrame.width <= MainWindowLayoutMetrics.minWidth)
+        #expect(narrowNoticeFrame.height > 0)
+        let narrowWarningFrame = try #require(host.elementFrame(for: "inputMonitorFeedbackWarningBanner"))
+        #expect(narrowWarningFrame.width > 0 && narrowWarningFrame.width <= MainWindowLayoutMetrics.minWidth)
+        #expect(narrowWarningFrame.height > 0)
         #expect(viewModel.isVisualizationAttached)
+
+        // Dismissing the fallback notice and switching back to USB DAC removes both banners.
+        viewModel.dismissStatusNotice()
+        viewModel.selectOutputDevice(.device(uid: usbDAC.uid))
+        #expect(viewModel.statusNotice == nil)
+        #expect(!inputMonitor.hasFeedbackRisk)
+        host.layoutAndPump()
+        #expect(host.elementFrame(for: "statusNoticeBanner") == nil)
+        #expect(host.elementFrame(for: "inputMonitorFeedbackWarningBanner") == nil)
     }
 }
 
@@ -452,11 +479,19 @@ private final class GenericViewHost<Content: View> {
 @MainActor
 private final class LayoutContentViewHost {
     private let window: NSWindow
-    private let hostingView: NSHostingView<ContentView>
+    private let hostingView: NSHostingView<AnyView>
+    private let frameRecorder = FrameRecorder()
 
     init(viewModel: PhaslitViewModel, size: CGSize) {
         _ = NSApplication.shared
-        let hostingView = NSHostingView(rootView: ContentView(viewModel: viewModel))
+        let recorder = frameRecorder
+        let rootView = AnyView(
+            ContentView(viewModel: viewModel)
+                .onPreferenceChange(MainWindowLayoutElementFramesKey.self) { frames in
+                    recorder.frames = frames
+                }
+        )
+        let hostingView = NSHostingView(rootView: rootView)
         hostingView.frame = NSRect(origin: .zero, size: size)
 
         let window = NSWindow(
@@ -504,6 +539,10 @@ private final class LayoutContentViewHost {
 
     func findScrollView() -> NSScrollView? {
         Self.firstScrollView(in: hostingView)
+    }
+
+    func elementFrame(for id: String) -> CGRect? {
+        frameRecorder.frames[id]
     }
 
     func tearDown() {
