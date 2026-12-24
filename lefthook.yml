@@ -29,6 +29,12 @@ pre-commit:
           - name: check:tests
             glob: "Tests/**/*.swift"
             run: mise run check:tests {staged_files}
+          - name: check:formal
+            glob:
+              - "specs/quint/**"
+              - "Sources/Audio/PhaslitLiveCapture/LivePipelineSwapSlot.swift"
+              - "scripts/check-formal.py"
+            run: mise run check:formal
           - name: lint:actions
             glob: ".github/**"
             run: mise run lint:actions
