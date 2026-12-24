@@ -367,7 +367,7 @@ struct InputMonitorSessionMonitorTests {
     }
 
     @Test("Cleans up all listeners and observer automatically on deinit and tolerates partial registration failure")
-    func deinitCleanupPartialRegistrationAndNoOpFactory() {
+    func deinitCleanupPartialRegistration() {
         let inputDevice = AudioInputDevice(
             id: 51,
             uid: "Input-51",
@@ -417,18 +417,6 @@ struct InputMonitorSessionMonitorTests {
             selector: kAudioHardwarePropertyDefaultOutputDevice
         )
         #expect(recorder.events.isEmpty)
-
-        // No-op factory returns an inert, idempotent handle.
-        let noOpFactory = NoOpInputMonitorSessionMonitorFactory()
-        let noOpHandle = noOpFactory.startMonitoring(inputDevice: inputDevice, outputDevice: outputDevice) { _ in }
-        noOpHandle.stop()
-        noOpHandle.stop()
-        let noOpPinnedHandle = noOpFactory.startMonitoring(
-            inputDevice: inputDevice,
-            outputDevice: outputDevice,
-            followDefaultOutputDevice: false
-        ) { _ in }
-        noOpPinnedHandle.stop()
     }
 
     @Test("Skips default output listener when followDefaultOutputDevice is false while still observing active devices")

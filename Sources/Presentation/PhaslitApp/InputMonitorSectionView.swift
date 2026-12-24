@@ -177,6 +177,7 @@ struct InputMonitorSectionView: View {
         .padding(8)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
+        .reportMainWindowLayoutFrame("inputMonitorFeedbackWarningBanner")
     }
 
     private func statusNoticeBanner(message: String) -> some View {

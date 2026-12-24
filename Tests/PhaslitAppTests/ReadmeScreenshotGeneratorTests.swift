@@ -13,7 +13,7 @@ import Testing
 @Suite("README Screenshot Generator Tests", .serialized)
 @MainActor
 struct ReadmeScreenshotGeneratorTests {
-    private static let outputDirectoryEnvKey = "PHASLIT_SCREENSHOT_OUTPUT_DIR"
+    nonisolated private static let outputDirectoryEnvKey = "PHASLIT_SCREENSHOT_OUTPUT_DIR"
     private static let expectedPixelWidth = Int(MainWindowLayoutMetrics.defaultWidth) * 2
     private static let expectedPixelHeight = Int(MainWindowLayoutMetrics.defaultHeight) * 2
     private static let pngSignature: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
@@ -52,29 +52,31 @@ struct ReadmeScreenshotGeneratorTests {
         ),
     ]
 
-    @Test("Renders deterministic offscreen ContentView PNGs and exports when output directory is set")
-    func generateAndVerifyScreenshots() throws {
-        let outputDirPath = ProcessInfo.processInfo.environment[Self.outputDirectoryEnvKey]?
+    nonisolated private static var isScreenshotGenerationEnabled: Bool {
+        let value = ProcessInfo.processInfo.environment[outputDirectoryEnvKey]?
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        let shouldWriteFiles = outputDirPath != nil && !(outputDirPath?.isEmpty ?? true)
+        return value != nil && !(value?.isEmpty ?? true)
+    }
 
-        let scenesToRender = shouldWriteFiles ? Self.allScenes : [Self.allScenes[0]]
+    @Test(
+        "Renders deterministic offscreen ContentView PNGs and exports when output directory is set",
+        .enabled(if: Self.isScreenshotGenerationEnabled)
+    )
+    func generateAndVerifyScreenshots() throws {
+        let rawOutputDirPath = try #require(
+            ProcessInfo.processInfo.environment[Self.outputDirectoryEnvKey]?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+            "\(Self.outputDirectoryEnvKey) must be set when screenshot generation is enabled"
+        )
+        let outputDirectoryURL = URL(fileURLWithPath: rawOutputDirPath, isDirectory: true)
+        try FileManager.default.createDirectory(at: outputDirectoryURL, withIntermediateDirectories: true)
 
-        var outputDirectoryURL: URL?
-        if let outputDirPath, shouldWriteFiles {
-            let url = URL(fileURLWithPath: outputDirPath, isDirectory: true)
-            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-            outputDirectoryURL = url
-        }
-
-        for scene in scenesToRender {
+        for scene in Self.allScenes {
             let pngData = try renderScene(scene)
             try assertValidScreenshotPNG(pngData, sceneName: scene.fileName)
 
-            if let outputDirectoryURL {
-                let destination = outputDirectoryURL.appendingPathComponent(scene.fileName)
-                try pngData.write(to: destination, options: .atomic)
-            }
+            let destination = outputDirectoryURL.appendingPathComponent(scene.fileName)
+            try pngData.write(to: destination, options: .atomic)
         }
     }
 

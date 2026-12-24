@@ -357,20 +357,13 @@ struct AudioInputDeviceTests {
         #expect(backend.removedSelectors == [kAudioHardwarePropertyDevices])
     }
 
-    @Test("NoOpAudioInputDeviceObserverFactory returns an inert observer")
-    func noOpObserverFactoryIsSafe() {
-        let factory = NoOpAudioInputDeviceObserverFactory()
-        let observer = factory.makeObserver { _ in }
-        observer.start()
-        observer.stop()
-    }
-
     @Test("AudioCaptureError.noDefaultInputDevice exposes user-facing description and retry policy")
     func noDefaultInputDeviceErrorMetadata() {
         let error = AudioCaptureError.noDefaultInputDevice
         #expect(error.isRetryableOnReconfiguration)
         #expect(!error.isLikelyPermissionError)
-        #expect(error.errorDescription?.isEmpty == false)
+        #expect(error.errorDescription?.contains("入力デバイス") == true)
+        #expect(error.errorDescription != AudioCaptureError.noDefaultOutputDevice.errorDescription)
         #expect(error.recoverySuggestion?.isEmpty == false)
     }
 

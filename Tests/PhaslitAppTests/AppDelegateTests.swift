@@ -101,7 +101,7 @@ struct AppDelegateTests {
 
     @Test("Delegates NSApplicationDelegate hooks and handles system power-off notification and cleanup")
     func applicationDelegateHooksAndPowerOffNotification() {
-        let center = NotificationCenter()
+        let center = TrackingNotificationCenter()
         let (delegate, recorder) = Self.makeTestAppDelegate(notificationCenter: center)
         defer { delegate.viewModel.shutdown() }
 
@@ -111,10 +111,19 @@ struct AppDelegateTests {
         delegate.applicationDidFinishLaunching(dummyNotification)
         // Calling twice must not register duplicate power-off observers.
         delegate.applicationDidFinishLaunching(dummyNotification)
+        #expect(center.addedPowerOffObserverIDs.count == 1)
+        #expect(center.activePowerOffObserverCount == 1)
         delegate.applicationDidBecomeActive(Notification(name: NSApplication.didBecomeActiveNotification))
 
-        _ = delegate.applicationShouldTerminateAfterLastWindowClosed(app)
-        _ = delegate.applicationShouldHandleReopen(app, hasVisibleWindows: false)
+        let initialResident = delegate.viewModel.isMenuBarResidentEnabled
+        #expect(delegate.applicationShouldTerminateAfterLastWindowClosed(app) == !initialResident)
+        delegate.viewModel.isMenuBarResidentEnabled.toggle()
+        #expect(delegate.applicationShouldTerminateAfterLastWindowClosed(app) == initialResident)
+        delegate.viewModel.isMenuBarResidentEnabled = initialResident
+
+        let shouldReopen = delegate.applicationShouldHandleReopen(app, hasVisibleWindows: false)
+        #expect(shouldReopen == true)
+        #expect(delegate.lifecycleController.isMainWindowOpen == true)
 
         // quitApplication forwards to lifecycle controller before termination begins.
         delegate.quitApplication()
@@ -122,10 +131,13 @@ struct AppDelegateTests {
         #expect(delegate.lifecycleController.isTerminating)
 
         // Trigger power-off notification on main thread -> lifecycle allows immediate termination.
-        let (powerOffDelegate, _) = Self.makeTestAppDelegate(notificationCenter: center)
+        let powerOffCenter = TrackingNotificationCenter()
+        let (powerOffDelegate, _) = Self.makeTestAppDelegate(notificationCenter: powerOffCenter)
         defer { powerOffDelegate.viewModel.shutdown() }
         powerOffDelegate.applicationDidFinishLaunching(dummyNotification)
-        center.post(name: NSWorkspace.willPowerOffNotification, object: nil)
+        #expect(powerOffCenter.addedPowerOffObserverIDs.count == 1)
+        #expect(powerOffCenter.activePowerOffObserverCount == 1)
+        powerOffCenter.post(name: NSWorkspace.willPowerOffNotification, object: nil)
         #expect(powerOffDelegate.lifecycleController.isTerminating)
         #expect(powerOffDelegate.applicationShouldTerminate(app) == .terminateNow)
 
@@ -133,18 +145,26 @@ struct AppDelegateTests {
         delegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
         powerOffDelegate.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
         #expect(delegate.lifecycleController.isTerminating)
+        #expect(center.activePowerOffObserverCount == 0)
+        #expect(center.removedObserverIDs == center.addedPowerOffObserverIDs)
+        #expect(powerOffCenter.activePowerOffObserverCount == 0)
+        #expect(powerOffCenter.removedObserverIDs == powerOffCenter.addedPowerOffObserverIDs)
     }
 
     @Test("Deinit removes workspace power-off observer when applicationWillTerminate was not called")
     func deinitRemovesPowerOffObserver() {
-        let center = NotificationCenter()
+        let center = TrackingNotificationCenter()
         do {
             let (delegate, _) = Self.makeTestAppDelegate(notificationCenter: center)
             delegate.applicationDidFinishLaunching(
                 Notification(name: NSApplication.didFinishLaunchingNotification)
             )
+            #expect(center.addedPowerOffObserverIDs.count == 1)
+            #expect(center.removedObserverIDs.isEmpty)
             delegate.viewModel.shutdown()
         }
+        #expect(center.removedObserverIDs == center.addedPowerOffObserverIDs)
+        #expect(center.activePowerOffObserverCount == 0)
         // Posting after delegate deallocation must not crash or trigger stale handlers.
         center.post(name: NSWorkspace.willPowerOffNotification, object: nil)
     }
@@ -244,6 +264,54 @@ struct AppDelegateTests {
 }
 
 // MARK: - Test Doubles
+
+private final class TrackingNotificationCenter: NotificationCenter, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _addedPowerOffObserverIDs: [ObjectIdentifier] = []
+    private var _removedObserverIDs: [ObjectIdentifier] = []
+
+    var addedPowerOffObserverIDs: [ObjectIdentifier] {
+        lock.lock()
+        defer { lock.unlock() }
+        return _addedPowerOffObserverIDs
+    }
+
+    var removedObserverIDs: [ObjectIdentifier] {
+        lock.lock()
+        defer { lock.unlock() }
+        return _removedObserverIDs
+    }
+
+    var activePowerOffObserverCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        let removedSet = Set(_removedObserverIDs)
+        return _addedPowerOffObserverIDs.filter { !removedSet.contains($0) }.count
+    }
+
+    override func addObserver(
+        forName name: NSNotification.Name?,
+        object obj: Any?,
+        queue: OperationQueue?,
+        using block: @escaping @Sendable (Notification) -> Void
+    ) -> any NSObjectProtocol {
+        let token = super.addObserver(forName: name, object: obj, queue: queue, using: block)
+        if name == NSWorkspace.willPowerOffNotification {
+            lock.lock()
+            _addedPowerOffObserverIDs.append(ObjectIdentifier(token))
+            lock.unlock()
+        }
+        return token
+    }
+
+    override func removeObserver(_ observer: Any, name aName: NSNotification.Name?, object anObject: Any?) {
+        let id = ObjectIdentifier(observer as AnyObject)
+        lock.lock()
+        _removedObserverIDs.append(id)
+        lock.unlock()
+        super.removeObserver(observer, name: aName, object: anObject)
+    }
+}
 
 @MainActor
 private final class LifecycleActionsRecorder {

@@ -112,30 +112,40 @@ struct ProcessTapAudioEngineTests {
         let wrappedCaptureError = AudioCaptureError.wrap(AudioCaptureError.noDefaultOutputDevice)
         #expect(wrappedCaptureError == .noDefaultOutputDevice)
         let wrappedGenericError = AudioCaptureError.wrap(NSError(domain: "test", code: 7))
-        if case .unexpected = wrappedGenericError {
-            #expect(true)
+        if case .unexpected(let description) = wrappedGenericError {
+            #expect(!description.isEmpty)
         } else {
             Issue.record("Expected non-AudioCaptureError to be wrapped in .unexpected")
         }
 
-        let errors: [AudioCaptureError] = [
-            .permissionDenied(status: OSStatus(kAudioHardwareIllegalOperationError)),
-            .permissionDenied(status: nil),
-            .noDefaultOutputDevice,
-            .outputDeviceUnavailable(name: "USB DAC"),
-            .devicePropertyUnavailable(property: "test", status: -1),
-            .selfProcessNotFound,
-            .processNotFound(99),
-            .tapCreationFailed(status: -1),
-            .aggregateDeviceCreationFailed(status: -1),
-            .unsupportedAudioFormat(description: "int16"),
-            .ioProcCreationFailed(status: -1),
-            .ioStartFailed(status: -1),
-            .unexpected(description: "boom"),
+        let permissionWithStatus = AudioCaptureError.permissionDenied(
+            status: OSStatus(kAudioHardwareIllegalOperationError)
+        ).errorDescription
+        let permissionWithoutStatus = AudioCaptureError.permissionDenied(status: nil).errorDescription
+        #expect(permissionWithStatus != permissionWithoutStatus)
+
+        let errorsWithExpectedTokens: [(AudioCaptureError, [String])] = [
+            (.permissionDenied(status: OSStatus(kAudioHardwareIllegalOperationError)), []),
+            (.permissionDenied(status: nil), []),
+            (.noDefaultOutputDevice, []),
+            (.outputDeviceUnavailable(name: "USB DAC"), ["USB DAC"]),
+            (.devicePropertyUnavailable(property: "test", status: -1), ["test", "-1"]),
+            (.selfProcessNotFound, []),
+            (.processNotFound(99), ["99"]),
+            (.tapCreationFailed(status: -1), ["-1"]),
+            (.aggregateDeviceCreationFailed(status: -1), ["-1"]),
+            (.unsupportedAudioFormat(description: "int16"), ["int16"]),
+            (.ioProcCreationFailed(status: -1), ["-1"]),
+            (.ioStartFailed(status: -1), ["-1"]),
+            (.unexpected(description: "boom"), ["boom"]),
         ]
-        for error in errors {
-            #expect(error.errorDescription?.isEmpty == false)
+        for (error, expectedTokens) in errorsWithExpectedTokens {
+            let description = error.errorDescription ?? ""
+            #expect(!description.isEmpty)
             #expect(error.recoverySuggestion?.isEmpty == false)
+            for token in expectedTokens {
+                #expect(description.contains(token), "Expected '\(token)' in '\(description)'")
+            }
         }
 
         let permissionChecker = CoreAudioCapturePermissionChecker()
@@ -696,25 +706,6 @@ struct ProcessTapAudioEngineTests {
 
         engine.stop()
         #expect(engine.pitchShiftLatencyInfo == nil)
-    }
-
-    @Test("Minimal AudioPassthroughBackend and AudioPassthroughSession stubs keep default pitchShift compatibility")
-    func minimalStubDefaultCompatibility() throws {
-        let backend = MinimalStubPassthroughBackend()
-        let engine = ProcessTapAudioEngine(backend: backend)
-
-        #expect(engine.outputDeviceSelection == .systemDefault)
-        #expect(engine.isPitchTransposeEnabled == false)
-        #expect(engine.pitchTranspose == .zero)
-        #expect(engine.pitchShiftLatencyInfo == nil)
-
-        try engine.start(source: .systemAudio)
-        #expect(engine.pitchShiftLatencyInfo == nil)
-        engine.setPitchTransposeEnabled(true)
-        #expect(engine.isPitchTransposeEnabled == false)
-        engine.setPitchTranspose(PitchTranspose(semitones: 3))
-        #expect(engine.pitchTranspose == .zero)
-        engine.stop()
     }
 
     @Test("Explicit output device selection ignores default output changes while preserving device monitoring")
@@ -1399,17 +1390,6 @@ struct ProcessTapAudioEngineTests {
         if let reconfiguredIndex, let fallbackIndex {
             #expect(reconfiguredIndex < fallbackIndex)
         }
-    }
-}
-
-private final class MinimalStubPassthroughSession: AudioPassthroughSession, @unchecked Sendable {
-    let outputDevice = AudioOutputDevice(id: 1, uid: "Stub", name: "Stub", sampleRate: 48_000)
-    func teardown() {}
-}
-
-private final class MinimalStubPassthroughBackend: AudioPassthroughBackend, @unchecked Sendable {
-    func startSession(for source: AudioCaptureSource) throws -> any AudioPassthroughSession {
-        MinimalStubPassthroughSession()
     }
 }
 

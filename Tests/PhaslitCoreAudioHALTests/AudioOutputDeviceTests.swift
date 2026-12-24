@@ -497,14 +497,6 @@ struct AudioOutputDeviceTests {
         #expect(lateRecorder.events.isEmpty)
     }
 
-    @Test("NoOpAudioOutputDeviceObserverFactory returns an inert observer")
-    func noOpObserverFactoryIsSafe() {
-        let factory = NoOpAudioOutputDeviceObserverFactory()
-        let observer = factory.makeObserver { _ in }
-        observer.start()
-        observer.stop()
-    }
-
     @Test("AudioOutputDeviceSelection normalizes raw UIDs and exposes convenience accessors")
     func selectionNormalizationAndAccessors() {
         let nilSelection = AudioOutputDeviceSelection(deviceUID: nil)

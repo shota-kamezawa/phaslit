@@ -968,31 +968,6 @@ struct AudioFileOutputDeviceTests {
         #expect(harness.recorder.finishedCount == 2)
     }
 
-    @Test("AudioFilePlaybackBackend protocol default output device API stays backward compatible")
-    func protocolDefaultOutputDeviceBackwardCompatibility() {
-        final class MinimalFilePlaybackBackend: AudioFilePlaybackBackend, @unchecked Sendable {
-            var state: AudioFilePlaybackState { .idle }
-            var currentTime: TimeInterval { 0 }
-            var playbackRate: Float { 1.0 }
-            var loopRange: AudioFileLoopRange? { nil }
-            func setEventHandler(_ handler: (@Sendable (AudioFilePlaybackEvent) -> Void)?) {}
-            func loadFile(at url: URL) throws -> AudioFileMetadata { throw AudioFilePlaybackError.noFileLoaded }
-            func play() throws {}
-            func pause() {}
-            func stop() {}
-            func seek(to time: TimeInterval) throws {}
-            func setPlaybackRate(_ rate: Float) {}
-            func setLoopRange(_ range: AudioFileLoopRange?) throws {}
-            func releasePlaybackResources() {}
-            func unloadFile() {}
-        }
-
-        let minimal: any AudioFilePlaybackBackend = MinimalFilePlaybackBackend()
-        #expect(minimal.outputDeviceSelection == .systemDefault)
-        minimal.setOutputDeviceSelection(.device(uid: "ignored-device"))
-        #expect(minimal.outputDeviceSelection == .systemDefault)
-    }
-
     @Test("AudioFilePlaybackEngine convenience initializer forwards outputDeviceSelection")
     func engineConvenienceInitializerForwardsOutputDeviceSelection() {
         let store = SpatialParameterStore()

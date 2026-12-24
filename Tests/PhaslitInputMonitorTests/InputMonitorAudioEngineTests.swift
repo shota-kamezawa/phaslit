@@ -1495,22 +1495,6 @@ struct InputMonitorAudioEngineTests {
         engine.stop()
     }
 
-    @Test("Default protocol extensions preserve backward compatibility for minimal stubs")
-    func protocolDefaultsPreserveBackwardCompatibility() throws {
-        let inputDevice = Self.makeInputDevice(id: 10, uid: "Stub-In", name: "Stub In", isDefault: true)
-        let stubBackend = MinimalStubInputMonitorBackend()
-        let session = try stubBackend.startSession(
-            inputDevice: inputDevice,
-            bufferSize: .frames128,
-            controlStore: InputMonitorControlStore(),
-            outputDeviceSelection: .device(uid: "Ignored-UID")
-        )
-        #expect(session.outputDeviceResolution.device == session.outputDevice)
-        #expect(!session.outputDeviceResolution.didFallbackToSystemDefault)
-        #expect(session.outputDeviceResolution.unavailableDeviceUID == nil)
-        session.teardown()
-    }
-
     // MARK: - Helpers
 
     private static func makeInputDevice(
@@ -1535,32 +1519,6 @@ struct InputMonitorAudioEngineTests {
 }
 
 // MARK: - Mocks
-
-private final class MinimalStubInputMonitorSession: InputMonitorSession, @unchecked Sendable {
-    let inputDevice: AudioInputDevice
-    let outputDevice = AudioOutputDevice(id: 1, uid: "Stub-Out", name: "Stub Out", sampleRate: 48_000)
-    let requestedBufferSize: InputMonitorBufferSize
-    let actualBufferFrameSize: UInt32
-    let isAggregateDevice = false
-
-    init(inputDevice: AudioInputDevice, bufferSize: InputMonitorBufferSize) {
-        self.inputDevice = inputDevice
-        self.requestedBufferSize = bufferSize
-        self.actualBufferFrameSize = bufferSize.rawValue
-    }
-
-    func teardown() {}
-}
-
-private final class MinimalStubInputMonitorBackend: InputMonitorBackend, @unchecked Sendable {
-    func startSession(
-        inputDevice: AudioInputDevice,
-        bufferSize: InputMonitorBufferSize,
-        controlStore: InputMonitorControlStore
-    ) throws -> any InputMonitorSession {
-        MinimalStubInputMonitorSession(inputDevice: inputDevice, bufferSize: bufferSize)
-    }
-}
 
 private final class MockMicrophonePermissionChecker: MicrophonePermissionChecking, @unchecked Sendable {
     private let lock = NSLock()

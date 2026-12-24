@@ -350,8 +350,14 @@ struct InputMonitorModelsAndAtomicsTests {
     @Test("CoreAudioHAL preset buffer size overload forwards to HAL and fails gracefully for unknown devices")
     func coreAudioHALPresetBufferSizeOverload() {
         let invalidID = AudioDeviceID(kAudioObjectUnknown)
-        #expect(throws: AudioCaptureError.self) {
-            try CoreAudioHAL.setBufferFrameSize(.frames128, for: invalidID)
+        do {
+            _ = try CoreAudioHAL.setBufferFrameSize(.frames128, for: invalidID)
+            Issue.record("Expected AudioCaptureError.devicePropertyUnavailable for kAudioObjectUnknown")
+        } catch let AudioCaptureError.devicePropertyUnavailable(property, status) {
+            #expect(property == "kAudioDevicePropertyBufferFrameSize")
+            #expect(status != noErr)
+        } catch {
+            Issue.record("Unexpected error for kAudioObjectUnknown: \(error)")
         }
     }
 }

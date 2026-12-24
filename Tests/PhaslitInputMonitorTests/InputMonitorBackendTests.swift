@@ -9,7 +9,7 @@ import Testing
 @Suite("InputMonitorBackend and IOProc Tests")
 struct InputMonitorBackendTests {
     @Test("InputMonitorError provides Japanese descriptions, recovery suggestions, and AudioCaptureError wrapping")
-    func errorClassificationAndWrapping() {
+    func errorClassificationAndWrapping() throws {
         #expect(InputMonitorError.microphonePermissionDenied(status: .denied).isPermissionError)
         #expect(InputMonitorError.microphonePermissionDenied(status: .notDetermined).isPermissionError)
         #expect(InputMonitorError.microphonePermissionDenied(status: .restricted).isPermissionError)
@@ -56,36 +56,51 @@ struct InputMonitorBackendTests {
                 == .ioStartFailed(status: -4)
         )
 
-        if case .unexpected = InputMonitorError.wrap(AudioCaptureError.selfProcessNotFound) {
-            #expect(true)
+        if case .unexpected(let description) = InputMonitorError.wrap(AudioCaptureError.selfProcessNotFound) {
+            #expect(!description.isEmpty)
         } else {
             Issue.record("Expected Process Tap-only AudioCaptureError to wrap into .unexpected")
         }
 
-        if case .unexpected = InputMonitorError.wrap(NSError(domain: "test", code: 9)) {
-            #expect(true)
+        if case .unexpected(let description) = InputMonitorError.wrap(NSError(domain: "test", code: 9)) {
+            #expect(!description.isEmpty)
         } else {
             Issue.record("Expected generic NSError to wrap into .unexpected")
         }
 
-        let allErrors: [InputMonitorError] = [
-            .microphonePermissionDenied(status: .notDetermined),
-            .microphonePermissionDenied(status: .denied),
-            .microphonePermissionDenied(status: .restricted),
-            .noDefaultInputDevice,
-            .noDefaultOutputDevice,
-            .inputDeviceUnavailable(name: "Scarlett 2i2"),
-            .outputDeviceUnavailable(name: "Speakers"),
-            .devicePropertyUnavailable(property: "kAudioDevicePropertyBufferFrameSize", status: -1),
-            .aggregateDeviceCreationFailed(status: -1),
-            .unsupportedAudioFormat(description: "int16"),
-            .ioProcCreationFailed(status: -1),
-            .ioStartFailed(status: -1),
-            .unexpected(description: "boom"),
+        let permissionDescriptions = Set(
+            [
+                InputMonitorError.microphonePermissionDenied(status: .notDetermined).errorDescription,
+                InputMonitorError.microphonePermissionDenied(status: .restricted).errorDescription,
+                InputMonitorError.microphonePermissionDenied(status: .denied).errorDescription,
+            ].compactMap(\.self))
+        #expect(permissionDescriptions.count == 3)
+
+        let errorsWithExpectedTokens: [(InputMonitorError, [String])] = [
+            (.microphonePermissionDenied(status: .notDetermined), []),
+            (.microphonePermissionDenied(status: .denied), []),
+            (.microphonePermissionDenied(status: .restricted), []),
+            (.noDefaultInputDevice, []),
+            (.noDefaultOutputDevice, []),
+            (.inputDeviceUnavailable(name: "Scarlett 2i2"), ["Scarlett 2i2"]),
+            (.outputDeviceUnavailable(name: "Speakers"), ["Speakers"]),
+            (
+                .devicePropertyUnavailable(property: "kAudioDevicePropertyBufferFrameSize", status: -1),
+                ["kAudioDevicePropertyBufferFrameSize", "-1"]
+            ),
+            (.aggregateDeviceCreationFailed(status: -1), ["-1"]),
+            (.unsupportedAudioFormat(description: "int16"), ["int16"]),
+            (.ioProcCreationFailed(status: -1), ["-1"]),
+            (.ioStartFailed(status: -1), ["-1"]),
+            (.unexpected(description: "boom"), ["boom"]),
         ]
-        for error in allErrors {
-            #expect(error.errorDescription?.isEmpty == false)
+        for (error, expectedTokens) in errorsWithExpectedTokens {
+            let description = try #require(error.errorDescription)
+            #expect(!description.isEmpty)
             #expect(error.recoverySuggestion?.isEmpty == false)
+            for token in expectedTokens {
+                #expect(description.contains(token), "Expected '\(token)' in '\(description)'")
+            }
         }
     }
 

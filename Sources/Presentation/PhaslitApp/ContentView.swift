@@ -872,6 +872,7 @@ struct ContentView: View {
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.blue.opacity(0.09), in: RoundedRectangle(cornerRadius: 8))
+        .reportMainWindowLayoutFrame("statusNoticeBanner")
     }
 
     private func errorBanner(message: String, recoverySuggestion: String?) -> some View {

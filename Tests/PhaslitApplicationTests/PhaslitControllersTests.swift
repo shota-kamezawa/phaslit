@@ -1,3 +1,4 @@
+import AppKit
 import CoreAudio
 import Foundation
 import PhaslitCoreAudioHAL
@@ -366,11 +367,20 @@ struct PhaslitControllersTests {
     }
 
     @Test("AppKitRunningApplicationMetadataProvider safely handles invalid and current PIDs")
-    func appKitMetadataProviderSafety() {
+    func appKitMetadataProviderSafety() throws {
         let provider = AppKitRunningApplicationMetadataProvider()
         #expect(provider.metadata(for: -1) == nil)
-        // Querying the current test runner process must not crash regardless of activation policy.
-        _ = provider.metadata(for: ProcessInfo.processInfo.processIdentifier)
+        let currentPID = ProcessInfo.processInfo.processIdentifier
+        let expectedApp = NSRunningApplication(processIdentifier: currentPID)
+        let actual = provider.metadata(for: currentPID)
+        if let expectedApp {
+            let metadata = try #require(actual)
+            #expect(metadata.bundleID == expectedApp.bundleIdentifier)
+            #expect(metadata.localizedName == expectedApp.localizedName)
+            #expect(metadata.isRegularApp == (expectedApp.activationPolicy == .regular))
+        } else {
+            #expect(actual == nil)
+        }
     }
 }
 
