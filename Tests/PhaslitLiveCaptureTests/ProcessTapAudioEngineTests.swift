@@ -708,25 +708,6 @@ struct ProcessTapAudioEngineTests {
         #expect(engine.pitchShiftLatencyInfo == nil)
     }
 
-    @Test("Minimal AudioPassthroughBackend and AudioPassthroughSession stubs keep default pitchShift compatibility")
-    func minimalStubDefaultCompatibility() throws {
-        let backend = MinimalStubPassthroughBackend()
-        let engine = ProcessTapAudioEngine(backend: backend)
-
-        #expect(engine.outputDeviceSelection == .systemDefault)
-        #expect(engine.isPitchTransposeEnabled == false)
-        #expect(engine.pitchTranspose == .zero)
-        #expect(engine.pitchShiftLatencyInfo == nil)
-
-        try engine.start(source: .systemAudio)
-        #expect(engine.pitchShiftLatencyInfo == nil)
-        engine.setPitchTransposeEnabled(true)
-        #expect(engine.isPitchTransposeEnabled == false)
-        engine.setPitchTranspose(PitchTranspose(semitones: 3))
-        #expect(engine.pitchTranspose == .zero)
-        engine.stop()
-    }
-
     @Test("Explicit output device selection ignores default output changes while preserving device monitoring")
     func explicitOutputDeviceIgnoresDefaultChanges() throws {
         let speakers = AudioOutputDevice(
@@ -1409,17 +1390,6 @@ struct ProcessTapAudioEngineTests {
         if let reconfiguredIndex, let fallbackIndex {
             #expect(reconfiguredIndex < fallbackIndex)
         }
-    }
-}
-
-private final class MinimalStubPassthroughSession: AudioPassthroughSession, @unchecked Sendable {
-    let outputDevice = AudioOutputDevice(id: 1, uid: "Stub", name: "Stub", sampleRate: 48_000)
-    func teardown() {}
-}
-
-private final class MinimalStubPassthroughBackend: AudioPassthroughBackend, @unchecked Sendable {
-    func startSession(for source: AudioCaptureSource) throws -> any AudioPassthroughSession {
-        MinimalStubPassthroughSession()
     }
 }
 

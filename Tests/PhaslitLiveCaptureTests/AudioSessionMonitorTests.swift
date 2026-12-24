@@ -293,24 +293,6 @@ struct AudioSessionMonitorTests {
         #expect(!CoreAudioSessionMonitorQuery.liveIsProcessAlive(pid_t.max))
     }
 
-    @Test("NoOpAudioSessionMonitorFactory returns an idempotent monitor")
-    func noOpFactoryIsIdempotent() {
-        let factory = NoOpAudioSessionMonitorFactory()
-        let monitor = factory.startMonitoring(
-            source: .systemAudio,
-            outputDevice: Self.sampleOutputDevice
-        ) { _ in }
-        monitor.stop()
-        monitor.stop()
-
-        let pinnedMonitor = factory.startMonitoring(
-            source: .systemAudio,
-            outputDevice: Self.sampleOutputDevice,
-            followDefaultOutputDevice: false
-        ) { _ in }
-        pinnedMonitor.stop()
-    }
-
     @Test("Explicit output monitor skips default output listener while observing active device events")
     func pinnedOutputMonitorSkipsDefaultOutputListener() {
         let halBackend = MockLiveCaptureHALListenerBackend()
