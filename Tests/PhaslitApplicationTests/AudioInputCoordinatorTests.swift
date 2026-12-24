@@ -289,13 +289,90 @@ struct AudioInputCoordinatorTests {
         #expect(fileBackend.releaseCount == releaseCountBeforeLiveRestart + 1)
         #expect(liveBackend.recordedOutputDeviceSelections == [dacSelection, dacSelection])
     }
+
+    @Test("startLiveCapture and playFile release the previous engine before starting the next")
+    func startLiveCaptureAndPlayFileReleasePreviousEngineBeforeStartingNext() throws {
+        let events = LifecycleEventRecorder()
+        let liveBackend = MockCoordinatorLiveBackend()
+        liveBackend.onLifecycleEvent = { events.append($0) }
+        let fileBackend = MockFilePlaybackBackend()
+        fileBackend.onLifecycleEvent = { events.append($0) }
+        let coordinator = AudioInputCoordinator(
+            liveEngine: ProcessTapAudioEngine(backend: liveBackend),
+            fileEngine: AudioFilePlaybackEngine(backend: fileBackend)
+        )
+
+        _ = try coordinator.loadAudioFile(at: URL(fileURLWithPath: "/tmp/track.wav"))
+        try coordinator.playFile()
+        events.reset()
+
+        _ = try coordinator.startLiveCapture(source: .systemAudio)
+        #expect(events.snapshot() == ["file.release", "live.start"])
+
+        events.reset()
+        try coordinator.playFile()
+        #expect(events.snapshot() == ["live.teardown", "file.play"])
+    }
+
+    @Test("updateDSPConfiguration rolls back the inactive engine when the active engine fails")
+    func updateDSPConfigurationRollsBackInactiveEngineOnFailure() throws {
+        let liveBackend = MockCoordinatorLiveBackend()
+        let fileBackend = MockFilePlaybackBackend()
+        let coordinator = AudioInputCoordinator(
+            liveEngine: ProcessTapAudioEngine(backend: liveBackend),
+            fileEngine: AudioFilePlaybackEngine(backend: fileBackend)
+        )
+
+        // In liveCapture mode, failing liveEngine restart rolls back fileEngine's configuration.
+        _ = try coordinator.startLiveCapture(source: .systemAudio)
+        liveBackend.nextStartError = .unsupportedAudioFormat(description: "simulated live restart failure")
+        #expect(throws: AudioCaptureError.unsupportedAudioFormat(description: "simulated live restart failure")) {
+            try coordinator.updateDSPConfiguration(.lowLatency)
+        }
+        #expect(coordinator.liveEngine.dspConfiguration == .standard)
+        #expect(coordinator.fileEngine.dspConfiguration == .standard)
+
+        // In filePlayback mode, failing fileEngine update rolls back liveEngine's configuration.
+        _ = try coordinator.loadAudioFile(at: URL(fileURLWithPath: "/tmp/track.wav"))
+        try coordinator.playFile()
+        fileBackend.nextUpdateDSPConfigurationError = .engineSetupFailed(description: "simulated file update failure")
+        #expect(throws: AudioFilePlaybackError.engineSetupFailed(description: "simulated file update failure")) {
+            try coordinator.updateDSPConfiguration(.lowLatency)
+        }
+        #expect(coordinator.liveEngine.dspConfiguration == .standard)
+        #expect(coordinator.fileEngine.dspConfiguration == .standard)
+    }
 }
 
 // MARK: - Test Doubles
 
+private final class LifecycleEventRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var events: [String] = []
+
+    func append(_ event: String) {
+        lock.lock()
+        events.append(event)
+        lock.unlock()
+    }
+
+    func reset() {
+        lock.lock()
+        events.removeAll()
+        lock.unlock()
+    }
+
+    func snapshot() -> [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return events
+    }
+}
+
 private final class MockCoordinatorLiveSession: AudioPassthroughSession, @unchecked Sendable {
     let outputDevice: AudioOutputDevice
     let latencyMetrics: LiveCaptureLatencyMetrics?
+    private let onTeardown: (@Sendable () -> Void)?
     private let lock = NSLock()
     private var _teardownCount = 0
 
@@ -305,8 +382,13 @@ private final class MockCoordinatorLiveSession: AudioPassthroughSession, @unchec
         return _teardownCount
     }
 
-    init(outputDevice: AudioOutputDevice, dspConfiguration: DSPConfiguration = .standard) {
+    init(
+        outputDevice: AudioOutputDevice,
+        dspConfiguration: DSPConfiguration = .standard,
+        onTeardown: (@Sendable () -> Void)? = nil
+    ) {
         self.outputDevice = outputDevice
+        self.onTeardown = onTeardown
         let rate = outputDevice.sampleRate > 0 ? outputDevice.sampleRate : 48_000.0
         self.latencyMetrics = LiveCaptureLatencyMetrics(
             dspLatencySeconds: dspConfiguration.latencySeconds(at: rate),
@@ -323,6 +405,7 @@ private final class MockCoordinatorLiveSession: AudioPassthroughSession, @unchec
         lock.lock()
         _teardownCount += 1
         lock.unlock()
+        onTeardown?()
     }
 }
 
@@ -335,6 +418,8 @@ private final class MockCoordinatorLiveBackend: AudioPassthroughBackend, @unchec
     private var _recordedTransposes: [PitchTranspose] = []
     private var _recordedOutputDeviceSelections: [AudioOutputDeviceSelection] = []
     private var _createdSessions: [MockCoordinatorLiveSession] = []
+    var nextStartError: AudioCaptureError?
+    var onLifecycleEvent: (@Sendable (String) -> Void)?
 
     var dspConfiguration: DSPConfiguration {
         lock.lock()
@@ -408,14 +493,22 @@ private final class MockCoordinatorLiveBackend: AudioPassthroughBackend, @unchec
         outputDeviceSelection: AudioOutputDeviceSelection
     ) throws -> any AudioPassthroughSession {
         lock.lock()
+        if let error = nextStartError {
+            nextStartError = nil
+            lock.unlock()
+            throw error
+        }
         let config = _dspConfiguration
+        let lifecycle = onLifecycleEvent
         _recordedOutputDeviceSelections.append(outputDeviceSelection)
         let session = MockCoordinatorLiveSession(
             outputDevice: AudioOutputDevice(id: 50, uid: "TestOut", name: "TestOut", sampleRate: 48_000),
-            dspConfiguration: config
+            dspConfiguration: config,
+            onTeardown: { lifecycle?("live.teardown") }
         )
         _createdSessions.append(session)
         lock.unlock()
+        lifecycle?("live.start")
         return session
     }
 }

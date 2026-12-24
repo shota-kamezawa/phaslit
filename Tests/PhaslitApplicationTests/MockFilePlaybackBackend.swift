@@ -31,6 +31,8 @@ final class MockFilePlaybackBackend: AudioFilePlaybackBackend, @unchecked Sendab
     private(set) var recordedOutputDeviceSelections: [AudioOutputDeviceSelection] = []
     var nextLoadError: AudioFilePlaybackError?
     var nextPlayError: AudioFilePlaybackError?
+    var nextUpdateDSPConfigurationError: AudioFilePlaybackError?
+    var onLifecycleEvent: (@Sendable (String) -> Void)?
     var metadataToLoad = MockFilePlaybackBackend.makeMetadata()
 
     static func makeMetadata(
@@ -125,6 +127,11 @@ final class MockFilePlaybackBackend: AudioFilePlaybackBackend, @unchecked Sendab
 
     func updateDSPConfiguration(_ configuration: DSPConfiguration) throws {
         lock.lock()
+        if let error = nextUpdateDSPConfigurationError {
+            nextUpdateDSPConfigurationError = nil
+            lock.unlock()
+            throw error
+        }
         currentDSPConfiguration = configuration
         lock.unlock()
     }
@@ -195,7 +202,9 @@ final class MockFilePlaybackBackend: AudioFilePlaybackBackend, @unchecked Sendab
         }
         currentState = .playing(file: file, outputDevice: nil)
         let handler = handler
+        let lifecycle = onLifecycleEvent
         lock.unlock()
+        lifecycle?("file.play")
         handler?(.stateChanged(.playing(file: file, outputDevice: nil)))
     }
 
@@ -284,8 +293,10 @@ final class MockFilePlaybackBackend: AudioFilePlaybackBackend, @unchecked Sendab
     func releasePlaybackResources() {
         lock.lock()
         releaseCount += 1
+        let lifecycle = onLifecycleEvent
         guard let file = currentState.loadedFile else {
             lock.unlock()
+            lifecycle?("file.release")
             return
         }
         let wasStopped: Bool
@@ -297,6 +308,7 @@ final class MockFilePlaybackBackend: AudioFilePlaybackBackend, @unchecked Sendab
         currentState = .stopped(file: file)
         let handler = handler
         lock.unlock()
+        lifecycle?("file.release")
         if !wasStopped {
             handler?(.stateChanged(.stopped(file: file)))
         }

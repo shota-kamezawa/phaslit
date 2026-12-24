@@ -102,6 +102,52 @@ SPEC_SUITES: tuple[FormalSpecSuite, ...] = (
             ),
         ),
     ),
+    FormalSpecSuite(
+        rel_path="specs/quint/AudioInputCoordinator.qnt",
+        test_module="AudioInputCoordinator",
+        source_files=("Sources/Application/PhaslitApplication/AudioInputMode.swift",),
+        simulations=(
+            SimulationCase(
+                name="safety",
+                main_module="AudioInputCoordinator",
+                invariants=(
+                    "NoSimultaneousIO",
+                    "ReleaseBeforeAcquire",
+                    "ModeMatchesActiveIO",
+                    "FileStateConsistency",
+                    "NoResourcesAfterShutdown",
+                    "DSPConfigConsistent",
+                ),
+                max_samples=1000,
+                max_steps=30,
+                expect_violation=None,
+            ),
+            SimulationCase(
+                name="buggy-start-before-release",
+                main_module="AudioInputCoordinatorBuggyStartOrder",
+                invariants=("NoSimultaneousIO",),
+                max_samples=200,
+                max_steps=20,
+                expect_violation="NoSimultaneousIO",
+            ),
+            SimulationCase(
+                name="buggy-skip-dsp-rollback",
+                main_module="AudioInputCoordinatorBuggyNoRollback",
+                invariants=("DSPConfigConsistent",),
+                max_samples=200,
+                max_steps=20,
+                expect_violation="DSPConfigConsistent",
+            ),
+            SimulationCase(
+                name="buggy-shutdown-leak",
+                main_module="AudioInputCoordinatorBuggyShutdown",
+                invariants=("NoResourcesAfterShutdown",),
+                max_samples=200,
+                max_steps=20,
+                expect_violation="NoResourcesAfterShutdown",
+            ),
+        ),
+    ),
 )
 
 
