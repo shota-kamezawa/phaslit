@@ -14,37 +14,51 @@ check_formal = load_script_module("check_formal", "check-formal.py")
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
 
-def _make_fake_suite(rel_path: str = "specs/quint/Demo.qnt") -> tuple[object, ...]:
+def _make_fake_suite(
+    rel_path: str = "specs/quint/Demo.qnt",
+    source_files: tuple[str, ...] = ("Sources/Demo.swift",),
+    simulations: tuple[object, ...] | None = None,
+) -> tuple[object, ...]:
+    default_sims = (
+        check_formal.SimulationCase(
+            name="safety",
+            main_module="Demo",
+            invariants=("InvA", "InvB"),
+            max_samples=50,
+            max_steps=10,
+            expect_violation=None,
+        ),
+        check_formal.SimulationCase(
+            name="buggy",
+            main_module="DemoBuggy",
+            invariants=("InvA",),
+            max_samples=20,
+            max_steps=10,
+            expect_violation="InvA",
+        ),
+    )
     return (
         check_formal.FormalSpecSuite(
             rel_path=rel_path,
             test_module="Demo",
-            simulations=(
-                check_formal.SimulationCase(
-                    name="safety",
-                    main_module="Demo",
-                    invariants=("InvA", "InvB"),
-                    max_samples=50,
-                    max_steps=10,
-                    expect_violation=None,
-                ),
-                check_formal.SimulationCase(
-                    name="buggy",
-                    main_module="DemoBuggy",
-                    invariants=("InvA",),
-                    max_samples=20,
-                    max_steps=10,
-                    expect_violation="InvA",
-                ),
-            ),
+            source_files=source_files,
+            simulations=default_sims if simulations is None else simulations,
         ),
     )
 
 
-def _create_spec_file(root: Path, rel_path: str = "specs/quint/Demo.qnt") -> Path:
+def _create_spec_file(
+    root: Path,
+    rel_path: str = "specs/quint/Demo.qnt",
+    source_files: tuple[str, ...] = ("Sources/Demo.swift",),
+) -> Path:
     path = root / rel_path
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("module Demo {}\n", encoding="utf-8")
+    for src in source_files:
+        src_path = root / src
+        src_path.parent.mkdir(parents=True, exist_ok=True)
+        src_path.write_text("// stub\n", encoding="utf-8")
     return path
 
 
@@ -121,6 +135,65 @@ class BinaryAndRegistryTests(unittest.TestCase):
             msg = err.getvalue()
             self.assertIn("Registered Quint specification not found: specs/quint/Demo.qnt", msg)
             self.assertIn("Unregistered Quint specification found: specs/quint/Extra.qnt", msg)
+
+    def test_empty_and_missing_source_files_fail(self) -> None:
+        scenarios = [
+            ("empty", (), (), "has no source_files: specs/quint/Demo.qnt"),
+            (
+                "missing",
+                ("Sources/Missing.swift",),
+                (),
+                "Registered implementation file not found for specs/quint/Demo.qnt: Sources/Missing.swift",
+            ),
+        ]
+        for label, suite_sources, disk_sources, expected_msg in scenarios:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                _create_spec_file(root, source_files=disk_sources)
+                err = io.StringIO()
+                with redirect_stderr(err):
+                    code = check_formal.main(
+                        ["--quint", "/fake/quint"],
+                        root_dir=root,
+                        suites=_make_fake_suite(source_files=suite_sources),
+                    )
+                self.assertEqual(code, 1)
+                self.assertIn(expected_msg, err.getvalue())
+
+    def test_missing_safety_or_violation_simulation_fails(self) -> None:
+        safety_case = check_formal.SimulationCase(
+            name="safety",
+            main_module="Demo",
+            invariants=("InvA",),
+            max_samples=10,
+            max_steps=5,
+            expect_violation=None,
+        )
+        buggy_case = check_formal.SimulationCase(
+            name="buggy",
+            main_module="DemoBuggy",
+            invariants=("InvA",),
+            max_samples=10,
+            max_steps=5,
+            expect_violation="InvA",
+        )
+        scenarios = [
+            ("no_safety", (buggy_case,), "has no safety simulation: specs/quint/Demo.qnt"),
+            ("no_violation", (safety_case,), "has no bug-injection/refutation simulation: specs/quint/Demo.qnt"),
+        ]
+        for label, sims, expected_msg in scenarios:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                _create_spec_file(root)
+                err = io.StringIO()
+                with redirect_stderr(err):
+                    code = check_formal.main(
+                        ["--quint", "/fake/quint"],
+                        root_dir=root,
+                        suites=_make_fake_suite(simulations=sims),
+                    )
+                self.assertEqual(code, 1)
+                self.assertIn(expected_msg, err.getvalue())
 
 
 class RunnerExecutionTests(unittest.TestCase):

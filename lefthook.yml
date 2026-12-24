@@ -33,6 +33,7 @@ pre-commit:
             glob:
               - "specs/quint/**"
               - "Sources/Audio/PhaslitLiveCapture/LivePipelineSwapSlot.swift"
+              - "Sources/Core/CPhaslitAtomics/phaslit_atomics.c"
               - "scripts/check-formal.py"
             run: mise run check:formal
           - name: lint:actions
