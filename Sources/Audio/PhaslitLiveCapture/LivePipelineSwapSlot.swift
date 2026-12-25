@@ -307,6 +307,10 @@ package struct LiveHandoffMuteState: Sendable {
         isMuted && fadeOutIndex >= fadeOutLength
     }
 
+    internal var remainingFadeOutFrames: Int {
+        max(0, fadeOutLength - fadeOutIndex)
+    }
+
     package init(sampleRate: Double) {
         let validRate =
             (sampleRate.isFinite && sampleRate > 0)

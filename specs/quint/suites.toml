@@ -98,6 +98,9 @@ source_files = [
   "Sources/Audio/PhaslitLiveCapture/ProcessTapAudioEngine.swift",
 ]
 
+[suites.trace]
+swift_test_filter = "LiveHandoffMuteITFReplayTests"
+
 [[suites.cases]]
 name = "safety"
 main_module = "LiveHandoffMute"

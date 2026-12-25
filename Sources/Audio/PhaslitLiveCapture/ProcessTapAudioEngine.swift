@@ -153,6 +153,8 @@ package final class ProcessTapAudioEngine: @unchecked Sendable {
     private let reconfigurationDebounceInterval: TimeInterval
     private let reconfigurationRetryDelay: TimeInterval
     private let maxReconfigurationRetries: Int
+    private let reconfigurationScheduler: (@Sendable (DispatchWorkItem, TimeInterval) -> Void)?
+    private let onWaitForInFlightOperations: (@Sendable () -> Void)?
     private let reconfigurationQueue = DispatchQueue(label: "io.github.shota-kamezawa.phaslit.audio-reconfiguration")
 
     private let stateCondition = NSCondition()
@@ -169,7 +171,7 @@ package final class ProcessTapAudioEngine: @unchecked Sendable {
     private var pendingReconfigurationWorkItem: DispatchWorkItem?
     private var eventHandler: (@Sendable (AudioEngineEvent) -> Void)?
 
-    package init(
+    package convenience init(
         backend: any AudioPassthroughBackend = CoreAudioPassthroughBackend(),
         monitorFactory: (any AudioSessionMonitorFactory)? = nil,
         outputDeviceSelection: AudioOutputDeviceSelection = .systemDefault,
@@ -179,6 +181,32 @@ package final class ProcessTapAudioEngine: @unchecked Sendable {
         currentOutputDeviceProvider: @escaping @Sendable () -> AudioOutputDevice? = {
             try? CoreAudioHAL.defaultOutputDevice()
         }
+    ) {
+        self.init(
+            backend: backend,
+            monitorFactory: monitorFactory,
+            outputDeviceSelection: outputDeviceSelection,
+            reconfigurationDebounceInterval: reconfigurationDebounceInterval,
+            reconfigurationRetryDelay: reconfigurationRetryDelay,
+            maxReconfigurationRetries: maxReconfigurationRetries,
+            currentOutputDeviceProvider: currentOutputDeviceProvider,
+            reconfigurationScheduler: nil,
+            onWaitForInFlightOperations: nil
+        )
+    }
+
+    internal init(
+        backend: any AudioPassthroughBackend = CoreAudioPassthroughBackend(),
+        monitorFactory: (any AudioSessionMonitorFactory)? = nil,
+        outputDeviceSelection: AudioOutputDeviceSelection = .systemDefault,
+        reconfigurationDebounceInterval: TimeInterval = ProcessTapAudioEngine.defaultReconfigurationDebounceInterval,
+        reconfigurationRetryDelay: TimeInterval = ProcessTapAudioEngine.defaultReconfigurationRetryDelay,
+        maxReconfigurationRetries: Int = ProcessTapAudioEngine.defaultMaxReconfigurationRetries,
+        currentOutputDeviceProvider: @escaping @Sendable () -> AudioOutputDevice? = {
+            try? CoreAudioHAL.defaultOutputDevice()
+        },
+        reconfigurationScheduler: (@Sendable (DispatchWorkItem, TimeInterval) -> Void)? = nil,
+        onWaitForInFlightOperations: (@Sendable () -> Void)? = nil
     ) {
         self.backend = backend
         if let monitorFactory {
@@ -193,6 +221,8 @@ package final class ProcessTapAudioEngine: @unchecked Sendable {
         self.reconfigurationRetryDelay = max(0, reconfigurationRetryDelay)
         self.maxReconfigurationRetries = max(0, maxReconfigurationRetries)
         self.currentOutputDeviceProvider = currentOutputDeviceProvider
+        self.reconfigurationScheduler = reconfigurationScheduler
+        self.onWaitForInFlightOperations = onWaitForInFlightOperations
     }
 
     package convenience init(
@@ -242,6 +272,30 @@ package final class ProcessTapAudioEngine: @unchecked Sendable {
         stateCondition.lock()
         defer { stateCondition.unlock() }
         return currentState
+    }
+
+    internal var currentSessionGeneration: UInt64 {
+        stateCondition.lock()
+        defer { stateCondition.unlock() }
+        return sessionGeneration
+    }
+
+    internal var activeSessionTapID: AudioObjectID? {
+        stateCondition.lock()
+        defer { stateCondition.unlock() }
+        return (activeSession as? CoreAudioPassthroughSession)?.activeOwnedTapID
+    }
+
+    internal var activeRetainedTapID: AudioObjectID? {
+        stateCondition.lock()
+        defer { stateCondition.unlock() }
+        return (retainedReusableTap as? CoreAudioProcessTap)?.activeTapID
+    }
+
+    internal var hasActiveSession: Bool {
+        stateCondition.lock()
+        defer { stateCondition.unlock() }
+        return activeSession != nil
     }
 
     /// Active output device selection (defaults to `.systemDefault`).
@@ -439,6 +493,9 @@ package final class ProcessTapAudioEngine: @unchecked Sendable {
         } else {
             stateCondition.lock()
         }
+        if inFlightSessionOperations > 0 {
+            onWaitForInFlightOperations?()
+        }
         while inFlightSessionOperations > 0 {
             stateCondition.wait()
         }
@@ -533,6 +590,9 @@ package final class ProcessTapAudioEngine: @unchecked Sendable {
             finishInFlightSessionOperationLocked()
         } else {
             stateCondition.lock()
+        }
+        if inFlightSessionOperations > 0 {
+            onWaitForInFlightOperations?()
         }
         while inFlightSessionOperations > 0 {
             stateCondition.wait()
@@ -981,6 +1041,10 @@ package final class ProcessTapAudioEngine: @unchecked Sendable {
     }
 
     private func enqueue(workItem: DispatchWorkItem, delay: TimeInterval) {
+        if let reconfigurationScheduler {
+            reconfigurationScheduler(workItem, delay)
+            return
+        }
         if delay <= 0 {
             reconfigurationQueue.async(execute: workItem)
         } else {
