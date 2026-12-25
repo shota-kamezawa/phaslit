@@ -216,7 +216,7 @@ class CheckDocBudgetsTests(unittest.TestCase):
             violations, summaries = arch.check_doc_budgets(tmp)
 
         self.assertEqual(violations, [])
-        self.assertTrue(any("AGENTS.md: 2/80 lines" in s for s in summaries))
+        self.assertTrue(any("AGENTS.md: 2/100 lines" in s for s in summaries))
         self.assertTrue(any("docs/architecture.md: skipped" in s for s in summaries))
 
     def test_detects_missing_required_and_exceeded_budgets(self) -> None:
@@ -226,12 +226,73 @@ class CheckDocBudgetsTests(unittest.TestCase):
         self.assertIn("必須ドキュメントが見つかりません", violations[0])
 
         with tempfile.TemporaryDirectory() as tmp:
-            too_long = "\n".join(["a" * 50] * 85)
+            too_long = "\n".join(["a" * 50] * 105)
             Path(tmp, "AGENTS.md").write_text(too_long, encoding="utf-8")
             violations, _ = arch.check_doc_budgets(tmp)
         self.assertEqual(len(violations), 1)
-        self.assertIn("行数 85 > 上限 80", violations[0])
-        self.assertIn("文字数", violations[0])
+        self.assertIn("行数 105 > 上限 100", violations[0])
+        self.assertIn("文字数 5354 > 上限 4500", violations[0])
+
+    def test_strip_non_prose_excludes_html_comments_and_mermaid_blocks(self) -> None:
+        sample = (
+            "<!--\nmulti-line\nmeta comment\n-->\n"
+            "Intro <!-- one --> and <!-- two --> end.\n"
+            "```mermaid\n"
+            "flowchart TB\n"
+            "    A --> B\n"
+            "```\n"
+            "~~~MERMAID title\n"
+            "graph LR\n"
+            "    X --> Y\n"
+            "~~~\n"
+            "```bash\n"
+            "echo '<!-- keep me -->'\n"
+            "```\n"
+            "Tail\n"
+        )
+        stripped = arch.strip_non_prose_for_char_budget(sample)
+        self.assertNotIn("multi-line", stripped)
+        self.assertNotIn("one", stripped)
+        self.assertNotIn("two", stripped)
+        self.assertNotIn("flowchart", stripped)
+        self.assertNotIn("graph LR", stripped)
+        self.assertIn("Intro  and  end.\n", stripped)
+        self.assertIn("```bash\necho '<!-- keep me -->'\n```\n", stripped)
+        self.assertTrue(stripped.endswith("Tail\n"))
+
+    def test_strip_non_prose_handles_unclosed_comment_and_mermaid_fence(self) -> None:
+        self.assertEqual(arch.strip_non_prose_for_char_budget("Keep <!-- unclosed\nignored\n"), "Keep ")
+        self.assertEqual(
+            arch.strip_non_prose_for_char_budget("Keep\n```mermaid\n    ```\nA --> B\n"),
+            "Keep\n",
+        )
+
+    def test_architecture_doc_counts_prose_only_for_char_budget(self) -> None:
+        large_mermaid = "```mermaid\n" + ("A --> B\n" * 100) + "```\n"
+        large_comment = "<!-- " + ("c" * 5000) + " -->\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "AGENTS.md").write_text("# Agents\n", encoding="utf-8")
+            (root / "docs").mkdir()
+            (root / "docs" / "architecture.md").write_text(
+                large_comment + "# Architecture\nShort prose.\n" + large_mermaid,
+                encoding="utf-8",
+            )
+            violations, summaries = arch.check_doc_budgets(tmp)
+        self.assertEqual(violations, [])
+        self.assertTrue(any("docs/architecture.md: 105/200 lines, 29/8000 chars" in s for s in summaries))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "AGENTS.md").write_text("# Agents\n", encoding="utf-8")
+            (root / "docs").mkdir()
+            (root / "docs" / "architecture.md").write_text(
+                large_comment + "a" * 8001 + "\n",
+                encoding="utf-8",
+            )
+            violations, _ = arch.check_doc_budgets(tmp)
+        self.assertEqual(len(violations), 1)
+        self.assertIn("文字数 8003 > 上限 8000", violations[0])
 
 
 class MainEntrypointTests(unittest.TestCase):

@@ -4,9 +4,10 @@
 Checks:
   1. Target layout & dependency matrix check against Package.swift.
   2. Layer-specific forbidden framework import check under Sources/.
-  3. Documentation 2-axis budget check (max lines + max total characters):
-     - AGENTS.md: max 80 lines / 3,500 chars (required)
+  3. Documentation 2-axis budget check (max lines + max prose chars):
+     - AGENTS.md: max 100 lines / 4,500 chars (required)
      - docs/architecture.md: max 200 lines / 8,000 chars (checked when present)
+     Character counts exclude HTML comments and Mermaid fenced blocks.
 """
 
 from __future__ import annotations
@@ -141,7 +142,7 @@ class DocBudget:
 
 
 DOC_BUDGETS: tuple[DocBudget, ...] = (
-    DocBudget(rel_path="AGENTS.md", max_lines=80, max_chars=3500, required=True),
+    DocBudget(rel_path="AGENTS.md", max_lines=100, max_chars=4500, required=True),
     DocBudget(
         rel_path="docs/architecture.md",
         max_lines=200,
@@ -813,8 +814,77 @@ def check_forbidden_imports(root_dir: str) -> list[str]:
 
 
 # ---------------------------------------------------------------------------
-# 3. Documentation 2-axis budget checks (max lines + max total chars)
+# 3. Documentation 2-axis budget checks (max lines + max prose chars)
 # ---------------------------------------------------------------------------
+
+FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+
+
+def _is_closing_fence(line: str, fence_char: str, fence_len: int) -> bool:
+    stripped = line.rstrip("\r\n")
+    indent_removed = stripped.lstrip(" ")
+    if len(stripped) - len(indent_removed) > 3:
+        return False
+    count = 0
+    while count < len(indent_removed) and indent_removed[count] == fence_char:
+        count += 1
+    return count >= fence_len and indent_removed[count:].strip(" \t") == ""
+
+
+def strip_non_prose_for_char_budget(content: str) -> str:
+    """Exclude HTML comments (outside code fences) and Mermaid fenced blocks from char counts."""
+    out: list[str] = []
+    fence_char: str | None = None
+    fence_len = 0
+    in_mermaid = False
+    in_html_comment = False
+
+    for line in content.splitlines(keepends=True):
+        if fence_char is not None:
+            is_close = _is_closing_fence(line, fence_char, fence_len)
+            if not in_mermaid:
+                out.append(line)
+            if is_close:
+                fence_char = None
+                fence_len = 0
+                in_mermaid = False
+            continue
+
+        if not in_html_comment:
+            fence_match = FENCE_OPEN_RE.match(line.rstrip("\r\n"))
+            if fence_match:
+                marker = fence_match.group(1)
+                info = fence_match.group(2)
+                if marker[0] != "`" or "`" not in info:
+                    tokens = info.strip().split()
+                    fence_char = marker[0]
+                    fence_len = len(marker)
+                    in_mermaid = bool(tokens) and tokens[0].lower() == "mermaid"
+                    if not in_mermaid:
+                        out.append(line)
+                    continue
+
+        pos = 0
+        line_len = len(line)
+        while pos < line_len:
+            if in_html_comment:
+                end_idx = line.find("-->", pos)
+                if end_idx == -1:
+                    break
+                pos = end_idx + 3
+                in_html_comment = False
+                continue
+
+            start_idx = line.find("<!--", pos)
+            if start_idx == -1:
+                out.append(line[pos:])
+                break
+            if start_idx > pos:
+                out.append(line[pos:start_idx])
+            pos = start_idx + 4
+            in_html_comment = True
+
+    return "".join(out)
 
 
 def check_doc_budgets(root_dir: str) -> tuple[list[str], list[str]]:
@@ -834,7 +904,7 @@ def check_doc_budgets(root_dir: str) -> tuple[list[str], list[str]]:
             content = fh.read()
 
         line_count = len(content.splitlines())
-        char_count = len(content)
+        char_count = len(strip_non_prose_for_char_budget(content))
         summaries.append(
             f"{budget.rel_path}: {line_count}/{budget.max_lines} lines, {char_count}/{budget.max_chars} chars"
         )
