@@ -16,6 +16,7 @@
 //   3. ReusableProcessTap（CoreAudioProcessTap）の二重破棄なし（NoDoubleDestroyTap）
 //   4. 停止・リトライ終了・deinit 時のタップリークなし＝ミュート取り残しなし（NoTapLeakWhenStopped）
 //   5. 無音化フラグ整合性とタップ所有権の単一性（HandoffMuteConsistency / TapOwnershipConsistency）
+//   6. 単一アクティブセッション / SPSC 前提（SingleActiveProducer）
 
 module LiveHandoffMuteBase {
   const MAX_TAPS: int
@@ -28,6 +29,7 @@ module LiveHandoffMuteBase {
   const BUGGY_DESTROY_TAP_ON_HANDOFF: bool
   const BUGGY_STALE_RETAINED_TAP: bool
   const BUGGY_DOUBLE_DESTROY_TAP: bool
+  const BUGGY_NO_LIFECYCLE_SYNC: bool
 
   pure val STATE_STOPPED = "stopped"
   pure val STATE_RUNNING = "running"
@@ -41,6 +43,11 @@ module LiveHandoffMuteBase {
   pure val WORKER_HANDOFF_WAITING = "handoffWaiting"
   pure val WORKER_READY_TO_TEARDOWN = "readyToTeardown"
   pure val WORKER_STARTING_SESSION = "startingSession"
+
+  pure val CALLER_IDLE = "idle"
+  pure val CALLER_STOPPING = "stopping"
+  pure val CALLER_STARTING_A = "startingA"
+  pure val CALLER_STARTING_B = "startingB"
 
   pure val EXIT_NONE = "none"
   pure val EXIT_SILENT = "silent"
@@ -66,6 +73,9 @@ module LiveHandoffMuteBase {
   var workerTap: int
   var workerAggAlive: bool
 
+  // 制御スレッドの同期待機状態（stop() / start(source:)）
+  var callerOp: str
+
   // 音声スレッド側 LiveHandoffMuteState / AtomicHandoffMuteFlag 状態
   var lastOutputNonZero: bool
   var muteFlagArmed: bool
@@ -85,13 +95,17 @@ module LiveHandoffMuteBase {
   var tapReuseFallbackLost: bool
 
   // scheduleReconfiguration の抜去処理が teardownAndDetachReusableTap() を呼んでいる間（ロック外）に
-  // 退避されている Tap と、その時点の世代（0 = 退避なし）
+  // 退避されている Tap・世代（0 = 退避なし）・Aggregate Device 生存フラグ
   var disconnectTap: int
   var disconnectGen: int
+  var disconnectAggAlive: bool
 
   // 安全性違反ラッチ
   var prematureAggregateDestroy: bool
   var doubleDestroyedTap: bool
+
+  pure def hasInFlightSessionOp(wPhase: str, dAggAlive: bool): bool =
+    wPhase != WORKER_IDLE or dAggAlive
 
   pure def tapIsValid(validMap: int -> bool, tapId: int): bool =
     tapId != 0 and validMap.keys().contains(tapId) and validMap.get(tapId)
@@ -130,6 +144,7 @@ module LiveHandoffMuteBase {
     workerAttempt' = 0,
     workerTap' = 0,
     workerAggAlive' = false,
+    callerOp' = CALLER_IDLE,
     lastOutputNonZero' = true,
     muteFlagArmed' = false,
     muteStateMuted' = false,
@@ -143,13 +158,16 @@ module LiveHandoffMuteBase {
     tapReuseFallbackLost' = false,
     disconnectTap' = 0,
     disconnectGen' = 0,
+    disconnectAggAlive' = false,
     prematureAggregateDestroy' = false,
     doubleDestroyedTap' = false,
   }
 
-  // ProcessTapAudioEngine.start(source:) 成功（初回起動およびソース切替）
+  // ProcessTapAudioEngine.start(source:) 成功（高速パス／バグ注入パス）
   action startSessionForSource(source: int): bool = all {
     not(isDeinitialized),
+    callerOp == CALLER_IDLE,
+    BUGGY_NO_LIFECYCLE_SYNC or not(hasInFlightSessionOp(workerPhase, disconnectAggAlive)),
     source.in(Set(1, 2)),
     nextTapId <= MAX_TAPS,
     val detachedTaps = Set(engineTap, retainedTap).exclude(Set(0))
@@ -172,6 +190,7 @@ module LiveHandoffMuteBase {
       workerAttempt' = workerAttempt,
       workerTap' = workerTap,
       workerAggAlive' = workerAggAlive,
+      callerOp' = callerOp,
       lastOutputNonZero' = lastOutputNonZero,
       muteFlagArmed' = muteFlagArmed,
       muteStateMuted' = muteStateMuted,
@@ -185,6 +204,7 @@ module LiveHandoffMuteBase {
       tapReuseFallbackLost' = false,
       disconnectTap' = disconnectTap,
       disconnectGen' = disconnectGen,
+      disconnectAggAlive' = disconnectAggAlive,
       prematureAggregateDestroy' = prematureAggregateDestroy,
       doubleDestroyedTap' =
         (doubleDestroyedTap or wouldDoubleDestroy(toDestroy, aliveTaps, destroyedTaps)),
@@ -194,9 +214,11 @@ module LiveHandoffMuteBase {
   action startSourceA = startSessionForSource(1)
   action startSourceB = startSessionForSource(2)
 
-  // ProcessTapAudioEngine.start(source:) 失敗（既存リソース破棄後に起動失敗）
+  // ProcessTapAudioEngine.start(source:) 失敗（高速パス／バグ注入パス）
   action startSessionFailure = all {
     not(isDeinitialized),
+    callerOp == CALLER_IDLE,
+    BUGGY_NO_LIFECYCLE_SYNC or not(hasInFlightSessionOp(workerPhase, disconnectAggAlive)),
     val detachedTaps = Set(engineTap, retainedTap).exclude(Set(0))
     val toDestroy = destroySetFor(tapHandleValid, detachedTaps)
     all {
@@ -215,6 +237,7 @@ module LiveHandoffMuteBase {
       workerAttempt' = workerAttempt,
       workerTap' = workerTap,
       workerAggAlive' = workerAggAlive,
+      callerOp' = callerOp,
       lastOutputNonZero' = lastOutputNonZero,
       muteFlagArmed' = muteFlagArmed,
       muteStateMuted' = muteStateMuted,
@@ -228,15 +251,18 @@ module LiveHandoffMuteBase {
       tapReuseFallbackLost' = false,
       disconnectTap' = disconnectTap,
       disconnectGen' = disconnectGen,
+      disconnectAggAlive' = disconnectAggAlive,
       prematureAggregateDestroy' = prematureAggregateDestroy,
       doubleDestroyedTap' =
         (doubleDestroyedTap or wouldDoubleDestroy(toDestroy, aliveTaps, destroyedTaps)),
     },
   }
 
-  // ProcessTapAudioEngine.stop() および targetProcessTerminated
+  // ProcessTapAudioEngine.stop() および targetProcessTerminated（高速パス／バグ注入パス）
   action stopEngine = all {
     not(isDeinitialized),
+    callerOp == CALLER_IDLE,
+    BUGGY_NO_LIFECYCLE_SYNC or not(hasInFlightSessionOp(workerPhase, disconnectAggAlive)),
     val detachedTaps = Set(engineTap, retainedTap).exclude(Set(0))
     val toDestroy = destroySetFor(tapHandleValid, detachedTaps)
     all {
@@ -255,6 +281,7 @@ module LiveHandoffMuteBase {
       workerAttempt' = workerAttempt,
       workerTap' = workerTap,
       workerAggAlive' = workerAggAlive,
+      callerOp' = callerOp,
       lastOutputNonZero' = lastOutputNonZero,
       muteFlagArmed' = muteFlagArmed,
       muteStateMuted' = muteStateMuted,
@@ -268,17 +295,233 @@ module LiveHandoffMuteBase {
       tapReuseFallbackLost' = false,
       disconnectTap' = disconnectTap,
       disconnectGen' = disconnectGen,
+      disconnectAggAlive' = disconnectAggAlive,
       prematureAggregateDestroy' = prematureAggregateDestroy,
       doubleDestroyedTap' =
         (doubleDestroyedTap or wouldDoubleDestroy(toDestroy, aliveTaps, destroyedTaps)),
     },
+  }
+
+  // 進行中ワーカー／抜去破棄ありの start(source:) 前半: 世代を進めて旧セッションをキャンセルし待機へ入る。
+  action beginStartSessionForSource(source: int): bool = all {
+    not(isDeinitialized),
+    not(BUGGY_NO_LIFECYCLE_SYNC),
+    callerOp == CALLER_IDLE,
+    hasInFlightSessionOp(workerPhase, disconnectAggAlive),
+    source.in(Set(1, 2)),
+    val detachedTaps = Set(engineTap, retainedTap).exclude(Set(0))
+    val toDestroy = destroySetFor(tapHandleValid, detachedTaps)
+    all {
+      engineState' = STATE_STOPPED,
+      isDeinitialized' = isDeinitialized,
+      sessionGen' = sessionGen + 1,
+      activeSource' = 0,
+      reconfigReason' = REASON_NONE,
+      reconfigAttempt' = 0,
+      engineTap' = 0,
+      engineAggAlive' = false,
+      retainedTap' = 0,
+      workerPhase' = workerPhase,
+      workerGen' = workerGen,
+      workerSource' = workerSource,
+      workerAttempt' = workerAttempt,
+      workerTap' = workerTap,
+      workerAggAlive' = workerAggAlive,
+      callerOp' = if (source == 1) CALLER_STARTING_A else CALLER_STARTING_B,
+      lastOutputNonZero' = lastOutputNonZero,
+      muteFlagArmed' = muteFlagArmed,
+      muteStateMuted' = muteStateMuted,
+      fadeRemaining' = fadeRemaining,
+      muteSilentFlag' = muteSilentFlag,
+      waitExitReason' = waitExitReason,
+      nextTapId' = nextTapId,
+      aliveTaps' = aliveTaps.exclude(toDestroy),
+      destroyedTaps' = destroyedTaps.union(toDestroy),
+      tapHandleValid' = markHandlesInvalid(tapHandleValid, detachedTaps),
+      tapReuseFallbackLost' = false,
+      disconnectTap' = disconnectTap,
+      disconnectGen' = disconnectGen,
+      disconnectAggAlive' = disconnectAggAlive,
+      prematureAggregateDestroy' = prematureAggregateDestroy,
+      doubleDestroyedTap' =
+        (doubleDestroyedTap or wouldDoubleDestroy(toDestroy, aliveTaps, destroyedTaps)),
+    },
+  }
+
+  action beginStartSourceA = beginStartSessionForSource(1)
+  action beginStartSourceB = beginStartSessionForSource(2)
+
+  // 進行中ワーカー／抜去破棄ありの stop() 前半: 世代を進めて旧セッションをキャンセルし待機へ入る。
+  action beginStopEngine = all {
+    not(isDeinitialized),
+    not(BUGGY_NO_LIFECYCLE_SYNC),
+    callerOp == CALLER_IDLE,
+    hasInFlightSessionOp(workerPhase, disconnectAggAlive),
+    val detachedTaps = Set(engineTap, retainedTap).exclude(Set(0))
+    val toDestroy = destroySetFor(tapHandleValid, detachedTaps)
+    all {
+      engineState' = STATE_STOPPED,
+      isDeinitialized' = isDeinitialized,
+      sessionGen' = sessionGen + 1,
+      activeSource' = 0,
+      reconfigReason' = REASON_NONE,
+      reconfigAttempt' = 0,
+      engineTap' = 0,
+      engineAggAlive' = false,
+      retainedTap' = 0,
+      workerPhase' = workerPhase,
+      workerGen' = workerGen,
+      workerSource' = workerSource,
+      workerAttempt' = workerAttempt,
+      workerTap' = workerTap,
+      workerAggAlive' = workerAggAlive,
+      callerOp' = CALLER_STOPPING,
+      lastOutputNonZero' = lastOutputNonZero,
+      muteFlagArmed' = muteFlagArmed,
+      muteStateMuted' = muteStateMuted,
+      fadeRemaining' = fadeRemaining,
+      muteSilentFlag' = muteSilentFlag,
+      waitExitReason' = waitExitReason,
+      nextTapId' = nextTapId,
+      aliveTaps' = aliveTaps.exclude(toDestroy),
+      destroyedTaps' = destroyedTaps.union(toDestroy),
+      tapHandleValid' = markHandlesInvalid(tapHandleValid, detachedTaps),
+      tapReuseFallbackLost' = false,
+      disconnectTap' = disconnectTap,
+      disconnectGen' = disconnectGen,
+      disconnectAggAlive' = disconnectAggAlive,
+      prematureAggregateDestroy' = prematureAggregateDestroy,
+      doubleDestroyedTap' =
+        (doubleDestroyedTap or wouldDoubleDestroy(toDestroy, aliveTaps, destroyedTaps)),
+    },
+  }
+
+  // 待機中 stop() の完了（全進行中ワーカー・抜去破棄が終了済み）。
+  action finishStopEngine = all {
+    callerOp == CALLER_STOPPING,
+    not(hasInFlightSessionOp(workerPhase, disconnectAggAlive)),
+    engineState' = engineState,
+    isDeinitialized' = isDeinitialized,
+    sessionGen' = sessionGen,
+    activeSource' = activeSource,
+    reconfigReason' = reconfigReason,
+    reconfigAttempt' = reconfigAttempt,
+    engineTap' = engineTap,
+    engineAggAlive' = engineAggAlive,
+    retainedTap' = retainedTap,
+    workerPhase' = workerPhase,
+    workerGen' = workerGen,
+    workerSource' = workerSource,
+    workerAttempt' = workerAttempt,
+    workerTap' = workerTap,
+    workerAggAlive' = workerAggAlive,
+    callerOp' = CALLER_IDLE,
+    lastOutputNonZero' = lastOutputNonZero,
+    muteFlagArmed' = muteFlagArmed,
+    muteStateMuted' = muteStateMuted,
+    fadeRemaining' = fadeRemaining,
+    muteSilentFlag' = muteSilentFlag,
+    waitExitReason' = waitExitReason,
+    nextTapId' = nextTapId,
+    aliveTaps' = aliveTaps,
+    destroyedTaps' = destroyedTaps,
+    tapHandleValid' = tapHandleValid,
+    tapReuseFallbackLost' = tapReuseFallbackLost,
+    disconnectTap' = disconnectTap,
+    disconnectGen' = disconnectGen,
+    disconnectAggAlive' = disconnectAggAlive,
+    prematureAggregateDestroy' = prematureAggregateDestroy,
+    doubleDestroyedTap' = doubleDestroyedTap,
+  }
+
+  // 待機中 start(source:) の成功完了（全進行中ワーカー・抜去破棄の終了後に新セッションを開始）。
+  action finishStartSessionSuccess = all {
+    callerOp.in(Set(CALLER_STARTING_A, CALLER_STARTING_B)),
+    not(hasInFlightSessionOp(workerPhase, disconnectAggAlive)),
+    nextTapId <= MAX_TAPS,
+    val newTap = nextTapId
+    val targetSource = if (callerOp == CALLER_STARTING_A) 1 else 2
+    all {
+      engineState' = STATE_RUNNING,
+      isDeinitialized' = isDeinitialized,
+      sessionGen' = sessionGen,
+      activeSource' = targetSource,
+      reconfigReason' = REASON_NONE,
+      reconfigAttempt' = 0,
+      engineTap' = newTap,
+      engineAggAlive' = true,
+      retainedTap' = 0,
+      workerPhase' = workerPhase,
+      workerGen' = workerGen,
+      workerSource' = workerSource,
+      workerAttempt' = workerAttempt,
+      workerTap' = workerTap,
+      workerAggAlive' = workerAggAlive,
+      callerOp' = CALLER_IDLE,
+      lastOutputNonZero' = lastOutputNonZero,
+      muteFlagArmed' = muteFlagArmed,
+      muteStateMuted' = muteStateMuted,
+      fadeRemaining' = fadeRemaining,
+      muteSilentFlag' = muteSilentFlag,
+      waitExitReason' = waitExitReason,
+      nextTapId' = nextTapId + 1,
+      aliveTaps' = aliveTaps.union(Set(newTap)),
+      destroyedTaps' = destroyedTaps,
+      tapHandleValid' = tapHandleValid.put(newTap, true),
+      tapReuseFallbackLost' = false,
+      disconnectTap' = disconnectTap,
+      disconnectGen' = disconnectGen,
+      disconnectAggAlive' = disconnectAggAlive,
+      prematureAggregateDestroy' = prematureAggregateDestroy,
+      doubleDestroyedTap' = doubleDestroyedTap,
+    },
+  }
+
+  // 待機中 start(source:) の失敗完了。
+  action finishStartSessionFailure = all {
+    callerOp.in(Set(CALLER_STARTING_A, CALLER_STARTING_B)),
+    not(hasInFlightSessionOp(workerPhase, disconnectAggAlive)),
+    engineState' = STATE_STOPPED,
+    isDeinitialized' = isDeinitialized,
+    sessionGen' = sessionGen,
+    activeSource' = 0,
+    reconfigReason' = REASON_NONE,
+    reconfigAttempt' = 0,
+    engineTap' = 0,
+    engineAggAlive' = false,
+    retainedTap' = 0,
+    workerPhase' = workerPhase,
+    workerGen' = workerGen,
+    workerSource' = workerSource,
+    workerAttempt' = workerAttempt,
+    workerTap' = workerTap,
+    workerAggAlive' = workerAggAlive,
+    callerOp' = CALLER_IDLE,
+    lastOutputNonZero' = lastOutputNonZero,
+    muteFlagArmed' = muteFlagArmed,
+    muteStateMuted' = muteStateMuted,
+    fadeRemaining' = fadeRemaining,
+    muteSilentFlag' = muteSilentFlag,
+    waitExitReason' = waitExitReason,
+    nextTapId' = nextTapId,
+    aliveTaps' = aliveTaps,
+    destroyedTaps' = destroyedTaps,
+    tapHandleValid' = tapHandleValid,
+    tapReuseFallbackLost' = false,
+    disconnectTap' = disconnectTap,
+    disconnectGen' = disconnectGen,
+    disconnectAggAlive' = disconnectAggAlive,
+    prematureAggregateDestroy' = prematureAggregateDestroy,
+    doubleDestroyedTap' = doubleDestroyedTap,
   }
 
   // ProcessTapAudioEngine.deinit（実行中ワークアイテムがない状態での解放）
   action deinitEngine = all {
     not(isDeinitialized),
+    callerOp == CALLER_IDLE,
     workerPhase == WORKER_IDLE,
     disconnectTap == 0,
+    not(disconnectAggAlive),
     val detachedTaps = Set(engineTap, retainedTap).exclude(Set(0))
     val toDestroy = destroySetFor(tapHandleValid, detachedTaps)
     all {
@@ -297,6 +540,7 @@ module LiveHandoffMuteBase {
       workerAttempt' = workerAttempt,
       workerTap' = workerTap,
       workerAggAlive' = workerAggAlive,
+      callerOp' = callerOp,
       lastOutputNonZero' = lastOutputNonZero,
       muteFlagArmed' = muteFlagArmed,
       muteStateMuted' = muteStateMuted,
@@ -310,6 +554,7 @@ module LiveHandoffMuteBase {
       tapReuseFallbackLost' = false,
       disconnectTap' = disconnectTap,
       disconnectGen' = disconnectGen,
+      disconnectAggAlive' = disconnectAggAlive,
       prematureAggregateDestroy' = prematureAggregateDestroy,
       doubleDestroyedTap' =
         (doubleDestroyedTap or wouldDoubleDestroy(toDestroy, aliveTaps, destroyedTaps)),
@@ -335,6 +580,7 @@ module LiveHandoffMuteBase {
     workerAttempt' = workerAttempt,
     workerTap' = workerTap,
     workerAggAlive' = workerAggAlive,
+    callerOp' = callerOp,
     lastOutputNonZero' = lastOutputNonZero,
     muteFlagArmed' = muteFlagArmed,
     muteStateMuted' = muteStateMuted,
@@ -348,6 +594,7 @@ module LiveHandoffMuteBase {
     tapReuseFallbackLost' = tapReuseFallbackLost,
     disconnectTap' = disconnectTap,
     disconnectGen' = disconnectGen,
+    disconnectAggAlive' = disconnectAggAlive,
     prematureAggregateDestroy' = prematureAggregateDestroy,
     doubleDestroyedTap' = doubleDestroyedTap,
   }
@@ -356,9 +603,11 @@ module LiveHandoffMuteBase {
   // Aggregate Device の即時破棄対象として Tap を退避する）
   action beginOutputDisconnect = all {
     not(isDeinitialized),
+    callerOp == CALLER_IDLE,
     engineState.in(Set(STATE_RUNNING, STATE_RECONFIGURING)),
     engineAggAlive,
     disconnectTap == 0,
+    not(disconnectAggAlive),
     engineState' = STATE_RECONFIGURING,
     isDeinitialized' = isDeinitialized,
     sessionGen' = sessionGen,
@@ -374,6 +623,7 @@ module LiveHandoffMuteBase {
     workerAttempt' = workerAttempt,
     workerTap' = workerTap,
     workerAggAlive' = workerAggAlive,
+    callerOp' = callerOp,
     lastOutputNonZero' = lastOutputNonZero,
     muteFlagArmed' = muteFlagArmed,
     muteStateMuted' = muteStateMuted,
@@ -387,6 +637,7 @@ module LiveHandoffMuteBase {
     tapReuseFallbackLost' = tapReuseFallbackLost,
     disconnectTap' = engineTap,
     disconnectGen' = sessionGen,
+    disconnectAggAlive' = true,
     prematureAggregateDestroy' = prematureAggregateDestroy,
     doubleDestroyedTap' = doubleDestroyedTap,
   }
@@ -422,6 +673,7 @@ module LiveHandoffMuteBase {
       workerAttempt' = workerAttempt,
       workerTap' = workerTap,
       workerAggAlive' = workerAggAlive,
+      callerOp' = callerOp,
       lastOutputNonZero' = lastOutputNonZero,
       muteFlagArmed' = muteFlagArmed,
       muteStateMuted' = muteStateMuted,
@@ -435,6 +687,7 @@ module LiveHandoffMuteBase {
       tapReuseFallbackLost' = if (retain) false else tapReuseFallbackLost,
       disconnectTap' = 0,
       disconnectGen' = 0,
+      disconnectAggAlive' = false,
       prematureAggregateDestroy' = prematureAggregateDestroy,
       doubleDestroyedTap' =
         (doubleDestroyedTap or wouldDoubleDestroy(toDestroy, aliveTaps, destroyedTaps)),
@@ -464,6 +717,7 @@ module LiveHandoffMuteBase {
       workerAttempt' = reconfigAttempt,
       workerTap' = engineTap,
       workerAggAlive' = true,
+      callerOp' = callerOp,
       lastOutputNonZero' = nonZeroStream,
       muteFlagArmed' = true,
       muteStateMuted' = false,
@@ -477,6 +731,7 @@ module LiveHandoffMuteBase {
       tapReuseFallbackLost' = tapReuseFallbackLost,
       disconnectTap' = disconnectTap,
       disconnectGen' = disconnectGen,
+      disconnectAggAlive' = disconnectAggAlive,
       prematureAggregateDestroy' = prematureAggregateDestroy,
       doubleDestroyedTap' =
         (doubleDestroyedTap or wouldDoubleDestroy(toDestroy, aliveTaps, destroyedTaps)),
@@ -491,6 +746,7 @@ module LiveHandoffMuteBase {
     workerPhase == WORKER_IDLE,
     engineState == STATE_RECONFIGURING,
     not(engineAggAlive),
+    if (BUGGY_NO_LIFECYCLE_SYNC) true else not(disconnectAggAlive),
     engineState' = engineState,
     isDeinitialized' = isDeinitialized,
     sessionGen' = sessionGen,
@@ -506,6 +762,7 @@ module LiveHandoffMuteBase {
     workerAttempt' = reconfigAttempt,
     workerTap' = retainedTap,
     workerAggAlive' = false,
+    callerOp' = callerOp,
     lastOutputNonZero' = lastOutputNonZero,
     muteFlagArmed' = false,
     muteStateMuted' = false,
@@ -519,6 +776,7 @@ module LiveHandoffMuteBase {
     tapReuseFallbackLost' = tapReuseFallbackLost,
     disconnectTap' = disconnectTap,
     disconnectGen' = disconnectGen,
+    disconnectAggAlive' = disconnectAggAlive,
     prematureAggregateDestroy' = prematureAggregateDestroy,
     doubleDestroyedTap' = doubleDestroyedTap,
   }
@@ -554,6 +812,7 @@ module LiveHandoffMuteBase {
       workerAttempt' = workerAttempt,
       workerTap' = workerTap,
       workerAggAlive' = workerAggAlive,
+      callerOp' = callerOp,
       lastOutputNonZero' = lastOutputNonZero,
       muteFlagArmed' = muteFlagArmed,
       muteStateMuted' = mutedAfterArm,
@@ -567,6 +826,7 @@ module LiveHandoffMuteBase {
       tapReuseFallbackLost' = tapReuseFallbackLost,
       disconnectTap' = disconnectTap,
       disconnectGen' = disconnectGen,
+      disconnectAggAlive' = disconnectAggAlive,
       prematureAggregateDestroy' = prematureAggregateDestroy,
       doubleDestroyedTap' = doubleDestroyedTap,
     },
@@ -591,6 +851,7 @@ module LiveHandoffMuteBase {
     workerAttempt' = workerAttempt,
     workerTap' = workerTap,
     workerAggAlive' = workerAggAlive,
+    callerOp' = callerOp,
     lastOutputNonZero' = lastOutputNonZero,
     muteFlagArmed' = muteFlagArmed,
     muteStateMuted' = muteStateMuted,
@@ -604,6 +865,7 @@ module LiveHandoffMuteBase {
     tapReuseFallbackLost' = tapReuseFallbackLost,
     disconnectTap' = disconnectTap,
     disconnectGen' = disconnectGen,
+    disconnectAggAlive' = disconnectAggAlive,
     prematureAggregateDestroy' = prematureAggregateDestroy,
     doubleDestroyedTap' = doubleDestroyedTap,
   }
@@ -626,6 +888,7 @@ module LiveHandoffMuteBase {
     workerAttempt' = workerAttempt,
     workerTap' = workerTap,
     workerAggAlive' = workerAggAlive,
+    callerOp' = callerOp,
     lastOutputNonZero' = lastOutputNonZero,
     muteFlagArmed' = muteFlagArmed,
     muteStateMuted' = muteStateMuted,
@@ -639,6 +902,7 @@ module LiveHandoffMuteBase {
     tapReuseFallbackLost' = tapReuseFallbackLost,
     disconnectTap' = disconnectTap,
     disconnectGen' = disconnectGen,
+    disconnectAggAlive' = disconnectAggAlive,
     prematureAggregateDestroy' = prematureAggregateDestroy,
     doubleDestroyedTap' = doubleDestroyedTap,
   }
@@ -661,6 +925,7 @@ module LiveHandoffMuteBase {
     workerAttempt' = workerAttempt,
     workerTap' = workerTap,
     workerAggAlive' = workerAggAlive,
+    callerOp' = callerOp,
     lastOutputNonZero' = lastOutputNonZero,
     muteFlagArmed' = muteFlagArmed,
     muteStateMuted' = muteStateMuted,
@@ -674,6 +939,7 @@ module LiveHandoffMuteBase {
     tapReuseFallbackLost' = tapReuseFallbackLost,
     disconnectTap' = disconnectTap,
     disconnectGen' = disconnectGen,
+    disconnectAggAlive' = disconnectAggAlive,
     prematureAggregateDestroy' = prematureAggregateDestroy,
     doubleDestroyedTap' = doubleDestroyedTap,
   }
@@ -705,6 +971,7 @@ module LiveHandoffMuteBase {
       workerAttempt' = workerAttempt,
       workerTap' = if (shouldDestroyTap) 0 else workerTap,
       workerAggAlive' = false,
+      callerOp' = callerOp,
       lastOutputNonZero' = lastOutputNonZero,
       muteFlagArmed' = false,
       muteStateMuted' = false,
@@ -718,6 +985,7 @@ module LiveHandoffMuteBase {
       tapReuseFallbackLost' = tapReuseFallbackLost,
       disconnectTap' = disconnectTap,
       disconnectGen' = disconnectGen,
+      disconnectAggAlive' = disconnectAggAlive,
       prematureAggregateDestroy' = (prematureAggregateDestroy or premature),
       doubleDestroyedTap' =
         (doubleDestroyedTap or wouldDoubleDestroy(toDestroy, aliveTaps, destroyedTaps)),
@@ -753,6 +1021,7 @@ module LiveHandoffMuteBase {
       workerAttempt' = workerAttempt,
       workerTap' = 0,
       workerAggAlive' = false,
+      callerOp' = callerOp,
       lastOutputNonZero' = lastOutputNonZero,
       muteFlagArmed' = muteFlagArmed,
       muteStateMuted' = muteStateMuted,
@@ -766,6 +1035,7 @@ module LiveHandoffMuteBase {
       tapReuseFallbackLost' = false,
       disconnectTap' = disconnectTap,
       disconnectGen' = disconnectGen,
+      disconnectAggAlive' = disconnectAggAlive,
       prematureAggregateDestroy' = prematureAggregateDestroy,
       doubleDestroyedTap' =
         (doubleDestroyedTap or wouldDoubleDestroy(toDestroy, aliveTaps, destroyedTaps)),
@@ -802,6 +1072,7 @@ module LiveHandoffMuteBase {
       workerAttempt' = workerAttempt,
       workerTap' = 0,
       workerAggAlive' = false,
+      callerOp' = callerOp,
       lastOutputNonZero' = lastOutputNonZero,
       muteFlagArmed' = muteFlagArmed,
       muteStateMuted' = muteStateMuted,
@@ -817,6 +1088,7 @@ module LiveHandoffMuteBase {
       tapReuseFallbackLost' = if (currentGenMatch) false else tapReuseFallbackLost,
       disconnectTap' = disconnectTap,
       disconnectGen' = disconnectGen,
+      disconnectAggAlive' = disconnectAggAlive,
       prematureAggregateDestroy' = prematureAggregateDestroy,
       doubleDestroyedTap' =
         (doubleDestroyedTap or wouldDoubleDestroy(destroyOld.union(destroyStale), aliveTaps, destroyedTaps)),
@@ -850,6 +1122,7 @@ module LiveHandoffMuteBase {
       workerAttempt' = workerAttempt,
       workerTap' = 0,
       workerAggAlive' = false,
+      callerOp' = callerOp,
       lastOutputNonZero' = lastOutputNonZero,
       muteFlagArmed' = muteFlagArmed,
       muteStateMuted' = muteStateMuted,
@@ -863,6 +1136,7 @@ module LiveHandoffMuteBase {
       tapReuseFallbackLost' = (currentGenMatch or tapReuseFallbackLost),
       disconnectTap' = disconnectTap,
       disconnectGen' = disconnectGen,
+      disconnectAggAlive' = disconnectAggAlive,
       prematureAggregateDestroy' = prematureAggregateDestroy,
       doubleDestroyedTap' =
         (doubleDestroyedTap or wouldDoubleDestroy(toDestroy, aliveTaps, destroyedTaps)),
@@ -896,6 +1170,7 @@ module LiveHandoffMuteBase {
       workerAttempt' = workerAttempt,
       workerTap' = 0,
       workerAggAlive' = false,
+      callerOp' = callerOp,
       lastOutputNonZero' = lastOutputNonZero,
       muteFlagArmed' = muteFlagArmed,
       muteStateMuted' = muteStateMuted,
@@ -909,6 +1184,7 @@ module LiveHandoffMuteBase {
       tapReuseFallbackLost' = tapReuseFallbackLost,
       disconnectTap' = disconnectTap,
       disconnectGen' = disconnectGen,
+      disconnectAggAlive' = disconnectAggAlive,
       prematureAggregateDestroy' = prematureAggregateDestroy,
       doubleDestroyedTap' =
         (doubleDestroyedTap or wouldDoubleDestroy(toDestroy, aliveTaps, destroyedTaps)),
@@ -952,6 +1228,7 @@ module LiveHandoffMuteBase {
       workerAttempt' = workerAttempt,
       workerTap' = 0,
       workerAggAlive' = false,
+      callerOp' = callerOp,
       lastOutputNonZero' = lastOutputNonZero,
       muteFlagArmed' = muteFlagArmed,
       muteStateMuted' = muteStateMuted,
@@ -965,6 +1242,7 @@ module LiveHandoffMuteBase {
       tapReuseFallbackLost' = if (currentGenMatch) false else tapReuseFallbackLost,
       disconnectTap' = disconnectTap,
       disconnectGen' = disconnectGen,
+      disconnectAggAlive' = disconnectAggAlive,
       prematureAggregateDestroy' = prematureAggregateDestroy,
       doubleDestroyedTap' = (doubleDestroyedTap or doubleOnFirst or doubleOnSecond or doubleOnEngine),
     },
@@ -998,6 +1276,7 @@ module LiveHandoffMuteBase {
       workerAttempt' = workerAttempt,
       workerTap' = 0,
       workerAggAlive' = false,
+      callerOp' = callerOp,
       lastOutputNonZero' = lastOutputNonZero,
       muteFlagArmed' = muteFlagArmed,
       muteStateMuted' = muteStateMuted,
@@ -1011,6 +1290,7 @@ module LiveHandoffMuteBase {
       tapReuseFallbackLost' = if (currentGenMatch) false else tapReuseFallbackLost,
       disconnectTap' = disconnectTap,
       disconnectGen' = disconnectGen,
+      disconnectAggAlive' = disconnectAggAlive,
       prematureAggregateDestroy' = prematureAggregateDestroy,
       doubleDestroyedTap' =
         (doubleDestroyedTap or wouldDoubleDestroy(toDestroy, aliveTaps, destroyedTaps)),
@@ -1024,6 +1304,12 @@ module LiveHandoffMuteBase {
       startSourceB,
       startSessionFailure,
       stopEngine,
+      beginStartSourceA,
+      beginStartSourceB,
+      beginStopEngine,
+      finishStopEngine,
+      finishStartSessionSuccess,
+      finishStartSessionFailure,
       deinitEngine,
       scheduleOutputSwitch,
       beginOutputDisconnect,
@@ -1105,6 +1391,16 @@ module LiveHandoffMuteBase {
     not(engineAggAlive and retainedTap != 0),
     tapReuseFallbackLost implies (engineState == STATE_RECONFIGURING and aliveTaps.exclude(Set(disconnectTap)) == Set()),
   }
+
+  // 7. 単一アクティブセッション（SPSC SpatialSpectrumBuffer 前提）
+  val SingleActiveProducer = and {
+    not(engineAggAlive and workerAggAlive),
+    not(engineAggAlive and disconnectAggAlive),
+    not(workerAggAlive and disconnectAggAlive),
+    engineAggAlive implies (workerPhase == WORKER_IDLE and not(disconnectAggAlive)),
+    (engineState == STATE_STOPPED and callerOp == CALLER_IDLE) implies
+      (workerPhase == WORKER_IDLE and not(workerAggAlive) and not(disconnectAggAlive)),
+  }
 }
 
 module LiveHandoffMute {
@@ -1117,7 +1413,8 @@ module LiveHandoffMute {
     BUGGY_LEAK_TAP_ON_RETRY_EXHAUST = false,
     BUGGY_DESTROY_TAP_ON_HANDOFF = false,
     BUGGY_STALE_RETAINED_TAP = false,
-    BUGGY_DOUBLE_DESTROY_TAP = false
+    BUGGY_DOUBLE_DESTROY_TAP = false,
+    BUGGY_NO_LIFECYCLE_SYNC = false
   ).*
 
   // 通常の出力デバイス切替: 4 ms フェード完了を routeWithPipeline 直後に通知し、同一 Tap を再利用する。
@@ -1211,20 +1508,30 @@ module LiveHandoffMute {
       })
       .then(scheduleOutputSwitch)
       .then(workerBeginHandoffNonZero)
-      .then(stopEngine)
+      .then(beginStopEngine)
       .expect(and {
         engineState == STATE_STOPPED,
+        callerOp == CALLER_STOPPING,
         workerGen != sessionGen,
+        SingleActiveProducer,
       })
       .then(workerWaitExitCancelled)
       .then(workerTeardownAndDetach)
       .expect(and {
+        workerPhase == WORKER_IDLE,
+        not(workerAggAlive),
+        SingleActiveProducer,
+      })
+      .then(finishStopEngine)
+      .expect(and {
         engineState == STATE_STOPPED,
+        callerOp == CALLER_IDLE,
         workerPhase == WORKER_IDLE,
         aliveTaps == Set(),
         destroyedTaps == Set(1),
         NoTapLeakWhenStopped,
         NoDoubleDestroyTap,
+        SingleActiveProducer,
       })
 
   // 出力デバイス抜去: Aggregate Device を即時破棄しつつ Tap を保持し、リトライ成功で同一 Tap を再利用。
@@ -1286,31 +1593,42 @@ module LiveHandoffMute {
         NoDoubleDestroyTap,
       })
 
-  // ハンドオフ待機中のソース切替と deinit 解放: 旧世代 Tap 破棄が新世代を壊さず、deinit で完全解放。
+  // ハンドオフ待機中のソース切替と deinit 解放: 旧セッション破棄完了後にのみ新セッションが起動し、deinit で完全解放。
   run sourceSwitchDuringHandoffAndDeinitTest =
     init
       .then(startSourceA)
       .then(scheduleOutputSwitch)
       .then(workerBeginHandoffNonZero)
-      .then(startSourceB)
+      .then(beginStartSourceB)
       .expect(and {
-        engineState == STATE_RUNNING,
-        activeSource == 2,
-        engineTap == 2,
+        engineState == STATE_STOPPED,
+        callerOp == CALLER_STARTING_B,
+        not(engineAggAlive),
         workerTap == 1,
-        aliveTaps == Set(1, 2),
+        aliveTaps == Set(1),
         TapOwnershipConsistency,
+        SingleActiveProducer,
       })
       .then(workerWaitExitCancelled)
       .then(workerTeardownAndDetach)
       .expect(and {
         workerPhase == WORKER_IDLE,
+        not(workerAggAlive),
+        aliveTaps == Set(),
+        destroyedTaps == Set(1),
+        SingleActiveProducer,
+      })
+      .then(finishStartSessionSuccess)
+      .expect(and {
+        callerOp == CALLER_IDLE,
         engineState == STATE_RUNNING,
+        activeSource == 2,
         engineTap == 2,
         aliveTaps == Set(2),
         destroyedTaps == Set(1),
         NoRawAudioLeakDuringHandoff,
         NoDoubleDestroyTap,
+        SingleActiveProducer,
       })
       .then(deinitEngine)
       .expect(and {
@@ -1320,6 +1638,7 @@ module LiveHandoffMute {
         destroyedTaps == Set(1, 2),
         NoTapLeakWhenStopped,
         NoDoubleDestroyTap,
+        SingleActiveProducer,
       })
 
   // 再利用フォールバック失敗時の 2 回目 invalidate() が冪等であり二重破棄を起こさない。
@@ -1424,121 +1743,152 @@ module LiveHandoffMute {
         NoRawAudioLeakDuringHandoff,
       })
 
-  // 抜去の後半が新セッション確立後に戻った場合: 退避 Tap は保持せず破棄し、activeSession と二重に生存させない。
-  run lateDisconnectDetachAfterReconfigSuccessTest =
+  // 再構成ワーカーの startSession 実行中の stop(): キャンセルされた新セッションの破棄完了後に stop() が完了する。
+  run stopDuringWorkerStartingSessionWaitsForTeardownTest =
     init
-      .then(startSourceA)
-      .then(beginOutputDisconnect)
-      .expect(and {
-        engineState == STATE_RECONFIGURING,
-        disconnectTap == 1,
-        aliveTaps == Set(1),
-        NoRawAudioLeakDuringHandoff,
-      })
-      .then(workerBeginFromRetainedTap)
-      .then(workerStartFallbackFreshSuccess)
-      .expect(and {
-        engineState == STATE_RUNNING,
-        engineTap == 2,
-        retainedTap == 0,
-        disconnectTap == 1,
-        aliveTaps == Set(1, 2),
-        TapOwnershipConsistency,
-      })
-      .then(finishOutputDisconnect)
-      .expect(and {
-        engineState == STATE_RUNNING,
-        engineTap == 2,
-        retainedTap == 0,
-        disconnectTap == 0,
-        aliveTaps == Set(2),
-        destroyedTaps == Set(1),
-        NoRawAudioLeakDuringHandoff,
-        NoDoubleDestroyTap,
-        TapOwnershipConsistency,
-      })
-
-  // 抜去の後半が再構成の成功前に戻った場合: 成功時に残った retainedTap を破棄してから RUNNING へ遷移する。
-  run earlyDisconnectDetachClearedOnReconfigSuccessTest =
-    init
-      .then(startSourceA)
-      .then(beginOutputDisconnect)
-      .then(workerBeginFromRetainedTap)
-      .then(finishOutputDisconnect)
-      .expect(and {
-        workerPhase == WORKER_STARTING_SESSION,
-        workerTap == 0,
-        retainedTap == 1,
-        disconnectTap == 0,
-        aliveTaps == Set(1),
-        TapOwnershipConsistency,
-      })
-      .then(workerStartFallbackFreshSuccess)
-      .expect(and {
-        engineState == STATE_RUNNING,
-        engineTap == 2,
-        retainedTap == 0,
-        aliveTaps == Set(2),
-        destroyedTaps == Set(1),
-        NoDoubleDestroyTap,
-        TapOwnershipConsistency,
-      })
-
-  // tapToReuse == nil のリトライ可能エラーで、並行抜去が保持した retainedTap を破棄せず次リトライへ引き継ぐ。
-  run retryableFailureKeepsConcurrentlyRetainedTapTest =
-    init
-      .then(startSourceA)
-      .then(beginOutputDisconnect)
-      .then(workerBeginFromRetainedTap)
-      .then(finishOutputDisconnect)
-      .then(workerStartRetryableFailure)
-      .expect(and {
-        engineState == STATE_RECONFIGURING,
-        reconfigAttempt == 1,
-        retainedTap == 1,
-        aliveTaps == Set(1),
-        destroyedTaps == Set(),
-        NoRawAudioLeakDuringHandoff,
-        TapOwnershipConsistency,
-      })
-      .then(workerBeginFromRetainedTap)
-      .then(workerStartReuseSuccess)
-      .expect(and {
-        engineState == STATE_RUNNING,
-        engineTap == 1,
-        retainedTap == 0,
-        aliveTaps == Set(1),
-        destroyedTaps == Set(),
-        NoRawAudioLeakDuringHandoff,
-        NoDoubleDestroyTap,
-      })
-
-  // 旧世代の抜去処理がロック外で破棄待ちの間に新世代でフォールバック失敗しても、
-  // 現世代の Tap が破棄済みであれば TapOwnershipConsistency が成立し、遅延完了後に全 Tap が解放される。
-  run staleDisconnectDuringFallbackRetryableFailureTest =
-    init
-      .then(startSourceA)
-      .then(beginOutputDisconnect)
       .then(startSourceA)
       .then(scheduleOutputSwitch)
-      .then(workerBeginHandoffNonZero)
-      .then(workerWaitExitTimeout)
+      .then(workerBeginHandoffSilentStream)
+      .then(ioProcTick)
+      .then(workerWaitExitSilent)
       .then(workerTeardownAndDetach)
-      .then(workerStartFallbackFreshRetryableFailure)
       .expect(and {
-        tapReuseFallbackLost,
-        disconnectTap == 1,
+        workerPhase == WORKER_STARTING_SESSION,
+        workerTap == 1,
         aliveTaps == Set(1),
-        TapOwnershipConsistency,
+        SingleActiveProducer,
+      })
+      .then(beginStopEngine)
+      .expect(and {
+        engineState == STATE_STOPPED,
+        callerOp == CALLER_STOPPING,
+        workerGen != sessionGen,
+        SingleActiveProducer,
+      })
+      .then(workerStartReuseSuccess)
+      .expect(and {
+        workerPhase == WORKER_IDLE,
+        engineState == STATE_STOPPED,
+        aliveTaps == Set(),
+        destroyedTaps == Set(1),
+        SingleActiveProducer,
+      })
+      .then(finishStopEngine)
+      .expect(and {
+        callerOp == CALLER_IDLE,
+        engineState == STATE_STOPPED,
+        aliveTaps == Set(),
+        destroyedTaps == Set(1),
+        NoTapLeakWhenStopped,
+        NoDoubleDestroyTap,
+        SingleActiveProducer,
+      })
+
+  // 再構成ワーカーの startSession 実行中のソース切替: 旧ワーカー完了後にのみ新セッションが開始する。
+  run sourceSwitchDuringWorkerStartingSessionWaitsForTeardownTest =
+    init
+      .then(startSourceA)
+      .then(scheduleOutputSwitch)
+      .then(workerBeginHandoffSilentStream)
+      .then(ioProcTick)
+      .then(workerWaitExitSilent)
+      .then(workerTeardownAndDetach)
+      .then(beginStartSourceB)
+      .expect(and {
+        callerOp == CALLER_STARTING_B,
+        not(engineAggAlive),
+        SingleActiveProducer,
+      })
+      .then(workerStartFallbackFreshSuccess)
+      .expect(and {
+        workerPhase == WORKER_IDLE,
+        callerOp == CALLER_STARTING_B,
+        not(engineAggAlive),
+        aliveTaps == Set(),
+        destroyedTaps == Set(1, 2),
+        NoDoubleDestroyTap,
+        SingleActiveProducer,
+      })
+      .then(finishStartSessionSuccess)
+      .expect(and {
+        callerOp == CALLER_IDLE,
+        engineState == STATE_RUNNING,
+        activeSource == 2,
+        engineTap == 3,
+        aliveTaps == Set(3),
+        destroyedTaps == Set(1, 2),
         NoRawAudioLeakDuringHandoff,
+        NoDoubleDestroyTap,
+        SingleActiveProducer,
+      })
+
+  // 出力デバイス抜去の即時破棄中の stop(): 抜去破棄の完了と Tap 無効化後に stop() が完了する。
+  run stopDuringOutputDisconnectImmediateTeardownTest =
+    init
+      .then(startSourceA)
+      .then(beginOutputDisconnect)
+      .expect(and {
+        disconnectAggAlive,
+        disconnectTap == 1,
+        SingleActiveProducer,
+      })
+      .then(beginStopEngine)
+      .expect(and {
+        engineState == STATE_STOPPED,
+        callerOp == CALLER_STOPPING,
+        disconnectAggAlive,
+        SingleActiveProducer,
       })
       .then(finishOutputDisconnect)
       .expect(and {
+        not(disconnectAggAlive),
         disconnectTap == 0,
         aliveTaps == Set(),
-        destroyedTaps == Set(1, 2),
-        TapOwnershipConsistency,
+        destroyedTaps == Set(1),
+        SingleActiveProducer,
+      })
+      .then(finishStopEngine)
+      .expect(and {
+        callerOp == CALLER_IDLE,
+        engineState == STATE_STOPPED,
+        aliveTaps == Set(),
+        destroyedTaps == Set(1),
+        NoTapLeakWhenStopped,
         NoDoubleDestroyTap,
+        SingleActiveProducer,
+      })
+
+  // 出力デバイス抜去の即時破棄中のソース切替: 抜去破棄の完了後にのみ新セッションが開始する。
+  run sourceSwitchDuringOutputDisconnectImmediateTeardownTest =
+    init
+      .then(startSourceA)
+      .then(beginOutputDisconnect)
+      .then(beginStartSourceB)
+      .expect(and {
+        engineState == STATE_STOPPED,
+        callerOp == CALLER_STARTING_B,
+        disconnectAggAlive,
+        SingleActiveProducer,
+      })
+      .then(finishOutputDisconnect)
+      .expect(and {
+        not(disconnectAggAlive),
+        disconnectTap == 0,
+        aliveTaps == Set(),
+        destroyedTaps == Set(1),
+        SingleActiveProducer,
+      })
+      .then(finishStartSessionSuccess)
+      .expect(and {
+        callerOp == CALLER_IDLE,
+        engineState == STATE_RUNNING,
+        activeSource == 2,
+        engineTap == 2,
+        aliveTaps == Set(2),
+        destroyedTaps == Set(1),
+        NoRawAudioLeakDuringHandoff,
+        NoDoubleDestroyTap,
+        SingleActiveProducer,
       })
 }
 
@@ -1552,7 +1902,8 @@ module LiveHandoffMuteBounded {
     BUGGY_LEAK_TAP_ON_RETRY_EXHAUST = false,
     BUGGY_DESTROY_TAP_ON_HANDOFF = false,
     BUGGY_STALE_RETAINED_TAP = false,
-    BUGGY_DOUBLE_DESTROY_TAP = false
+    BUGGY_DOUBLE_DESTROY_TAP = false,
+    BUGGY_NO_LIFECYCLE_SYNC = false
   ).*
 }
 
@@ -1566,7 +1917,8 @@ module LiveHandoffMuteBuggyPrematureDestroy {
     BUGGY_LEAK_TAP_ON_RETRY_EXHAUST = false,
     BUGGY_DESTROY_TAP_ON_HANDOFF = false,
     BUGGY_STALE_RETAINED_TAP = false,
-    BUGGY_DOUBLE_DESTROY_TAP = false
+    BUGGY_DOUBLE_DESTROY_TAP = false,
+    BUGGY_NO_LIFECYCLE_SYNC = false
   ).*
 }
 
@@ -1580,7 +1932,8 @@ module LiveHandoffMuteBuggyRetryLeak {
     BUGGY_LEAK_TAP_ON_RETRY_EXHAUST = true,
     BUGGY_DESTROY_TAP_ON_HANDOFF = false,
     BUGGY_STALE_RETAINED_TAP = false,
-    BUGGY_DOUBLE_DESTROY_TAP = false
+    BUGGY_DOUBLE_DESTROY_TAP = false,
+    BUGGY_NO_LIFECYCLE_SYNC = false
   ).*
 }
 
@@ -1594,7 +1947,8 @@ module LiveHandoffMuteBuggyHandoffLeak {
     BUGGY_LEAK_TAP_ON_RETRY_EXHAUST = false,
     BUGGY_DESTROY_TAP_ON_HANDOFF = true,
     BUGGY_STALE_RETAINED_TAP = false,
-    BUGGY_DOUBLE_DESTROY_TAP = false
+    BUGGY_DOUBLE_DESTROY_TAP = false,
+    BUGGY_NO_LIFECYCLE_SYNC = false
   ).*
 }
 
@@ -1608,7 +1962,8 @@ module LiveHandoffMuteBuggyDoubleDestroy {
     BUGGY_LEAK_TAP_ON_RETRY_EXHAUST = false,
     BUGGY_DESTROY_TAP_ON_HANDOFF = false,
     BUGGY_STALE_RETAINED_TAP = false,
-    BUGGY_DOUBLE_DESTROY_TAP = true
+    BUGGY_DOUBLE_DESTROY_TAP = true,
+    BUGGY_NO_LIFECYCLE_SYNC = false
   ).*
 }
 
@@ -1622,6 +1977,22 @@ module LiveHandoffMuteBuggyStaleRetainedTap {
     BUGGY_LEAK_TAP_ON_RETRY_EXHAUST = false,
     BUGGY_DESTROY_TAP_ON_HANDOFF = false,
     BUGGY_STALE_RETAINED_TAP = true,
-    BUGGY_DOUBLE_DESTROY_TAP = false
+    BUGGY_DOUBLE_DESTROY_TAP = false,
+    BUGGY_NO_LIFECYCLE_SYNC = true
+  ).*
+}
+
+module LiveHandoffMuteBuggyNoLifecycleSync {
+  import LiveHandoffMuteBase(
+    MAX_TAPS = 8,
+    MAX_RETRIES = 2,
+    FADE_STEPS = 2,
+    MAX_SESSION_GEN = 0,
+    BUGGY_DESTROY_BEFORE_SILENT = false,
+    BUGGY_LEAK_TAP_ON_RETRY_EXHAUST = false,
+    BUGGY_DESTROY_TAP_ON_HANDOFF = false,
+    BUGGY_STALE_RETAINED_TAP = false,
+    BUGGY_DOUBLE_DESTROY_TAP = false,
+    BUGGY_NO_LIFECYCLE_SYNC = true
   ).*
 }
