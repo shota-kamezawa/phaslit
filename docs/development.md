@@ -1,12 +1,12 @@
 <!--
-役割: 開発者・メンテナー向け運用ガイド（環境構築・コマンドの使い分け・Quint 形式検証運用・.app 生成・解析 CLI・スクリーンショット生成・ロック/フック運用・バックログ/Issue 運用方針）。
+役割: 開発者・メンテナー向け運用ガイド（環境構築・コマンドの使い分け・言語方針・Quint 形式検証運用・.app 生成・解析 CLI・スクリーンショット生成・ロック/フック運用・バックログ/Issue 運用方針）。
 Non-Goals: AGENTS.md の検証コマンド一覧の単純重複、設定ファイル（mise.toml / lefthook.yml / dependabot.yml）の内容転記、時系列の変更履歴は書かない。
 メンテナンス原則: 追記ではなく置換（Replace, don't append）。
 -->
 
 # 開発・運用ガイド
 
-Phaslit のローカル開発環境構築、検証スクリプトの使い分け、Quint 形式プロトコル検証の運用、`.app` バンドル生成、オフライン解析 CLI、スクリーンショット再生成、依存ロック・Git フック運用、およびバックログ・Issue 運用方針をまとめています。
+Phaslit のローカル開発環境構築、検証スクリプトの使い分け、コード・ドキュメント言語方針、Quint 形式プロトコル検証の運用、`.app` バンドル生成、オフライン解析 CLI、スクリーンショット再生成、依存ロック・Git フック運用、およびバックログ・Issue 運用方針をまとめています。
 
 - ローカル検証コマンド一覧・開発ガードレール: [AGENTS.md](../AGENTS.md)
 - 設計・ターゲット構成・依存規則・不変条件: [docs/architecture.md](architecture.md)
@@ -38,6 +38,29 @@ mise x -- lefthook install
 - **自動フォーマット・リント修正**: 検査（`mise run lint:swift` / `mise run lint:python` / `mise run lint:dprint`）で指摘が出た場合は、`mise run format:swift`（Swift）、`mise run format:python`（Python / [`ruff.toml`](../ruff.toml) による安全な自動修正・整形）、`mise run format:dprint`（[`dprint.json`](../dprint.json) 対象の Swift・Python 以外）、または `mise run format`（一括）で整形します。
 - **厳密なアーキテクチャ検証**: 通常は静的パーサで高速に検証する `mise run check:arch` を使用し、`Package.swift` 変更時など SwiftPM マニフェストを実解決して照合したい場合は `mise run check:arch --dump-package` を実行します。
 - **タスク一覧**: 利用可能なタスクの一覧は `mise tasks ls` で確認できます。
+
+## コード・ドキュメント言語方針
+
+読者・用途ごとに日本語と英語を使い分け、開発者・自動検証向けのコードや診断出力の混在を防ぎます。
+
+| 対象領域 | 想定読者・用途 | 言語 | 例外・補足 |
+| - | - | - | - |
+| `README.md`・`AGENTS.md`・`docs/*.md` | メンテナー・コントリビュータ・開発エージェント | 日本語 | 識別子・コマンド・コード例は原表記 |
+| `specs/quint/*.qnt` のコメント | メンテナー・仕様レビュー | 日本語 | モデル定義・識別子は英語 |
+| macOS アプリ UI 文言・`LocalizedError`（`Sources/`） | エンドユーザー | 日本語 | 技術用語・単位は英語表記可 |
+| `scripts/release.py` のリリースノート生成 | GitHub Releases 閲覧者 | 日本語 | `render_release_notes` の純粋関数を維持 |
+| `scripts/ci-helpers.py` の依存更新 PR 本文生成 | GitHub PR レビュアー | 日本語 | `_render_update_pr_body` 等の純粋関数を維持 |
+| `Sources/`・`Tests/` のコメント・Doc コメント | 開発者・コードレビュー | 英語 | バッククォート内の UI 文言引用は許容 |
+| `Tests/` の `@Test("...")` / `@Suite("...")` 表示名 | 開発者・CI ログ | 英語 | バッククォート内の UI 文言引用は許容 |
+| `Sources/Presentation/PhaslitBenchmark/` のエラー文・ヘルプ・出力 | 開発者・CLI 実行ログ | 英語 | バッククォート例外なし（全文字列を検査） |
+| `scripts/` のコメント・docstring・`# noqa` 理由 | 開発者・コードレビュー | 英語 | バッククォート内の UI 文言引用は許容 |
+| `scripts/*.py` の CLI 出力・例外・違反メッセージ | 開発者・CI ログ | 英語 | 上記 GitHub 本文生成関数内の文字列のみ除外 |
+
+### 機械検証と例外運用（`mise run check:lang`）
+
+- `scripts/check-language-policy.py` が英語原則領域への日本語混入を静的に検知します（`mise run check`・`lefthook.yml` の `pre-commit`・CI の `lint` ジョブで実行）。
+- 英語コメント・docstring・`@Test` / `@Suite` 表示名の中で macOS アプリの UI 文言を引用する場合は、インラインのバッククォート（例: `` `システムデフォルト` ``）で囲みます。バッククォート外や未閉じバッククォートの日本語は違反として検知されます。
+- `scripts/release.py`・`scripts/ci-helpers.py` の GitHub 向け日本語本文生成は外部テンプレートへ切り出さず現行の純粋関数のまま維持し、当該関数内の文字列リテラルのみ検査対象から除外します（関数内のコメント・docstring は通常どおり英語で記述します）。
 
 ## 形式プロトコル検証（Quint）の運用
 
