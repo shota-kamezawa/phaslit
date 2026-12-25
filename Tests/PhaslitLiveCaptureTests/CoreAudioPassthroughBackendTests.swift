@@ -903,6 +903,35 @@ struct CoreAudioPassthroughBackendTests {
         recoveredSession.teardown()
         #expect(state.events.filter { $0.hasPrefix("destroyTap:") } == ["destroyTap:200"])
     }
+
+    @Test("Destroys the reused tap and the fallback tap exactly once when both aggregate attachments fail")
+    func fallbackFreshTapFailureDestroysEachTapOnce() throws {
+        let state = MockPassthroughHALState()
+        state.createTapResults = [(noErr, 200), (noErr, 201)]
+        state.createAggregateResults = [
+            (noErr, 300),
+            (OSStatus(-10851), kAudioObjectUnknown),
+            (OSStatus(-10851), kAudioObjectUnknown),
+        ]
+        let backend = CoreAudioPassthroughBackend(hal: state.hal)
+
+        let firstSession = try backend.startSession(for: .systemAudio)
+        let detachedTap = try #require(firstSession.teardownAndDetachReusableTap())
+
+        #expect(throws: AudioCaptureError.aggregateDeviceCreationFailed(status: OSStatus(-10851))) {
+            _ = try backend.startSession(
+                for: .systemAudio,
+                outputDeviceSelection: .systemDefault,
+                reusingTap: detachedTap
+            )
+        }
+        #expect(state.events.filter { $0 == "createTap" }.count == 2)
+        #expect(state.events.filter { $0.hasPrefix("destroyTap:") } == ["destroyTap:200", "destroyTap:201"])
+
+        // The caller still holds the reused tap and invalidates it again on the final failure path.
+        detachedTap.invalidate()
+        #expect(state.events.filter { $0.hasPrefix("destroyTap:") } == ["destroyTap:200", "destroyTap:201"])
+    }
 }
 
 // MARK: - Test Doubles
