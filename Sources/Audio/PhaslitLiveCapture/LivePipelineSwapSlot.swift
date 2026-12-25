@@ -79,7 +79,8 @@ package struct LivePipelineDeclickState: Sendable {
             return
         }
 
-        for index in 0..<frameCount {
+        var index = 0
+        while index < frameCount {
             var sampleLeft = left[index]
             var sampleRight = right[index]
 
@@ -108,6 +109,7 @@ package struct LivePipelineDeclickState: Sendable {
 
             left[index] = sampleLeft
             right[index] = sampleRight
+            index &+= 1
         }
 
         lastOutputLeft = left[frameCount - 1]
@@ -346,7 +348,8 @@ package struct LiveHandoffMuteState: Sendable {
             return
         }
 
-        for index in 0..<frameCount {
+        var index = 0
+        while index < frameCount {
             if fadeOutIndex < fadeOutLength {
                 let progress = (Float(fadeOutIndex) + 0.5) / Float(fadeOutLength)
                 let gain = 0.5 * (1.0 + cos(Float.pi * progress))
@@ -357,6 +360,7 @@ package struct LiveHandoffMuteState: Sendable {
                 left[index] = 0
                 right[index] = 0
             }
+            index &+= 1
         }
 
         lastOutputLeft = left[frameCount - 1]
