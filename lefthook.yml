@@ -29,6 +29,17 @@ pre-commit:
           - name: check:tests
             glob: "Tests/**/*.swift"
             run: mise run check:tests {staged_files}
+          - name: check:lang
+            glob:
+              - "Sources/**/*.swift"
+              - "Sources/**/*.c"
+              - "Sources/**/*.h"
+              - "Sources/**/*.m"
+              - "Sources/**/*.mm"
+              - "Tests/**/*.swift"
+              - "scripts/*.py"
+              - "scripts/**/*.py"
+            run: mise run check:lang {staged_files}
           - name: check:formal
             glob:
               - "specs/quint/**"
