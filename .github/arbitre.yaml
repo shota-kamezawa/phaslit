@@ -4,7 +4,10 @@ profile: pedantic
 strict-exit: true
 
 required-checks:
-  - name: CI
+  - name: Lint & Security
+    events:
+      - pull_request
+  - name: Build & Test
     events:
       - pull_request
 

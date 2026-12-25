@@ -4,8 +4,6 @@ import json
 import os
 import py_compile
 import re
-import shutil
-import subprocess
 import tempfile
 import tomllib
 import unittest
@@ -21,11 +19,6 @@ SCRIPTS_DIR = REPO_ROOT / "scripts"
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 
 MAX_INLINE_WORKFLOW_RUN_LINES = 5
-ALLOWED_LONG_WORKFLOW_RUN_STEPS: frozenset[tuple[str, str, str]] = frozenset(
-    {
-        ("ci.yml", "ci-result", "Verify all CI jobs succeeded or were skipped"),
-    }
-)
 
 MISE_RUN_PATTERN = re.compile(r"\bmise\s+run(?:\s+--[a-zA-Z0-9-]+)*\s+([A-Za-z0-9:_-]+)")
 SCRIPT_REF_PATTERN = re.compile(r"(?:\./)?(scripts/[A-Za-z0-9_.-]+)")
@@ -585,61 +578,15 @@ class WorkflowContractTests(unittest.TestCase):
                         )
 
                     non_empty_lines = [line for line in step.run_script.splitlines() if line.strip()]
-                    key = (step.workflow_file, step.job_id, step.step_name)
-                    if key not in ALLOWED_LONG_WORKFLOW_RUN_STEPS:
-                        self.assertLessEqual(
-                            len(non_empty_lines),
-                            MAX_INLINE_WORKFLOW_RUN_LINES,
-                            msg=(
-                                f"{step.workflow_file} / {step.job_id} / '{step.step_name}' has "
-                                f"{len(non_empty_lines)} inline lines (max {MAX_INLINE_WORKFLOW_RUN_LINES}); "
-                                "extract logic into scripts/."
-                            ),
-                        )
-
-
-class CIResultExtractedStepTests(unittest.TestCase):
-    def _extract_ci_result_script(self) -> str:
-        steps = extract_workflow_run_steps(WORKFLOWS_DIR / "ci.yml")
-        matches = [
-            s.run_script
-            for s in steps
-            if s.job_id == "ci-result" and s.step_name == "Verify all CI jobs succeeded or were skipped"
-        ]
-        self.assertEqual(len(matches), 1, msg="Could not uniquely locate ci-result step in ci.yml")
-        return matches[0]
-
-    def _run_ci_result(self, payload: object) -> subprocess.CompletedProcess[str]:
-        self.assertIsNotNone(shutil.which("jq"), msg="jq is required to test ci-result step")
-        script = self._extract_ci_result_script()
-        env = dict(os.environ)
-        env["NEEDS_JSON"] = json.dumps(payload)
-        return subprocess.run(  # noqa: S603  # executes contract test for extracted CI workflow script
-            ["bash", "-euo", "pipefail", "-c", script],  # noqa: S607  # uses bash from PATH
-            env=env,
-            capture_output=True,
-            text=True,
-        )
-
-    def test_succeeds_when_all_jobs_succeeded_or_skipped(self) -> None:
-        res_all_ok = self._run_ci_result({"lint": {"result": "success"}, "build-and-test": {"result": "success"}})
-        self.assertEqual(res_all_ok.returncode, 0, msg=res_all_ok.stderr)
-
-        res_with_skip = self._run_ci_result({"lint": {"result": "success"}, "build-and-test": {"result": "skipped"}})
-        self.assertEqual(res_with_skip.returncode, 0, msg=res_with_skip.stderr)
-
-    def test_fails_when_any_job_failed_cancelled_or_needs_empty(self) -> None:
-        failure_cases: list[tuple[str, object]] = [
-            ("one_failed", {"lint": {"result": "success"}, "build-and-test": {"result": "failure"}}),
-            ("one_cancelled", {"lint": {"result": "cancelled"}, "build-and-test": {"result": "success"}}),
-            ("unknown_result", {"lint": {"result": "unknown"}}),
-            ("empty_object", {}),
-            ("non_object_array", []),
-        ]
-        for label, payload in failure_cases:
-            with self.subTest(case=label):
-                res = self._run_ci_result(payload)
-                self.assertNotEqual(res.returncode, 0, msg=f"Case {label} unexpectedly passed")
+                    self.assertLessEqual(
+                        len(non_empty_lines),
+                        MAX_INLINE_WORKFLOW_RUN_LINES,
+                        msg=(
+                            f"{step.workflow_file} / {step.job_id} / '{step.step_name}' has "
+                            f"{len(non_empty_lines)} inline lines (max {MAX_INLINE_WORKFLOW_RUN_LINES}); "
+                            "extract logic into scripts/."
+                        ),
+                    )
 
 
 if __name__ == "__main__":

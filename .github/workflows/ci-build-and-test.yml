@@ -1,0 +1,79 @@
+name: "CI: Build & Test"
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build-and-test:
+    name: Build & Test
+    runs-on: xcode-27
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup mise (tasks only)
+        uses: jdx/mise-action@v5.6.2
+        with:
+          install: false
+          cache: false
+          minimum_release_age: "3d"
+
+      - name: Inspect Swift version
+        id: swift-version
+        run: python3 scripts/ci-helpers.py swift-version-hash
+
+      - name: Verify architecture against SwiftPM manifest
+        run: mise run --skip-tools check:arch --dump-package
+
+      - name: Format & Lint Swift sources
+        run: mise run --skip-tools lint:swift
+
+      - name: Cache SwiftPM build artifacts
+        uses: actions/cache@v6.1.0
+        with:
+          path: .build
+          key: ${{ runner.os }}-${{ runner.arch }}-swiftpm-v2-${{ steps.swift-version.outputs.hash }}-${{ hashFiles('Package.swift', 'Package.resolved', 'scripts/run-tests.py') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-swiftpm-v2-${{ steps.swift-version.outputs.hash }}-
+            ${{ runner.os }}-${{ runner.arch }}-swiftpm-${{ steps.swift-version.outputs.hash }}-
+
+      - name: Build
+        run: mise run --skip-tools build
+
+      - name: Install Quint for formal trace replay
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: mise install github:quint-co/quint
+
+      - name: Replay Quint ITF traces against Swift implementation
+        run: mise exec github:quint-co/quint -- mise run --skip-tools test:formal-traces
+
+      - name: Verify .app bundle build
+        run: mise run --skip-tools build:app debug
+
+      - name: Run tests with coverage
+        run: mise run --skip-tools coverage
+
+      - name: Run tests with ASan + C UBSan
+        run: mise run --skip-tools test:asan
+
+      - name: Run tests with TSan
+        run: mise run --skip-tools test:tsan

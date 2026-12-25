@@ -55,7 +55,7 @@
 
 ## 9. ローカル検証コマンド
 
-変更後は以下で規約・品質チェックを確認してください（`lefthook` の `pre-commit` / `pre-push` および CI の `lint` / `build-and-test` でも検証されます）。
+変更後は以下で規約・品質チェックを確認してください（`lefthook` の `pre-commit` / `pre-push` および CI の `lint-and-security` / `build-and-test` でも検証されます）。
 
 ```bash
 # 静的検証・スクリプトテストの一括実行（compliance / arch / tests / lang / formal / actions / shell / swift / python / dprint / scripts）
