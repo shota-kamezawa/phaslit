@@ -342,9 +342,238 @@ struct AudioInputCoordinatorTests {
         #expect(coordinator.liveEngine.dspConfiguration == .standard)
         #expect(coordinator.fileEngine.dspConfiguration == .standard)
     }
+
+    @Test("playFile during live reconfiguration waits for live session teardown so producers never overlap")
+    func playFileDuringLiveReconfigurationWaitsForLiveTeardown() throws {
+        // Subcase A: playFile() waits for in-flight muted handoff teardown and tap invalidation.
+        do {
+            let events = LifecycleEventRecorder()
+            let producerTracker = ActiveProducerTracker()
+            let liveBackend = MockCoordinatorLiveBackend()
+            let monitorFactory = MockCoordinatorSessionMonitorFactory()
+            let fileBackend = MockFilePlaybackBackend()
+            let handoffEntered = DispatchSemaphore(value: 0)
+
+            liveBackend.onLifecycleEvent = { events.append($0) }
+            liveBackend.onProducerActiveChanged = { producerTracker.update(delta: $0) }
+            liveBackend.onWaitUntilMutedHandoffSilent = { _, shouldCancel in
+                handoffEntered.signal()
+                let deadline = Date().addingTimeInterval(2.0)
+                while Date() < deadline && !shouldCancel() {
+                    Thread.sleep(forTimeInterval: 0.002)
+                }
+            }
+            liveBackend.onTeardownAndDetachReusableTap = {
+                Thread.sleep(forTimeInterval: 0.03)
+            }
+            fileBackend.onLifecycleEvent = { event in
+                events.append(event)
+                if event == "file.play" {
+                    producerTracker.update(delta: 1)
+                } else if event == "file.release" {
+                    producerTracker.update(delta: -1)
+                }
+            }
+
+            let liveEngine = ProcessTapAudioEngine(
+                backend: liveBackend,
+                monitorFactory: monitorFactory,
+                reconfigurationDebounceInterval: 0,
+                reconfigurationRetryDelay: 0
+            )
+            let coordinator = AudioInputCoordinator(
+                liveEngine: liveEngine,
+                fileEngine: AudioFilePlaybackEngine(backend: fileBackend)
+            )
+
+            _ = try coordinator.loadAudioFile(at: URL(fileURLWithPath: "/tmp/track.wav"))
+            _ = try coordinator.startLiveCapture(source: .systemAudio)
+            events.reset()
+
+            monitorFactory.monitors[0].emit(.defaultOutputDeviceChanged)
+            #expect(handoffEntered.wait(timeout: .now() + 2.0) == .success)
+
+            try coordinator.playFile()
+
+            #expect(coordinator.mode == .filePlayback)
+            #expect(coordinator.liveEngine.state == .stopped)
+            #expect(coordinator.fileEngine.state.isPlaying)
+            #expect(liveBackend.createdSessions.count == 1)
+            #expect(liveBackend.createdSessions[0].teardownCount == 1)
+            #expect(producerTracker.maxConcurrent == 1)
+            let snapshot = events.snapshot()
+            let teardownIndex = snapshot.firstIndex(of: "live.teardown")
+            let playIndex = snapshot.firstIndex(of: "file.play")
+            #expect(teardownIndex != nil)
+            #expect(playIndex != nil)
+            if let teardownIndex, let playIndex {
+                #expect(teardownIndex < playIndex)
+            }
+        }
+
+        // Subcase B: playFile() waits for cancelled replacement session teardown during worker startSession.
+        do {
+            let events = LifecycleEventRecorder()
+            let producerTracker = ActiveProducerTracker()
+            let liveBackend = MockCoordinatorLiveBackend()
+            let monitorFactory = MockCoordinatorSessionMonitorFactory()
+            let fileBackend = MockFilePlaybackBackend()
+            let workerStartEntered = DispatchSemaphore(value: 0)
+            let allowWorkerStartFinish = DispatchSemaphore(value: 0)
+            let playStarted = DispatchSemaphore(value: 0)
+            let playFinished = DispatchSemaphore(value: 0)
+            let playError = LockedErrorBox()
+
+            liveBackend.onLifecycleEvent = { events.append($0) }
+            liveBackend.onProducerActiveChanged = { producerTracker.update(delta: $0) }
+            liveBackend.onStartSession = { attempt in
+                if attempt == 2 {
+                    workerStartEntered.signal()
+                    _ = allowWorkerStartFinish.wait(timeout: .now() + 2.0)
+                }
+            }
+            liveBackend.onTeardown = {
+                Thread.sleep(forTimeInterval: 0.03)
+            }
+            fileBackend.onLifecycleEvent = { event in
+                events.append(event)
+                if event == "file.play" {
+                    producerTracker.update(delta: 1)
+                } else if event == "file.release" {
+                    producerTracker.update(delta: -1)
+                }
+            }
+
+            let liveEngine = ProcessTapAudioEngine(
+                backend: liveBackend,
+                monitorFactory: monitorFactory,
+                reconfigurationDebounceInterval: 0,
+                reconfigurationRetryDelay: 0
+            )
+            let coordinator = AudioInputCoordinator(
+                liveEngine: liveEngine,
+                fileEngine: AudioFilePlaybackEngine(backend: fileBackend)
+            )
+
+            _ = try coordinator.loadAudioFile(at: URL(fileURLWithPath: "/tmp/track.wav"))
+            _ = try coordinator.startLiveCapture(source: .systemAudio)
+            events.reset()
+
+            monitorFactory.monitors[0].emit(.defaultOutputDeviceChanged)
+            #expect(workerStartEntered.wait(timeout: .now() + 2.0) == .success)
+
+            Thread.detachNewThread {
+                playStarted.signal()
+                do {
+                    try coordinator.playFile()
+                } catch {
+                    playError.set(error)
+                }
+                playFinished.signal()
+            }
+
+            #expect(playStarted.wait(timeout: .now() + 2.0) == .success)
+            #expect(playFinished.wait(timeout: .now() + 0.05) == .timedOut)
+
+            allowWorkerStartFinish.signal()
+            #expect(playFinished.wait(timeout: .now() + 2.0) == .success)
+
+            #expect(playError.value == nil)
+            #expect(coordinator.mode == .filePlayback)
+            #expect(coordinator.liveEngine.state == .stopped)
+            #expect(coordinator.fileEngine.state.isPlaying)
+            #expect(liveBackend.createdSessions.count == 2)
+            #expect(liveBackend.createdSessions[0].teardownCount == 1)
+            #expect(liveBackend.createdSessions[1].teardownCount == 1)
+            #expect(producerTracker.maxConcurrent == 1)
+            let snapshot = events.snapshot()
+            let teardownIndices = snapshot.indices.filter { snapshot[$0] == "live.teardown" }
+            let playIndex = snapshot.firstIndex(of: "file.play")
+            #expect(teardownIndices.count == 2)
+            #expect(playIndex != nil)
+            if let lastTeardown = teardownIndices.last, let playIndex {
+                #expect(lastTeardown < playIndex)
+            }
+        }
+    }
 }
 
 // MARK: - Test Doubles
+
+private final class ActiveProducerTracker: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current = 0
+    private var _maxConcurrent = 0
+
+    func update(delta: Int) {
+        lock.lock()
+        current = max(0, current + delta)
+        if current > _maxConcurrent {
+            _maxConcurrent = current
+        }
+        lock.unlock()
+    }
+
+    var maxConcurrent: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return _maxConcurrent
+    }
+}
+
+private final class LockedErrorBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: (any Error)?
+
+    func set(_ error: any Error) {
+        lock.lock()
+        stored = error
+        lock.unlock()
+    }
+
+    var value: (any Error)? {
+        lock.lock()
+        defer { lock.unlock() }
+        return stored
+    }
+}
+
+private final class MockCoordinatorSessionMonitor: AudioSessionMonitoring, @unchecked Sendable {
+    private let onEvent: @Sendable (AudioSessionMonitorEvent) -> Void
+
+    init(onEvent: @escaping @Sendable (AudioSessionMonitorEvent) -> Void) {
+        self.onEvent = onEvent
+    }
+
+    func emit(_ event: AudioSessionMonitorEvent) {
+        onEvent(event)
+    }
+
+    func stop() {}
+}
+
+private final class MockCoordinatorSessionMonitorFactory: AudioSessionMonitorFactory, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _monitors: [MockCoordinatorSessionMonitor] = []
+
+    var monitors: [MockCoordinatorSessionMonitor] {
+        lock.lock()
+        defer { lock.unlock() }
+        return _monitors
+    }
+
+    func startMonitoring(
+        source: AudioCaptureSource,
+        outputDevice: AudioOutputDevice,
+        onEvent: @escaping @Sendable (AudioSessionMonitorEvent) -> Void
+    ) -> any AudioSessionMonitoring {
+        let monitor = MockCoordinatorSessionMonitor(onEvent: onEvent)
+        lock.lock()
+        _monitors.append(monitor)
+        lock.unlock()
+        return monitor
+    }
+}
 
 private final class LifecycleEventRecorder: @unchecked Sendable {
     private let lock = NSLock()
@@ -372,9 +601,14 @@ private final class LifecycleEventRecorder: @unchecked Sendable {
 private final class MockCoordinatorLiveSession: AudioPassthroughSession, @unchecked Sendable {
     let outputDevice: AudioOutputDevice
     let latencyMetrics: LiveCaptureLatencyMetrics?
-    private let onTeardown: (@Sendable () -> Void)?
+    private let onTeardownEvent: (@Sendable () -> Void)?
+    private let onWaitUntilMutedHandoffSilent: (@Sendable (TimeInterval, @Sendable () -> Bool) -> Void)?
+    private let onTeardownAndDetachReusableTap: (@Sendable () -> Void)?
+    private let onTeardownHook: (@Sendable () -> Void)?
+    private let onMarkInactive: (@Sendable () -> Void)?
     private let lock = NSLock()
     private var _teardownCount = 0
+    private var _didMarkInactive = false
 
     var teardownCount: Int {
         lock.lock()
@@ -385,10 +619,18 @@ private final class MockCoordinatorLiveSession: AudioPassthroughSession, @unchec
     init(
         outputDevice: AudioOutputDevice,
         dspConfiguration: DSPConfiguration = .standard,
-        onTeardown: (@Sendable () -> Void)? = nil
+        onTeardownEvent: (@Sendable () -> Void)? = nil,
+        onWaitUntilMutedHandoffSilent: (@Sendable (TimeInterval, @Sendable () -> Bool) -> Void)? = nil,
+        onTeardownAndDetachReusableTap: (@Sendable () -> Void)? = nil,
+        onTeardownHook: (@Sendable () -> Void)? = nil,
+        onMarkInactive: (@Sendable () -> Void)? = nil
     ) {
         self.outputDevice = outputDevice
-        self.onTeardown = onTeardown
+        self.onTeardownEvent = onTeardownEvent
+        self.onWaitUntilMutedHandoffSilent = onWaitUntilMutedHandoffSilent
+        self.onTeardownAndDetachReusableTap = onTeardownAndDetachReusableTap
+        self.onTeardownHook = onTeardownHook
+        self.onMarkInactive = onMarkInactive
         let rate = outputDevice.sampleRate > 0 ? outputDevice.sampleRate : 48_000.0
         self.latencyMetrics = LiveCaptureLatencyMetrics(
             dspLatencySeconds: dspConfiguration.latencySeconds(at: rate),
@@ -401,11 +643,35 @@ private final class MockCoordinatorLiveSession: AudioPassthroughSession, @unchec
         )
     }
 
+    func waitUntilMutedHandoffSilent(timeout: TimeInterval, shouldCancel: @Sendable () -> Bool) {
+        onWaitUntilMutedHandoffSilent?(timeout, shouldCancel)
+    }
+
+    func teardownAndDetachReusableTap() -> (any ReusableProcessTap)? {
+        lock.lock()
+        _teardownCount += 1
+        let shouldMarkInactive = !_didMarkInactive
+        _didMarkInactive = true
+        lock.unlock()
+        onTeardownAndDetachReusableTap?()
+        if shouldMarkInactive {
+            onMarkInactive?()
+        }
+        onTeardownEvent?()
+        return nil
+    }
+
     func teardown() {
         lock.lock()
         _teardownCount += 1
+        let shouldMarkInactive = !_didMarkInactive
+        _didMarkInactive = true
         lock.unlock()
-        onTeardown?()
+        onTeardownHook?()
+        if shouldMarkInactive {
+            onMarkInactive?()
+        }
+        onTeardownEvent?()
     }
 }
 
@@ -418,8 +684,14 @@ private final class MockCoordinatorLiveBackend: AudioPassthroughBackend, @unchec
     private var _recordedTransposes: [PitchTranspose] = []
     private var _recordedOutputDeviceSelections: [AudioOutputDeviceSelection] = []
     private var _createdSessions: [MockCoordinatorLiveSession] = []
+    private var _startAttemptCount = 0
     var nextStartError: AudioCaptureError?
     var onLifecycleEvent: (@Sendable (String) -> Void)?
+    var onProducerActiveChanged: (@Sendable (Int) -> Void)?
+    var onStartSession: (@Sendable (Int) -> Void)?
+    var onWaitUntilMutedHandoffSilent: (@Sendable (TimeInterval, @Sendable () -> Bool) -> Void)?
+    var onTeardownAndDetachReusableTap: (@Sendable () -> Void)?
+    var onTeardown: (@Sendable () -> Void)?
 
     var dspConfiguration: DSPConfiguration {
         lock.lock()
@@ -492,20 +764,44 @@ private final class MockCoordinatorLiveBackend: AudioPassthroughBackend, @unchec
         for source: AudioCaptureSource,
         outputDeviceSelection: AudioOutputDeviceSelection
     ) throws -> any AudioPassthroughSession {
+        try startSession(for: source, outputDeviceSelection: outputDeviceSelection, reusingTap: nil)
+    }
+
+    func startSession(
+        for source: AudioCaptureSource,
+        outputDeviceSelection: AudioOutputDeviceSelection,
+        reusingTap reusableTap: (any ReusableProcessTap)?
+    ) throws -> any AudioPassthroughSession {
         lock.lock()
         if let error = nextStartError {
             nextStartError = nil
             lock.unlock()
             throw error
         }
+        _startAttemptCount += 1
+        let attempt = _startAttemptCount
         let config = _dspConfiguration
         let lifecycle = onLifecycleEvent
+        let producerChanged = onProducerActiveChanged
+        let startHook = onStartSession
+        let waitHook = onWaitUntilMutedHandoffSilent
+        let detachHook = onTeardownAndDetachReusableTap
+        let teardownHook = onTeardown
         _recordedOutputDeviceSelections.append(outputDeviceSelection)
+        lock.unlock()
+
+        producerChanged?(1)
+        startHook?(attempt)
         let session = MockCoordinatorLiveSession(
             outputDevice: AudioOutputDevice(id: 50, uid: "TestOut", name: "TestOut", sampleRate: 48_000),
             dspConfiguration: config,
-            onTeardown: { lifecycle?("live.teardown") }
+            onTeardownEvent: { lifecycle?("live.teardown") },
+            onWaitUntilMutedHandoffSilent: waitHook,
+            onTeardownAndDetachReusableTap: detachHook,
+            onTeardownHook: teardownHook,
+            onMarkInactive: { producerChanged?(-1) }
         )
+        lock.lock()
         _createdSessions.append(session)
         lock.unlock()
         lifecycle?("live.start")
