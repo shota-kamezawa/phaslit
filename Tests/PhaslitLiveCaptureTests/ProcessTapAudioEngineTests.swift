@@ -1111,6 +1111,49 @@ struct ProcessTapAudioEngineTests {
         }
     }
 
+    @Test("Retry after the backend destroyed the reused tap recovers without extra invalidation by the engine")
+    func retryAfterBackendDestroyedReusedTapRecovers() throws {
+        let speakers = AudioOutputDevice(
+            id: 10, uid: "BuiltInSpeakers", name: "Speakers", sampleRate: 48_000, isDefault: true
+        )
+        let usbDAC = AudioOutputDevice(
+            id: 20, uid: "USB-DAC", name: "USB DAC", sampleRate: 48_000, isDefault: false
+        )
+        let backend = MockPassthroughBackend(outputDevice: speakers, availableDevices: [speakers, usbDAC])
+        let monitorFactory = MockSessionMonitorFactory()
+        let engine = ProcessTapAudioEngine(
+            backend: backend,
+            monitorFactory: monitorFactory,
+            outputDeviceSelection: .device(uid: "USB-DAC"),
+            reconfigurationDebounceInterval: 0.02,
+            reconfigurationRetryDelay: 0.01,
+            maxReconfigurationRetries: 2
+        )
+
+        try engine.start(source: .systemAudio)
+        let recovered = DispatchSemaphore(value: 0)
+        engine.setEventHandler { event in
+            if case .stateChanged(.running) = event {
+                recovered.signal()
+            }
+        }
+
+        backend.availableDevices = [speakers]
+        backend.invalidatesReusedTapOnQueuedError = true
+        backend.queuedErrors = [.aggregateDeviceCreationFailed(status: -1)]
+        monitorFactory.monitors[0].emit(.outputDeviceDisconnected(deviceID: 20))
+
+        let detachedTap = try #require(backend.createdSessions[0].detachedTap)
+        #expect(recovered.wait(timeout: .now() + 2.0) == .success)
+        #expect(backend.receivedReusedTaps.count == 3)
+        #expect(backend.receivedReusedTaps[1] === detachedTap)
+        #expect(backend.receivedReusedTaps[2] === detachedTap)
+        #expect(detachedTap.invalidateCount == 1)
+
+        engine.stop()
+        #expect(detachedTap.invalidateCount == 1)
+    }
+
     @Test("Disconnecting an explicit output device falls back to system default and notifies")
     func explicitOutputDeviceDisconnectFallsBackToSystemDefault() throws {
         let speakers = AudioOutputDevice(
@@ -1695,6 +1738,7 @@ private final class MockPassthroughBackend: AudioPassthroughBackend, @unchecked 
     private var _receivedReusedTaps: [MockReusableProcessTap?] = []
     private var _nextError: (any Error)?
     private var _queuedErrors: [AudioCaptureError] = []
+    private var _invalidatesReusedTapOnQueuedError = false
     private var _startAttemptCount = 0
     private var _supportsInPlaceDSPUpdate = true
     private var _onLifecycleEvent: (@Sendable (String) -> Void)?
@@ -1829,6 +1873,19 @@ private final class MockPassthroughBackend: AudioPassthroughBackend, @unchecked 
         }
     }
 
+    var invalidatesReusedTapOnQueuedError: Bool {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _invalidatesReusedTapOnQueuedError
+        }
+        set {
+            lock.lock()
+            defer { lock.unlock() }
+            _invalidatesReusedTapOnQueuedError = newValue
+        }
+    }
+
     init(outputDevice: AudioOutputDevice, availableDevices: [AudioOutputDevice] = []) {
         self._outputDevice = outputDevice
         self._availableDevices = availableDevices
@@ -1857,6 +1914,9 @@ private final class MockPassthroughBackend: AudioPassthroughBackend, @unchecked 
         _receivedReusedTaps.append(reusableTap as? MockReusableProcessTap)
         _onLifecycleEvent?(reusableTap != nil ? "startSession(reusedTap)" : "startSession")
         if !_queuedErrors.isEmpty {
+            if _invalidatesReusedTapOnQueuedError {
+                reusableTap?.invalidate()
+            }
             throw _queuedErrors.removeFirst()
         }
         if let error = _nextError {

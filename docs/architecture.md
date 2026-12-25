@@ -108,9 +108,9 @@ flowchart TB
 
 ### 4. ライブ入力の Process Tap 再利用・無音化ハンドオフ・デバイス列挙
 
-- **Process Tap 再利用**: `CATapMuteBehavior.muted` と `CoreAudioProcessTap`（`ReusableProcessTap`）で対象アプリの直接出力を抑止する。出力切替・抜去リトライ時は Aggregate Device を破棄しつつ Tap を再利用して原音漏れを防ぎ、`stop()`・ソース切替・リトライ終了時に破棄してミュートを解除する。
-- **4 ms 無音化ハンドオフ**: 再構成時は `AtomicHandoffMuteFlag` で `LiveHandoffMuteState`（4 ms・最小 64 サンプル）を武装し、無音化確認後に Aggregate Device を破棄する。`passthroughIOProc` は先頭と `routeWithPipeline` 直後の両方で `isFullySilent` を確認・通知し、1 コールバック遅延を回避する。
-- **内部 Aggregate 除外・出力調停**: `AudioInputDeviceCatalog` / `AudioOutputDeviceCatalog` は `isHidden` と `io.github.shota-kamezawa.phaslit.` / `CADefaultDeviceAggregate-`（UID・表示名）を除外する。`AudioOutputDeviceSelection` を 3 エンジンで一元調停し、同一実効デバイス間の切替は再構成をスキップする。
+- **Process Tap 再利用**: `CATapMuteBehavior.muted` と `CoreAudioProcessTap`（`ReusableProcessTap`）で対象アプリの直接出力を抑止。切替・抜去リトライ時は Aggregate Device を破棄し Tap を再利用（再アタッチ失敗時は新規 Tap へ置換、再失敗時は次リトライまで一時不在）。`stop()`・ソース切替・リトライ終了・`deinit` で破棄しミュート解除。
+- **4 ms 無音化ハンドオフ**: 再構成時は `AtomicHandoffMuteFlag` で `LiveHandoffMuteState`（4 ms・最小 64 サンプル）を武装し、無音化確認・タイムアウト（40 ms）・キャンセル後に Aggregate Device を破棄（抜去時は即時）。`passthroughIOProc` は先頭と `routeWithPipeline` 直後で `isFullySilent` を通知し 1 コールバック遅延を回避。
+- **内部 Aggregate 除外・出力調停**: `AudioInputDeviceCatalog` / `AudioOutputDeviceCatalog` は `isHidden` と `io.github.shota-kamezawa.phaslit.` / `CADefaultDeviceAggregate-`（UID・表示名）を除外。`AudioOutputDeviceSelection` を 3 エンジンで一元調停し、同一実効デバイス間の切替は再構成をスキップ。
 
 ### 5. DSP アルゴリズム概要（公開学術手法・外部依存ゼロ・非 AI）
 

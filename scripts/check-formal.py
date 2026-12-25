@@ -148,6 +148,72 @@ SPEC_SUITES: tuple[FormalSpecSuite, ...] = (
             ),
         ),
     ),
+    FormalSpecSuite(
+        rel_path="specs/quint/LiveHandoffMute.qnt",
+        test_module="LiveHandoffMute",
+        source_files=(
+            "Sources/Audio/PhaslitLiveCapture/LivePipelineSwapSlot.swift",
+            "Sources/Audio/PhaslitLiveCapture/CoreAudioPassthroughBackend.swift",
+            "Sources/Audio/PhaslitLiveCapture/ProcessTapAudioEngine.swift",
+        ),
+        simulations=(
+            SimulationCase(
+                name="safety",
+                main_module="LiveHandoffMute",
+                invariants=(
+                    "NoRawAudioLeakDuringHandoff",
+                    "NoPrematureAggregateDestroy",
+                    "NoDoubleDestroyTap",
+                    "NoTapLeakWhenStopped",
+                    "HandoffMuteConsistency",
+                    "TapOwnershipConsistency",
+                ),
+                max_samples=1000,
+                max_steps=30,
+                expect_violation=None,
+            ),
+            SimulationCase(
+                name="buggy-premature-aggregate-destroy",
+                main_module="LiveHandoffMuteBuggyPrematureDestroy",
+                invariants=("NoPrematureAggregateDestroy",),
+                max_samples=200,
+                max_steps=20,
+                expect_violation="NoPrematureAggregateDestroy",
+            ),
+            SimulationCase(
+                name="buggy-retry-exhaust-tap-leak",
+                main_module="LiveHandoffMuteBuggyRetryLeak",
+                invariants=("NoTapLeakWhenStopped",),
+                max_samples=1000,
+                max_steps=30,
+                expect_violation="NoTapLeakWhenStopped",
+            ),
+            SimulationCase(
+                name="buggy-handoff-raw-audio-leak",
+                main_module="LiveHandoffMuteBuggyHandoffLeak",
+                invariants=("NoRawAudioLeakDuringHandoff",),
+                max_samples=200,
+                max_steps=20,
+                expect_violation="NoRawAudioLeakDuringHandoff",
+            ),
+            SimulationCase(
+                name="buggy-double-destroy-tap",
+                main_module="LiveHandoffMuteBuggyDoubleDestroy",
+                invariants=("NoDoubleDestroyTap",),
+                max_samples=1000,
+                max_steps=30,
+                expect_violation="NoDoubleDestroyTap",
+            ),
+            SimulationCase(
+                name="buggy-stale-retained-tap",
+                main_module="LiveHandoffMuteBuggyStaleRetainedTap",
+                invariants=("TapOwnershipConsistency",),
+                max_samples=1000,
+                max_steps=30,
+                expect_violation="TapOwnershipConsistency",
+            ),
+        ),
+    ),
 )
 
 
