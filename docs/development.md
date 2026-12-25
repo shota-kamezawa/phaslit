@@ -59,7 +59,7 @@ mise x -- lefthook install
 
 ### 機械検証と例外運用（`mise run check:lang`）
 
-- `scripts/check-language-policy.py` が英語原則領域への日本語混入を静的に検知します（`mise run check`・`lefthook.yml` の `pre-commit`・CI の `lint` ジョブで実行）。
+- `scripts/check-language-policy.py` が英語原則領域への日本語混入を静的に検知します（`mise run check`・`lefthook.yml` の `pre-commit`・CI の `lint-and-security` ジョブで実行）。
 - 英語コメント・docstring・`@Test` / `@Suite` 表示名の中で macOS アプリの UI 文言を引用する場合は、インラインのバッククォート（例: `` `システムデフォルト` ``）で囲みます。バッククォート外や未閉じバッククォートの日本語は違反として検知されます。
 - `scripts/release.py`・`scripts/ci-helpers.py` の GitHub 向け日本語本文生成は外部テンプレートへ切り出さず現行の純粋関数のまま維持し、当該関数内の文字列リテラルのみ検査対象から除外します（関数内のコメント・docstring は通常どおり英語で記述します）。
 

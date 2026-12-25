@@ -1,0 +1,85 @@
+name: "CI: Lint & Security"
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  lint-and-security:
+    name: Lint & Security
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify actions.lock
+        uses: github/gh-actions-lock@verify/v0.5.1
+
+      - name: Setup mise tools
+        uses: jdx/mise-action@v5.6.2
+        with:
+          minimum_release_age: "3d"
+
+      - name: Verify mise.lock
+        run: mise lock --check
+
+      - name: Scan secrets with gitleaks
+        run: mise run check:secrets
+
+      - name: Run compliance checks
+        run: mise run check:compliance
+
+      - name: Run architecture checks
+        run: mise run check:arch
+
+      - name: Run test quality checks
+        run: mise run check:tests
+
+      - name: Run language policy checks
+        run: mise run check:lang
+
+      - name: Run formal protocol checks with Quint
+        run: mise run check:formal
+
+      - name: Lint GitHub Actions & Dependabot
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: mise run lint:actions -- --online --online-max-wait=30s
+
+      - name: Lint shell scripts with shellcheck
+        run: mise run lint:shell
+
+      - name: Lint and check formatting of Python scripts with ruff
+        run: mise run lint:python
+
+      - name: Cache dprint plugins
+        uses: actions/cache@v6.1.0
+        with:
+          path: ~/.cache/dprint
+          key: ${{ runner.os }}-${{ runner.arch }}-dprint-${{ hashFiles('dprint.json', 'mise.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-dprint-
+
+      - name: Check formatting with dprint
+        run: mise run lint:dprint
+
+      - name: Run Python script unit tests with coverage
+        run: mise run coverage:scripts
