@@ -35,13 +35,23 @@ jobs:
           install_args: python github:quint-co/quint
 
       - name: Inspect Swift version
-        run: swift --version
+        id: swift-version
+        run: python3 scripts/ci-helpers.py swift-version-hash
 
       - name: Verify architecture against SwiftPM manifest
         run: mise run --skip-tools check:arch --dump-package
 
       - name: Format & Lint Swift sources
         run: mise run --skip-tools lint:swift
+
+      - name: Cache SwiftPM build artifacts
+        uses: actions/cache@v6.1.0
+        with:
+          path: .build
+          key: ${{ runner.os }}-${{ runner.arch }}-swiftpm-v2-${{ steps.swift-version.outputs.hash }}-${{ hashFiles('Package.swift', 'Package.resolved', 'scripts/run-tests.py') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-swiftpm-v2-${{ steps.swift-version.outputs.hash }}-
+            ${{ runner.os }}-${{ runner.arch }}-swiftpm-${{ steps.swift-version.outputs.hash }}-
 
       - name: Run tests with coverage
         run: mise run --skip-tools coverage
