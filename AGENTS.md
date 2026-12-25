@@ -46,12 +46,19 @@
 - **対象範囲**: 音声↔制御スレッド間のロックフリー共有状態・ライフサイクル管理、および複数リソース間の排他制御・ティアダウン・ハンドオフ／リトライ状態遷移を対象とする（単一スレッドの純粋計算や UI レイアウトは対象外）。
 - **運用・品質基準**: 設計先行（Spec-First）で `specs/quint/` の仕様を検証し、既モデル化領域のバグは先に仕様と再現テストを追加してから修正する。各仕様では正常不変条件の通過に加え、意図的バグ注入による反例検知を必須とする（詳細: [`docs/development.md`](docs/development.md)）。
 
-## 8. ローカル検証コマンド
+## 8. 言語方針
+
+`mise run check:lang`（`scripts/check-language-policy.py`）で英語原則領域への日本語混入を機械検証する（区分表の詳細は [`docs/development.md`](docs/development.md)）。
+
+- **日本語**: Markdown ドキュメント、Quint 仕様コメント（`specs/quint/*.qnt`）、macOS アプリのユーザー向け UI 文言・`LocalizedError`、GitHub 向け自動生成本文（`scripts/release.py`・`scripts/ci-helpers.py` の純粋関数）。
+- **英語**: `Sources/`・`Tests/`・`scripts/` のコメント・Doc コメント・docstring・`# noqa` 理由・`@Test("...")` / `@Suite("...")` 表示名、`PhaslitBenchmark`（`phaslit-analyze`）のエラー文・ヘルプ・出力、`scripts/*.py` の CLI 出力・例外・違反メッセージ（バッククォート内のアプリ UI 文言引用は許容）。
+
+## 9. ローカル検証コマンド
 
 変更後は以下で規約・品質チェックを確認してください（`lefthook` の `pre-commit` / `pre-push` および CI の `lint` / `build-and-test` でも検証されます）。
 
 ```bash
-# 静的検証・スクリプトテストの一括実行（compliance / arch / tests / formal / actions / shell / swift / python / dprint / scripts）
+# 静的検証・スクリプトテストの一括実行（compliance / arch / tests / lang / formal / actions / shell / swift / python / dprint / scripts）
 mise run check
 
 # 単体テスト（カバレッジ計測・閾値検証付きで確認する場合は mise run coverage）

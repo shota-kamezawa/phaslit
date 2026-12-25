@@ -458,7 +458,7 @@ class RepositoryIconAssetsTests(unittest.TestCase):
                     referenced_assets.add(image_name)
                     svg_path = icon_bundle / "Assets" / image_name
                     self.assertTrue(svg_path.is_file(), f"Missing asset {svg_path}")
-                    root = ET.fromstring(svg_path.read_text(encoding="utf-8"))  # noqa: S314  # リポジトリ内 SVG 検証
+                    root = ET.fromstring(svg_path.read_text(encoding="utf-8"))  # noqa: S314  # validates in-repo SVG assets
                     self.assertEqual(root.attrib.get("viewBox"), "0 0 1024 1024")
                     self.assertEqual(root.attrib.get("width"), "1024")
                     self.assertEqual(root.attrib.get("height"), "1024")

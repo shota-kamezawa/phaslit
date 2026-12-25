@@ -165,15 +165,15 @@ class CheckTargetDependenciesTests(unittest.TestCase):
             violations, _ = arch.check_target_dependencies(tmp, targets)
 
         joined = "\n".join(violations)
-        self.assertIn("下位レイヤーから上位レイヤーへの逆依存", joined)
-        self.assertIn("Audio 機能スライス間の横参照は禁止されています", joined)
-        self.assertIn("Audio 共通 HAL から Audio 機能スライスへの逆依存は禁止されています", joined)
-        self.assertIn("Application 層から CPhaslitAtomics への直依存は禁止されています", joined)
-        self.assertIn("Presentation 層から Audio 層 / CPhaslitAtomics への直依存は禁止されています", joined)
-        self.assertIn("未登録の本番ターゲット `UnknownTarget`", joined)
+        self.assertIn("Reverse dependency from lower layer to higher layer", joined)
+        self.assertIn("Cross-dependency between Audio feature slices is forbidden", joined)
+        self.assertIn("Reverse dependency from Audio shared HAL to an Audio feature slice is forbidden", joined)
+        self.assertIn("Direct dependency from Application layer to CPhaslitAtomics is forbidden", joined)
+        self.assertIn("Direct dependency from Presentation layer to Audio layer / CPhaslitAtomics is forbidden", joined)
+        self.assertIn("Unregistered production target `UnknownTarget`", joined)
         self.assertIn("scripts/check-architecture.py", joined)
-        self.assertIn("未定義のレイヤーディレクトリ", joined)
-        self.assertIn("未登録のディレクトリ", joined)
+        self.assertIn("Undefined layer directory", joined)
+        self.assertIn("not registered in Package.swift", joined)
 
 
 class CheckForbiddenImportsTests(unittest.TestCase):
@@ -201,10 +201,10 @@ import AudioToolbox
             violations = arch.check_forbidden_imports(tmp)
 
         joined = "\n".join(violations)
-        self.assertIn("Sample.swift:5: 禁止されたフレームワーク `SwiftUI`", joined)
-        self.assertIn("Sample.swift:6: 禁止されたフレームワーク `AudioToolbox`", joined)
-        self.assertIn("Bridge.m:3: 禁止されたフレームワーク `CoreAudio`", joined)
-        self.assertIn("Bridge.m:4: 禁止されたフレームワーク `AVFoundation`", joined)
+        self.assertIn("Sample.swift:5: Forbidden framework import `SwiftUI`", joined)
+        self.assertIn("Sample.swift:6: Forbidden framework import `AudioToolbox`", joined)
+        self.assertIn("Bridge.m:3: Forbidden framework import `CoreAudio`", joined)
+        self.assertIn("Bridge.m:4: Forbidden framework import `AVFoundation`", joined)
         self.assertNotIn("AppKit", joined)
         self.assertNotIn("AVFAudio", joined)
 
@@ -223,15 +223,15 @@ class CheckDocBudgetsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             violations, _ = arch.check_doc_budgets(tmp)
         self.assertEqual(len(violations), 1)
-        self.assertIn("必須ドキュメントが見つかりません", violations[0])
+        self.assertIn("Required document not found", violations[0])
 
         with tempfile.TemporaryDirectory() as tmp:
             too_long = "\n".join(["a" * 50] * 105)
             Path(tmp, "AGENTS.md").write_text(too_long, encoding="utf-8")
             violations, _ = arch.check_doc_budgets(tmp)
         self.assertEqual(len(violations), 1)
-        self.assertIn("行数 105 > 上限 100", violations[0])
-        self.assertIn("文字数 5354 > 上限 4500", violations[0])
+        self.assertIn("lines 105 > max 100", violations[0])
+        self.assertIn("chars 5354 > max 4500", violations[0])
 
     def test_strip_non_prose_excludes_html_comments_and_mermaid_blocks(self) -> None:
         sample = (
@@ -292,7 +292,7 @@ class CheckDocBudgetsTests(unittest.TestCase):
             )
             violations, _ = arch.check_doc_budgets(tmp)
         self.assertEqual(len(violations), 1)
-        self.assertIn("文字数 8003 > 上限 8000", violations[0])
+        self.assertIn("chars 8003 > max 8000", violations[0])
 
 
 class MainEntrypointTests(unittest.TestCase):

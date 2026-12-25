@@ -107,4 +107,25 @@ struct CLIOptionsTests {
             _ = try CLIOptions.parse(["a.wav", "--section", "10"])
         }
     }
+
+    @Test("Formats English error descriptions with embedded argument values")
+    func formatsEnglishErrorDescriptions() {
+        let cases: [(CLIParseError, String)] = [
+            (.missingInputPath, "--help"),
+            (.unexpectedPositionalArgument("extra.wav"), "extra.wav"),
+            (.unknownOption("--bogus"), "--bogus"),
+            (.missingOptionValue("--fft-size"), "--fft-size"),
+            (.invalidFFTSize("1500"), "1500"),
+            (.invalidHopSize("0"), "0"),
+            (.incompatibleDSPConfiguration(fftSize: 1024, hopSize: 768), "fftSize: 1024, hopSize: 768"),
+            (.invalidSection("20-10"), "20-10"),
+        ]
+
+        let descriptions = cases.map { $0.0.errorDescription }
+        #expect(Set(descriptions.compactMap { $0 }).count == cases.count)
+        for (error, expectedSubstring) in cases {
+            let description = error.errorDescription ?? ""
+            #expect(description.contains(expectedSubstring))
+        }
+    }
 }

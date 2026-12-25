@@ -139,6 +139,27 @@ struct OfflineDSPAnalyzerTests {
         }
     }
 
+    @Test("Formats English AudioLoadError descriptions with embedded context")
+    func formatsEnglishAudioLoadErrorDescriptions() {
+        let cases: [(AudioLoadError, [String])] = [
+            (.fileNotFound("/tmp/missing.wav"), ["not found", "/tmp/missing.wav"]),
+            (.openFailed(path: "/tmp/bad.wav", reason: "corrupt"), ["/tmp/bad.wav", "corrupt"]),
+            (.invalidFormat("channelCount=0"), ["channelCount=0"]),
+            (.emptyAudio("/tmp/empty.wav"), ["/tmp/empty.wav"]),
+            (.sectionOutOfRange(startSeconds: 3.0, durationSeconds: 2.0), ["3.00s", "2.00s"]),
+            (.readFailed("buffer error"), ["buffer error"]),
+        ]
+
+        let descriptions = cases.map { $0.0.errorDescription }
+        #expect(Set(descriptions.compactMap { $0 }).count == cases.count)
+        for (error, expectedSubstrings) in cases {
+            let description = error.errorDescription ?? ""
+            for expected in expectedSubstrings {
+                #expect(description.contains(expected))
+            }
+        }
+    }
+
     @Test("Handles mono and silent WAV inputs cleanly without NaN output")
     func handlesMonoAndSilentInputs() throws {
         let tempDir = try makeTemporaryDirectory()

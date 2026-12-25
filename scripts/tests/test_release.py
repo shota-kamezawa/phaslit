@@ -60,14 +60,14 @@ class VerifyVersionTests(unittest.TestCase):
             with redirect_stderr(err):
                 code = release.main(["verify-version", "0.6.0", str(plist_path)])
             self.assertEqual(code, 1)
-            self.assertIn("バージョンが一致しません", err.getvalue())
+            self.assertIn("Version mismatch", err.getvalue())
 
             _write_plist(plist_path, "0.6.0", "0")
             err2 = io.StringIO()
             with redirect_stderr(err2):
                 code2 = release.main(["verify-version", "0.6.0", str(plist_path)])
             self.assertEqual(code2, 1)
-            self.assertIn("正の整数ではありません", err2.getvalue())
+            self.assertIn("not a positive integer", err2.getvalue())
 
     def test_real_repository_info_plist_parses_cleanly(self) -> None:
         repo_root = Path(__file__).resolve().parent.parent.parent
@@ -94,7 +94,7 @@ class PreflightTests(unittest.TestCase):
                     },
                 )
             self.assertEqual(code, 1)
-            self.assertIn("main ブランチからのみ実行できます", err.getvalue())
+            self.assertIn("main branch", err.getvalue())
 
     def test_allows_non_main_when_dry_run_and_writes_outputs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -148,7 +148,7 @@ class PreflightTests(unittest.TestCase):
                     runner=fake_runner,
                 )
             self.assertEqual(code, 1)
-            self.assertIn("タグ v1.0.0 は既に存在します", err.getvalue())
+            self.assertIn("Tag v1.0.0 already exists", err.getvalue())
 
 
 class PackageAndChecksumTests(unittest.TestCase):
@@ -226,7 +226,7 @@ class PackageAndChecksumTests(unittest.TestCase):
                     },
                 )
             self.assertEqual(bad_code, 1)
-            self.assertIn("ビルド時の値と一致しません", mismatch_err.getvalue())
+            self.assertIn("does not match build digest", mismatch_err.getvalue())
 
 
 class PublishTests(unittest.TestCase):
@@ -254,7 +254,7 @@ class PublishTests(unittest.TestCase):
             with redirect_stderr(err):
                 code = release.main(["publish"], root_dir=root, environ=env, runner=existing_release)
             self.assertEqual(code, 1)
-            self.assertIn("GitHub Release v1.2.3 は既に存在します", err.getvalue())
+            self.assertIn("GitHub Release v1.2.3 already exists", err.getvalue())
 
             def existing_tag(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
                 if cmd[:2] == ["gh", "api"]:
@@ -265,7 +265,7 @@ class PublishTests(unittest.TestCase):
             with redirect_stderr(err2):
                 code2 = release.main(["publish"], root_dir=root, environ=env, runner=existing_tag)
             self.assertEqual(code2, 1)
-            self.assertIn("リモートにタグ v1.2.3 が既に存在します", err2.getvalue())
+            self.assertIn("Remote tag v1.2.3 already exists", err2.getvalue())
 
     def test_creates_release_with_expected_notes_and_assets(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

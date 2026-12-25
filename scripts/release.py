@@ -62,22 +62,22 @@ def write_github_output(
 
 def read_info_plist_versions(info_plist_path: Path) -> tuple[str, str]:
     if not info_plist_path.is_file():
-        raise ReleaseError(f"Info.plist が見つかりません: {info_plist_path}")
+        raise ReleaseError(f"Info.plist not found: {info_plist_path}")
     try:
         with info_plist_path.open("rb") as fh:
             data = plistlib.load(fh)
     except (OSError, plistlib.InvalidFileException, ValueError) as exc:
-        raise ReleaseError(f"Info.plist の読み込みに失敗しました ({info_plist_path}): {exc}") from exc
+        raise ReleaseError(f"Failed to read Info.plist ({info_plist_path}): {exc}") from exc
 
     if not isinstance(data, dict):
-        raise ReleaseError(f"Info.plist のルート構造が不正です: {info_plist_path}")
+        raise ReleaseError(f"Invalid Info.plist root structure: {info_plist_path}")
 
     short_version = data.get("CFBundleShortVersionString")
     build_version = data.get("CFBundleVersion")
     if not isinstance(short_version, str):
-        raise ReleaseError("Info.plist に文字列の CFBundleShortVersionString がありません。")
+        raise ReleaseError("Info.plist is missing string CFBundleShortVersionString.")
     if not isinstance(build_version, str):
-        raise ReleaseError("Info.plist に文字列の CFBundleVersion がありません。")
+        raise ReleaseError("Info.plist is missing string CFBundleVersion.")
     return short_version, build_version
 
 
@@ -86,21 +86,19 @@ def verify_release_version(
     info_plist_path: Path,
 ) -> VerifiedVersion:
     if not SEMVER_PATTERN.match(expected_version):
-        raise ReleaseError(
-            f"バージョンは 'v' なしの 3 桁 SemVer (X.Y.Z) で指定してください (got: '{expected_version}')."
-        )
+        raise ReleaseError(f"Version must be a 3-part SemVer (X.Y.Z) without leading 'v' (got: '{expected_version}').")
 
     plist_version, plist_build = read_info_plist_versions(info_plist_path)
 
     if not SEMVER_PATTERN.match(plist_version):
         raise ReleaseError(
-            f"Info.plist の CFBundleShortVersionString が 3 桁 SemVer (X.Y.Z) ではありません (got: '{plist_version}')."
+            f"Info.plist CFBundleShortVersionString is not a 3-part SemVer (X.Y.Z) (got: '{plist_version}')."
         )
     if not POSITIVE_INT_PATTERN.match(plist_build):
-        raise ReleaseError(f"Info.plist の CFBundleVersion が正の整数ではありません (got: '{plist_build}').")
+        raise ReleaseError(f"Info.plist CFBundleVersion is not a positive integer (got: '{plist_build}').")
     if plist_version != expected_version:
         raise ReleaseError(
-            "バージョンが一致しません "
+            "Version mismatch "
             f"(expected: '{expected_version}', Info.plist CFBundleShortVersionString: '{plist_version}')."
         )
 
@@ -121,13 +119,13 @@ def compute_sha256(file_path: Path) -> str:
 
 def parse_checksum_file(checksum_path: Path) -> tuple[str, str]:
     if not checksum_path.is_file():
-        raise ReleaseError(f"チェックサムファイルが見つかりません: {checksum_path}")
+        raise ReleaseError(f"Checksum file not found: {checksum_path}")
     lines = [line.strip() for line in checksum_path.read_text(encoding="utf-8").splitlines() if line.strip()]
     if len(lines) != 1:
-        raise ReleaseError(f"チェックサムファイルの行数が不正です (expected: 1, got: {len(lines)}): {checksum_path}")
+        raise ReleaseError(f"Invalid line count in checksum file (expected: 1, got: {len(lines)}): {checksum_path}")
     match = CHECKSUM_LINE_PATTERN.match(lines[0])
     if not match:
-        raise ReleaseError(f"チェックサムファイルの形式が不正です: {lines[0]}")
+        raise ReleaseError(f"Invalid checksum file format: {lines[0]}")
     return match.group(1), match.group(2)
 
 
@@ -141,25 +139,22 @@ def verify_checksum_and_digest(
     checksum_path = dist_dir / checksum_name
 
     if not archive_path.is_file():
-        raise ReleaseError(f"アーカイブが見つかりません: {archive_path}")
+        raise ReleaseError(f"Archive not found: {archive_path}")
 
     recorded_digest, recorded_name = parse_checksum_file(checksum_path)
     if recorded_name != archive_name:
-        raise ReleaseError(
-            f"チェックサムファイルの対象名が一致しません (expected: {archive_name}, actual: {recorded_name})。"
-        )
+        raise ReleaseError(f"Checksum file target name mismatch (expected: {archive_name}, actual: {recorded_name}).")
 
     actual_sha256 = compute_sha256(archive_path)
     if actual_sha256 != recorded_digest:
         raise ReleaseError(
-            "アーカイブの SHA-256 がチェックサムファイルと一致しません "
-            f"(checksum file: {recorded_digest}, actual: {actual_sha256})。"
+            f"Archive SHA-256 does not match checksum file (checksum file: {recorded_digest}, actual: {actual_sha256})."
         )
 
     if not SHA256_HEX_PATTERN.match(expected_sha256) or actual_sha256 != expected_sha256:
         raise ReleaseError(
-            "ダウンロードした成果物の SHA-256 がビルド時の値と一致しません "
-            f"(expected: {expected_sha256}, actual: {actual_sha256})。"
+            "Downloaded artifact SHA-256 does not match build digest "
+            f"(expected: {expected_sha256}, actual: {actual_sha256})."
         )
     return actual_sha256
 
@@ -205,7 +200,7 @@ def render_release_notes(
 def _require_env(env: Mapping[str, str], key: str) -> str:
     value = env.get(key, "").strip()
     if not value:
-        raise ReleaseError(f"必須の環境変数 {key} が設定されていません。")
+        raise ReleaseError(f"Required environment variable {key} is not set.")
     return value
 
 
@@ -230,7 +225,7 @@ def cmd_preflight(
     runner: Callable[..., subprocess.CompletedProcess[str]],
 ) -> int:
     if args:
-        raise ReleaseError(f"preflight は引数を取りません: {' '.join(args)}")
+        raise ReleaseError(f"preflight takes no arguments: {' '.join(args)}")
 
     input_version = _require_env(env, "INPUT_VERSION")
     dry_run = env.get("DRY_RUN", "false").strip()
@@ -238,8 +233,8 @@ def cmd_preflight(
 
     if dry_run != "true" and target_ref != "refs/heads/main":
         raise ReleaseError(
-            f"本番リリースは main ブランチからのみ実行できます (current ref: {target_ref})。\n"
-            "検証のみ行う場合は dry_run=true を指定してください。"
+            f"Production releases can only run from the main branch (current ref: {target_ref}).\n"
+            "Set dry_run=true to run verification only."
         )
 
     verified = verify_release_version(input_version, root_dir / "Resources" / "Info.plist")
@@ -252,7 +247,7 @@ def cmd_preflight(
         text=True,
     )
     if tag_check.returncode == 0:
-        raise ReleaseError(f"タグ {tag} は既に存在します。")
+        raise ReleaseError(f"Tag {tag} already exists.")
 
     write_github_output(
         {"tag": tag, "build_number": verified.build_number},
@@ -269,16 +264,16 @@ def cmd_package(
     machine_fn: Callable[[], str],
 ) -> int:
     if args:
-        raise ReleaseError(f"package は引数を取りません: {' '.join(args)}")
+        raise ReleaseError(f"package takes no arguments: {' '.join(args)}")
 
     arch = machine_fn()
     if arch != "arm64":
-        raise ReleaseError(f"想定外のアーキテクチャです ({arch})。Apple Silicon (arm64) ランナーで実行してください。")
+        raise ReleaseError(f"Unexpected architecture ({arch}). Run on an Apple Silicon (arm64) runner.")
 
     tag = _require_env(env, "TAG")
     app_bundle = root_dir / "build" / "Phaslit.app"
     if not app_bundle.exists():
-        raise ReleaseError(f"ビルド済みバンドルが見つかりません: {app_bundle}")
+        raise ReleaseError(f"Built bundle not found: {app_bundle}")
 
     dist_dir = root_dir / "dist"
     archive_name = f"Phaslit-{tag}-macos-arm64.zip"
@@ -304,11 +299,11 @@ def cmd_package(
         return int(ditto_res.returncode)
 
     if not archive_path.is_file():
-        raise ReleaseError(f"アーカイブが生成されませんでした: {archive_path}")
+        raise ReleaseError(f"Archive was not created: {archive_path}")
 
     archive_sha256 = compute_sha256(archive_path)
     if not SHA256_HEX_PATTERN.match(archive_sha256):
-        raise ReleaseError(f"算出した SHA-256 ダイジェストの形式が不正です ({archive_sha256})。")
+        raise ReleaseError(f"Computed SHA-256 digest has invalid format ({archive_sha256}).")
 
     checksum_path = dist_dir / checksum_name
     checksum_path.write_text(f"{archive_sha256}  {archive_name}\n", encoding="utf-8")
@@ -334,11 +329,11 @@ def _parse_dist_dir_arg(args: Sequence[str], default_dist_dir: Path) -> Path:
     while idx < len(args):
         if args[idx] == "--dist-dir":
             if idx + 1 >= len(args):
-                raise ReleaseError("--dist-dir にはディレクトリパスを指定してください。")
+                raise ReleaseError("--dist-dir requires a directory path.")
             dist_dir = Path(args[idx + 1])
             idx += 2
         else:
-            raise ReleaseError(f"不明な引数です: {args[idx]}")
+            raise ReleaseError(f"Unknown argument: {args[idx]}")
     return dist_dir
 
 
@@ -377,7 +372,7 @@ def cmd_publish(
         text=True,
     )
     if release_view.returncode == 0:
-        raise ReleaseError(f"GitHub Release {tag} は既に存在します。")
+        raise ReleaseError(f"GitHub Release {tag} already exists.")
 
     tag_api = runner(
         ["gh", "api", f"repos/{target_repo}/git/ref/tags/{tag}"],
@@ -385,7 +380,7 @@ def cmd_publish(
         text=True,
     )
     if tag_api.returncode == 0:
-        raise ReleaseError(f"リモートにタグ {tag} が既に存在します。")
+        raise ReleaseError(f"Remote tag {tag} already exists.")
 
     notes = render_release_notes(
         build_number=build_number,

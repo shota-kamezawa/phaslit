@@ -298,7 +298,7 @@ class MiseTomlContractTests(unittest.TestCase):
 
 class DprintConfigContractTests(unittest.TestCase):
     def _load_config(self) -> dict[str, object]:
-        # 標準 JSON（コメント・末尾カンマなし）であることは json.loads の成功で保証する
+        # Successful json.loads confirms standard JSON without comments or trailing commas.
         data = json.loads((REPO_ROOT / "dprint.json").read_text(encoding="utf-8"))
         self.assertIsInstance(data, dict)
         return data
@@ -614,8 +614,8 @@ class CIResultExtractedStepTests(unittest.TestCase):
         script = self._extract_ci_result_script()
         env = dict(os.environ)
         env["NEEDS_JSON"] = json.dumps(payload)
-        return subprocess.run(  # noqa: S603  # CI ワークフロー抽出スクリプトの契約テスト実行
-            ["bash", "-euo", "pipefail", "-c", script],  # noqa: S607  # PATH 上の bash を使用
+        return subprocess.run(  # noqa: S603  # executes contract test for extracted CI workflow script
+            ["bash", "-euo", "pipefail", "-c", script],  # noqa: S607  # uses bash from PATH
             env=env,
             capture_output=True,
             text=True,

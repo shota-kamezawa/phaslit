@@ -58,22 +58,22 @@ enum CLIParseError: Error, Equatable, LocalizedError, Sendable {
     var errorDescription: String? {
         switch self {
         case .missingInputPath:
-            return "解析対象のローカル音声ファイルパスを指定してください。使い方は --help を参照してください。"
+            return "Specify a local audio file path to analyze. See --help for usage."
         case .unexpectedPositionalArgument(let argument):
-            return "想定外の位置引数が指定されました: \(argument)"
+            return "Unexpected positional argument: \(argument)"
         case .unknownOption(let option):
-            return "不明なオプションです: \(option)"
+            return "Unknown option: \(option)"
         case .missingOptionValue(let option):
-            return "オプション \(option) に値が指定されていません。"
+            return "Missing value for option \(option)."
         case .invalidFFTSize(let value):
-            return "--fft-size が無効です (\(value))。4 以上の 2 の累乗（例: 1024, 2048, 4096）を指定してください。"
+            return "Invalid --fft-size (\(value)). Specify a power of two >= 4 (e.g. 1024, 2048, 4096)."
         case .invalidHopSize(let value):
-            return "--hop-size が無効です (\(value))。正の整数を指定してください。"
+            return "Invalid --hop-size (\(value)). Specify a positive integer."
         case .incompatibleDSPConfiguration(let fftSize, let hopSize):
-            return "STFT 設定が無効です (fftSize: \(fftSize), hopSize: \(hopSize))。"
-                + "hopSize は fftSize/2 以下の約数である必要があります。"
+            return "Invalid STFT configuration (fftSize: \(fftSize), hopSize: \(hopSize)). "
+                + "hopSize must be a divisor of fftSize/2 or less."
         case .invalidSection(let value):
-            return "--section が無効です (\(value))。<開始秒>-<終了秒>（例: 10-40, 12.5-30.0, 15-, -20）形式で指定してください。"
+            return "Invalid --section (\(value)). Use <start>-<end> seconds format (e.g. 10-40, 12.5-30.0, 15-, -20)."
         }
     }
 }
