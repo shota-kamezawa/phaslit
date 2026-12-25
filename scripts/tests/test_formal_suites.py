@@ -70,10 +70,11 @@ class RepositorySuitesConfigTests(unittest.TestCase):
 
         self.assertEqual(
             [target.name for target in bundle.trace_targets],
-            ["LivePipelineSwapBox", "AudioInputCoordinator"],
+            ["LivePipelineSwapBox", "AudioInputCoordinator", "LiveHandoffMute"],
         )
         self.assertEqual(bundle.trace_targets[0].swift_test_filter, "LivePipelineSwapITFReplayTests")
         self.assertEqual(bundle.trace_targets[1].swift_test_filter, "AudioInputCoordinatorITFReplayTests")
+        self.assertEqual(bundle.trace_targets[2].swift_test_filter, "LiveHandoffMuteITFReplayTests")
 
         self.assertEqual(formal_suites.load_spec_suites(REPO_ROOT), bundle.spec_suites)
         self.assertEqual(formal_suites.load_verify_suites(REPO_ROOT), bundle.verify_suites)

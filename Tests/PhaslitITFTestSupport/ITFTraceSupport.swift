@@ -170,6 +170,17 @@ public indirect enum ITFValue: Equatable, Sendable, Decodable {
         return result
     }
 
+    public var intBoolMapValue: [Int: Bool]? {
+        guard case .map(let entries) = self else { return nil }
+        var result: [Int: Bool] = [:]
+        result.reserveCapacity(entries.count)
+        for entry in entries {
+            guard let key = entry.key.intValue, let value = entry.value.boolValue else { return nil }
+            result[key] = value
+        }
+        return result
+    }
+
     public var kindDescription: String {
         switch self {
         case .bool: return "bool"
@@ -285,6 +296,20 @@ public struct ITFState: Sendable {
                 stateIndex: index,
                 variable: name,
                 expected: "map<int, int>",
+                actual: raw.kindDescription
+            )
+        }
+        return parsed
+    }
+
+    public func intBoolMapValue(forVariable name: String, traceName: String) throws -> [Int: Bool] {
+        let raw = try value(forVariable: name, traceName: traceName)
+        guard let parsed = raw.intBoolMapValue else {
+            throw ITFReplayError.typeMismatch(
+                traceName: traceName,
+                stateIndex: index,
+                variable: name,
+                expected: "map<int, bool>",
                 actual: raw.kindDescription
             )
         }

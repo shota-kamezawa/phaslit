@@ -123,6 +123,62 @@ internal struct CoreAudioPassthroughHAL: Sendable {
     let destroyIOProcID: @Sendable (AudioDeviceID, AudioDeviceIOProcID) -> OSStatus
     let startDevice: @Sendable (AudioDeviceID, AudioDeviceIOProcID) -> OSStatus
     let stopDevice: @Sendable (AudioDeviceID, AudioDeviceIOProcID) -> OSStatus
+    let currentDate: @Sendable () -> Date
+    let sleepInterval: @Sendable (TimeInterval) -> Void
+
+    init(
+        outputDevices: @escaping @Sendable () throws -> [AudioOutputDevice],
+        defaultOutputDevice: @escaping @Sendable () throws -> AudioOutputDevice,
+        isDeviceAlive: @escaping @Sendable (AudioDeviceID) -> Bool,
+        streamConfigurationChannelCounts: @escaping @Sendable (AudioDeviceID, AudioObjectPropertyScope) -> [Int],
+        translatePIDToProcessObject: @escaping @Sendable (pid_t) -> AudioObjectID?,
+        processObjectList: @escaping @Sendable () throws -> [AudioObjectID],
+        processPID: @escaping @Sendable (AudioObjectID) -> pid_t?,
+        createProcessTap: @escaping @Sendable (CATapDescription) -> (OSStatus, AudioObjectID),
+        destroyProcessTap: @escaping @Sendable (AudioObjectID) -> OSStatus,
+        tapUID: @escaping @Sendable (AudioObjectID) throws -> String,
+        tapFormat: @escaping @Sendable (AudioObjectID) throws -> AudioStreamBasicDescription,
+        createAggregateDevice: @escaping @Sendable (CFDictionary) -> (OSStatus, AudioDeviceID),
+        destroyAggregateDevice: @escaping @Sendable (AudioDeviceID) -> OSStatus,
+        streamIDs: @escaping @Sendable (AudioDeviceID, AudioObjectPropertyScope) -> [AudioStreamID],
+        streamVirtualFormat: @escaping @Sendable (AudioStreamID) throws -> AudioStreamBasicDescription,
+        deviceStreamFormat:
+            @escaping @Sendable (AudioDeviceID, AudioObjectPropertyScope) throws -> AudioStreamBasicDescription,
+        deviceLatencyInfo: @escaping @Sendable (AudioDeviceID, Double) -> CoreAudioDeviceLatencyInfo,
+        createIOProcID:
+            @escaping @Sendable (AudioDeviceID, AudioDeviceIOProc, UnsafeMutableRawPointer?) -> (
+                OSStatus, AudioDeviceIOProcID?
+            ),
+        destroyIOProcID: @escaping @Sendable (AudioDeviceID, AudioDeviceIOProcID) -> OSStatus,
+        startDevice: @escaping @Sendable (AudioDeviceID, AudioDeviceIOProcID) -> OSStatus,
+        stopDevice: @escaping @Sendable (AudioDeviceID, AudioDeviceIOProcID) -> OSStatus,
+        currentDate: @escaping @Sendable () -> Date = { Date() },
+        sleepInterval: @escaping @Sendable (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) }
+    ) {
+        self.outputDevices = outputDevices
+        self.defaultOutputDevice = defaultOutputDevice
+        self.isDeviceAlive = isDeviceAlive
+        self.streamConfigurationChannelCounts = streamConfigurationChannelCounts
+        self.translatePIDToProcessObject = translatePIDToProcessObject
+        self.processObjectList = processObjectList
+        self.processPID = processPID
+        self.createProcessTap = createProcessTap
+        self.destroyProcessTap = destroyProcessTap
+        self.tapUID = tapUID
+        self.tapFormat = tapFormat
+        self.createAggregateDevice = createAggregateDevice
+        self.destroyAggregateDevice = destroyAggregateDevice
+        self.streamIDs = streamIDs
+        self.streamVirtualFormat = streamVirtualFormat
+        self.deviceStreamFormat = deviceStreamFormat
+        self.deviceLatencyInfo = deviceLatencyInfo
+        self.createIOProcID = createIOProcID
+        self.destroyIOProcID = destroyIOProcID
+        self.startDevice = startDevice
+        self.stopDevice = stopDevice
+        self.currentDate = currentDate
+        self.sleepInterval = sleepInterval
+    }
 
     static let live = CoreAudioPassthroughHAL(
         outputDevices: { try AudioOutputDeviceCatalog.fetchOutputDevices() },
@@ -772,6 +828,12 @@ internal final class CoreAudioPassthroughSession: AudioPassthroughSession, @unch
         self.hal = hal
     }
 
+    internal var activeOwnedTapID: AudioObjectID? {
+        lock.lock()
+        defer { lock.unlock() }
+        return ownedTap?.activeTapID
+    }
+
     var latencyMetrics: LiveCaptureLatencyMetrics? {
         lock.lock()
         let active = !isTornDown
@@ -862,7 +924,7 @@ internal final class CoreAudioPassthroughSession: AudioPassthroughSession, @unch
 
     func waitUntilMutedHandoffSilent(timeout: TimeInterval, shouldCancel: @Sendable () -> Bool) {
         let clampedTimeout = max(0, timeout)
-        let deadline = Date().addingTimeInterval(clampedTimeout)
+        let deadline = hal.currentDate().addingTimeInterval(clampedTimeout)
         while true {
             if handoffMuteFlag.isSilent {
                 return
@@ -873,11 +935,11 @@ internal final class CoreAudioPassthroughSession: AudioPassthroughSession, @unch
             if tornDown || shouldCancel() {
                 return
             }
-            let remaining = deadline.timeIntervalSinceNow
+            let remaining = deadline.timeIntervalSince(hal.currentDate())
             if remaining <= 0 {
                 return
             }
-            Thread.sleep(forTimeInterval: min(Self.handoffMutePollInterval, remaining))
+            hal.sleepInterval(min(Self.handoffMutePollInterval, remaining))
         }
     }
 
