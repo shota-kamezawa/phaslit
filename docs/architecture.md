@@ -1,7 +1,7 @@
 <!--
 役割: Phaslit の構造地図（レイヤー・ターゲット依存・機能スライス索引・重要不変条件）。
 Non-Goals: 個別関数カタログ、細かい実装手続き、時系列の変更履歴は書かない。
-メンテナンス原則: 追記ではなく置換（Replace, don't append）。2 軸バジェット上限 200 行 / 8,000 文字以内を維持する（mise run check:arch で機械検証）。
+メンテナンス原則: 追記ではなく置換（Replace, don't append）。2 軸バジェット上限 200 行 / 8,000 文字以内を維持する（文字数は HTML コメント・Mermaid 図を除く。mise run check:arch で機械検証）。
 -->
 
 # Phaslit アーキテクチャ
@@ -63,59 +63,56 @@ flowchart TB
 
 ### 機械強制される境界規則（`mise run check:arch` / `scripts/check-architecture.py`）
 
-- **ディレクトリ規約**: 全本番ターゲットを `Sources/<Layer>/<Target>` に配置し、`Package.swift` と一致させる（9 ターゲット、Swift 6 `package` 修飾子で境界強制）。
-- **禁止依存**: 下位→上位の逆依存、`Audio` スライス間の横参照、`PhaslitCoreAudioHAL`→`Audio` スライスへの逆依存、`Presentation`→`Audio` / `CPhaslitAtomics`、`Application`→`CPhaslitAtomics` の直依存。
-- **禁止 `import`**: `Sources/Core`・`Sources/Audio` での `SwiftUI` / `AppKit`、`Sources/Core/PhaslitDSP` での `CoreAudio` / `AVFAudio` / `AudioToolbox` / `AVFoundation`。
-- **2 軸バジェット**: `AGENTS.md`（80 行 / 3,500 文字）、`docs/architecture.md`（200 行 / 8,000 文字）。
+- **ディレクトリと依存境界**: 全本番ターゲットを `Sources/<Layer>/<Target>` に配置し、`Package.swift` と一致させます（Swift 6 `package` 修飾子で境界を強制）。逆依存、`Audio` スライス間横参照、`PhaslitCoreAudioHAL` / `Presentation` / `Application` の禁止依存、および層ごとの禁止 `import` の詳細は `scripts/check-architecture.py` を正とします。
+- **2 軸バジェット**: `AGENTS.md`（100 行 / 4,500 文字）、`docs/architecture.md`（200 行 / 8,000 文字、文字数は HTML コメント・Mermaid 図を除く）。
 
 ## 機能スライス索引
 
-| 機能領域 | 主ターゲット | エントリ型 | 対応テスト |
+| 機能領域 | 主ターゲット | 主要エントリ型 | 対応テスト |
 | - | - | - | - |
-| ライブキャプチャ | `PhaslitLiveCapture` | `ProcessTapAudioEngine`, `CoreAudioPassthroughBackend`, `RealtimePitchShiftStage`, `AudioProcessCatalog`（調整: `LiveCaptureController`） | `PhaslitLiveCaptureTests` |
-| ファイル再生 | `PhaslitFilePlayback` | `AudioFilePlaybackEngine`, `AVAudioFilePlaybackBackend`, `SpatialIsolationAudioUnit`（調整: `FilePlaybackController`） | `PhaslitFilePlaybackTests` |
-| 入力モニター | `PhaslitInputMonitor` | `InputMonitorAudioEngine`, `CoreAudioInputMonitorBackend`, `InputMonitorControlStore`（調整: `InputMonitorViewModel`） | `PhaslitInputMonitorTests`, `PhaslitApplicationTests` |
-| 共通 HAL | `PhaslitCoreAudioHAL` | `CoreAudioHAL`, `AggregateDeviceConfiguration`, `AudioOutputDeviceCatalog`, `AudioLatencyMetrics` | `PhaslitCoreAudioHALTests` |
-| DSP・2D スペクトル解析 | `PhaslitDSP`, `CPhaslitAtomics` | `StereoSTFTPipeline`, `SpatialIsolationProcessor`, `StereoClipProtector`, `SpatialSpectrumAnalyzer`, `SpatialParameterStore`, `SpatialSpectrumBuffer` | `PhaslitDSPTests` |
-| プリセット・設定永続化 | `PhaslitApplication` | `PhaslitViewModel`, `AudioInputCoordinator`, `SpatialPresetController`, `UserDefaultsSettingsStore`, `PersistedAppSettings` | `PhaslitApplicationTests` |
-| UI・メニューバー | `PhaslitApp` | `PhaslitApp`, `AppDelegate`, `ContentView`, `MenuBarMenuContentView`（常駐制御: `AppLifecycleController`） | `PhaslitAppTests`, `PhaslitApplicationTests` |
-| オフライン解析 CLI | `PhaslitBenchmark` | `PhaslitAnalyzeCommand`, `OfflineDSPAnalyzer`, `CLIOptions`（製品名: `phaslit-analyze`） | `PhaslitBenchmarkTests` |
+| ライブキャプチャ | `PhaslitLiveCapture` | `ProcessTapAudioEngine`, `CoreAudioPassthroughBackend`, `AudioProcessCatalog`（調整: `LiveCaptureController`） | `PhaslitLiveCaptureTests` |
+| ファイル再生 | `PhaslitFilePlayback` | `AudioFilePlaybackEngine`, `SpatialIsolationAudioUnit`（調整: `FilePlaybackController`） | `PhaslitFilePlaybackTests` |
+| 入力モニター | `PhaslitInputMonitor` | `InputMonitorAudioEngine`, `CoreAudioInputMonitorBackend`（調整: `InputMonitorViewModel`） | `PhaslitInputMonitorTests`, `PhaslitApplicationTests` |
+| 共通 HAL | `PhaslitCoreAudioHAL` | `CoreAudioHAL`, `AggregateDeviceConfiguration`, `AudioLatencyMetrics` | `PhaslitCoreAudioHALTests` |
+| DSP・2D スペクトル解析 | `PhaslitDSP`, `CPhaslitAtomics` | `StereoSTFTPipeline`, `SpatialIsolationProcessor`, `SpatialSpectrumBuffer` | `PhaslitDSPTests` |
+| プリセット・設定永続化 | `PhaslitApplication` | `PhaslitViewModel`, `AudioInputCoordinator`, `UserDefaultsSettingsStore` | `PhaslitApplicationTests` |
+| UI・メニューバー | `PhaslitApp` | `PhaslitApp`, `ContentView`, `MenuBarMenuContentView`（常駐制御: `AppLifecycleController`） | `PhaslitAppTests`, `PhaslitApplicationTests` |
+| オフライン解析 CLI | `PhaslitBenchmark` | `PhaslitAnalyzeCommand`, `OfflineDSPAnalyzer`（製品名: `phaslit-analyze`） | `PhaslitBenchmarkTests` |
 
 ## 重要不変条件（Invariants）
 
 ### 1. リアルタイム音声スレッド境界
 
-- Core Audio IOProc、`SpatialIsolationAudioUnit` のレンダーブロック、`StereoSTFTPipeline.process`、`StereoClipProtector.process`、`SpatialIsolationProcessor.processSpectrum`、`RealtimePitchShiftStage.process`、`LivePipelineDeclickState`、`LiveHandoffMuteState` は **ゼロアロケーション・ゼロロック・ゼロ Swift ARC トラフィック** で実行する。作業バッファ・FFT セットアップ・共分散状態・ピッチシフト AU はすべて初期化時に事前確保する。
-- UI / 制御スレッドと音声スレッド間の受け渡しは `CPhaslitAtomics` の C11 アトミックプリミティブ経由の wait-free 経路のみを使用する。
-  - Seqlock: `SpatialParameterStore`（DSP パラメータ）、`PitchShiftControlStore`（ライブピッチシフト制御）、`InputMonitorControlStore`（モニター制御）、`LivePipelineSwapBox`（ライブ STFT パイプライン差し替え）、遅延・入力レベルスナップショット
+- Core Audio IOProc、`SpatialIsolationAudioUnit` のレンダーブロック、および DSP / 遷移制御の音声経路は **ゼロアロケーション・ゼロロック・ゼロ Swift ARC トラフィック** で実行します。作業バッファや FFT セットアップ、共分散状態、ピッチシフト AU はすべて初期化時に事前確保します。
+- UI / 制御スレッドと音声スレッド間の受け渡しには、`CPhaslitAtomics` の C11 アトミックプリミティブ経由の wait-free 経路のみを使用します。
+  - Seqlock: `SpatialParameterStore`、`PitchShiftControlStore`、`InputMonitorControlStore`、`LivePipelineSwapBox`、遅延・入力レベルスナップショット
   - SPSC トリプルバッファ: `SpatialSpectrumBuffer`（2D スペクトルフレーム）
   - 単調増加世代カウンタ: `PipelineResetHandle`（DSP リセット要求）、`AtomicHandoffMuteFlag`（無音化ハンドオフ要求・完了通知）
-- **`LivePipelineSwapBox` 遅延回収**: 世代 acknowledge 後に非音声スレッド（`publish` / `reclaimRetired()` / `releaseAllAfterAudioStopped()`）で解放し音声スレッドの ARC 解放ゼロを維持。`pollSwap()` 前の連続 `publish()` で一時的に複数世代滞留し得るが UAF・二重解放・停止後リークは発生しない。
-- **デクリック武装**: 起動時・切替時（`pollSwap`）に `LivePipelineDeclickState` を武装し、先頭 `latencySamples` をゼロ出力してコールドスタートの循環畳み込みリンギングを抑止し、raised-cosine フェード（切替時は 2 ms 減衰＋4 ms 立ち上がり）で接続する。
+- **`LivePipelineSwapBox` の遅延回収**: 世代の acknowledge 後に非音声スレッドで解放し、音声スレッドの ARC 解放ゼロを維持します。状態遷移・安全不変条件の詳細は [`specs/quint/LivePipelineSwapBox.qnt`](../specs/quint/LivePipelineSwapBox.qnt) を正とします。
+- **デクリック遷移**: 起動時やパイプライン切替時は `LivePipelineDeclickState` を武装し、コールドスタート遅延区間の無音化と raised-cosine フェードによって滑らかに接続します（フェード長などの定数は `LivePipelineSwapSlot.swift` を参照）。
 
 ### 2. 設定永続化スキーマの後方互換性
 
-- `PersistedAppSettings`（`UserDefaultsSettingsStore`、`schemaVersion = 1`、キー `io.github.shota-kamezawa.phaslit.settings.v1`）は全フィールドを `decodeIfPresent` と安全なデフォルト値で復号し、欠損キー・不正値・破損した個別のユーザープリセット要素（lossy decode）があっても起動を失敗させない。
-- 主キー未存在時は旧ドメイン・キー（`dev.phaslit.app`）からの一方向自動移行を維持する。
-- ハードウェア入力モニターの ON/OFF 状態は予期しないハウリングを防ぐため永続化対象から除外し、起動時は常に OFF とする。
+- `PersistedAppSettings`（`UserDefaultsSettingsStore`、`schemaVersion = 1`、キー `io.github.shota-kamezawa.phaslit.settings.v1`）は全フィールドを `decodeIfPresent` と安全なデフォルト値で復号し、欠損キー・不正値・破損した個別のユーザープリセット要素（lossy decode）があっても起動を失敗させません。
+- 主キーが存在しない場合は、旧ドメイン・キー（`dev.phaslit.app`）からの一方向自動移行を維持します。
+- ハードウェア入力モニターの ON/OFF 状態は予期しないハウリングを防ぐため永続化対象から除外し、起動時は常に OFF とします。
 
 ### 3. モード切替時の排他制御（`AudioInputCoordinator`）
 
-- 呼び出しは `@MainActor` で直列化し、`ProcessTapAudioEngine` と `AudioFilePlaybackEngine` の同時 I/O 所有を禁止する。切替時は **旧モード解放後に新モードを開始** する（`updateDSPConfiguration` 失敗時は非アクティブ側もロールバック）。
-  - ライブ→ファイル: `liveEngine.stop()` で Tap/Aggregate 破棄・ミュート解除を完了後に開始する。
-  - ファイル→ライブ: 一時停止中も含め `fileEngine.releasePlaybackResources()` でグラフを解放後に開始する。
-- `InputMonitorAudioEngine` は独立した低遅延パスのため上記 2 モードと並列動作できる。
+- 呼び出しは `@MainActor` で直列化し、`ProcessTapAudioEngine` と `AudioFilePlaybackEngine` による音声 I/O の同時所有を禁止します。切替時は **必ず旧モードの解放を完了してから新モードを開始** し、一時停止中のファイル再生グラフの解放および `updateDSPConfiguration` 失敗時のロールバックを含めて整合性を保ちます。
+- 状態遷移・解放順序・安全不変条件の詳細は [`specs/quint/AudioInputCoordinator.qnt`](../specs/quint/AudioInputCoordinator.qnt) を正とします。
+- `InputMonitorAudioEngine` は独立した低遅延パスのため、上記 2 モードと並列動作できます。
 
 ### 4. ライブ入力の Process Tap 再利用・無音化ハンドオフ・デバイス列挙
 
-- **Process Tap 再利用**: `CATapMuteBehavior.muted` と `CoreAudioProcessTap`（`ReusableProcessTap`）で対象アプリの直接出力を抑止。切替・抜去リトライ時は Aggregate Device を破棄し Tap を再利用（再アタッチ失敗時は新規 Tap へ置換、再失敗時は次リトライまで一時不在）。`stop()`・ソース切替・リトライ終了・`deinit` で破棄しミュート解除。
-- **4 ms 無音化ハンドオフ**: 再構成時は `AtomicHandoffMuteFlag` で `LiveHandoffMuteState`（4 ms・最小 64 サンプル）を武装し、無音化確認・タイムアウト（40 ms）・キャンセル後に Aggregate Device を破棄（抜去時は即時）。`passthroughIOProc` は先頭と `routeWithPipeline` 直後で `isFullySilent` を通知し 1 コールバック遅延を回避。
-- **内部 Aggregate 除外・出力調停**: `AudioInputDeviceCatalog` / `AudioOutputDeviceCatalog` は `isHidden` と `io.github.shota-kamezawa.phaslit.` / `CADefaultDeviceAggregate-`（UID・表示名）を除外。`AudioOutputDeviceSelection` を 3 エンジンで一元調停し、同一実効デバイス間の切替は再構成をスキップ。
+- **Process Tap 再利用と無音化ハンドオフ**: `CATapMuteBehavior.muted` と `CoreAudioProcessTap`（`ReusableProcessTap`）で対象アプリの直接出力を抑止します。出力切替・抜去リトライ時は `AtomicHandoffMuteFlag` で無音化ハンドオフを行ったうえで Aggregate Device を破棄し Tap を再利用し、停止・ソース切替・リトライ終了・`deinit` 時に破棄してミュートを解除します。
+- タイムアウト・抜去即時破棄・再アタッチ失敗時のフォールバック・`passthroughIOProc` の通知順序など詳細な状態遷移は [`specs/quint/LiveHandoffMute.qnt`](../specs/quint/LiveHandoffMute.qnt) を正とします。
+- **内部 Aggregate 除外・出力調停**: `AudioInputDeviceCatalog` と `AudioOutputDeviceCatalog` は `isHidden` と内部プレフィックス（`io.github.shota-kamezawa.phaslit.` / `CADefaultDeviceAggregate-`）を除外します。`AudioOutputDeviceSelection` を 3 エンジンで一元調停し、同一実効デバイス間の切替では再構成をスキップします。
 
 ### 5. DSP アルゴリズム概要（公開学術手法・外部依存ゼロ・非 AI）
 
-- **STFT / ISTFT**: `vDSP` ベースの周期 Hann 分析窓＋COLA 正規化 Hann 合成窓（デフォルト FFT 2048 / Hop 512、75% オーバーラップ、ブロック長非依存の定遅延 `fftSize` サンプル）。
-- **ステレオ共分散推定とコヒーレンス分解**: 各周波数ビンで時間（EMA）＋周波数（隣接 3 ビン）平滑化したステレオ共分散 `(phiLL, phiRR, Re(phiLR))` から同相コヒーレンス `gamma` を算出し、定電力パン推定位置の相関成分と硬 L/R（`-1.0` / `+1.0`）の無相関成分へ分解する。
-- **MMSE Wiener ゲインと空間ソフトマスク**: ガウス型空間ソフトマスク（Isolate / Cut・Width・Depth）と per-hop 1-pole パラメータ平滑化によりチャネル独立の MMSE Wiener ゲイン `(gL, gR)` を適用し、ミュージカルノイズやジッパーノイズを抑制する。
-- **ゼロ位相帯域フィルタ**: ゼロパディングなし STFT 上で 4 次 Butterworth（24 dB/oct）の周波数領域ゼロ位相応答（HPF / LPF）を乗算する。二重 Hann 窓＋75% オーバーラップで時間領域エイリアシング・巡回折り返しを実用上抑制しており（80 Hz HPF・48 kHz・`Isolate` で `.standard` 約 `-79 dB` / `.lowLatency` 約 `-60 dB`）、`.lowLatency`（1024 点、ビン幅約 46.9 Hz）の極低域（20〜40 Hz）の遷移幅制約を仕様として許容する。
-- **メイクアップゲイン・クリップ保護**: Wet 側（`Bypass` 内側）へ per-hop 平滑化メイクアップゲイン（`0〜+12 dB`）を乗算し、時間領域出力段のゼロ遅延ステレオリンク型ピークリミッター（`StereoClipProtector`、`0 dBFS` 以下はビット完全透過）で超過ピークを抑制する。
+- **STFT / ISTFT**: `vDSP` ベースの周期 Hann 分析窓と COLA 正規化 Hann 合成窓（デフォルト FFT 2048 / Hop 512、75% オーバーラップ、定遅延 `fftSize` サンプル）で処理します。
+- **ステレオ共分散推定とコヒーレンス分解**: 各周波数ビンで時間（EMA）と周波数（隣接 3 ビン）に平滑化したステレオ共分散から同相コヒーレンスを算出し、定電力パン推定位置の相関成分と硬 L/R の無相関成分へ分解します。
+- **MMSE Wiener ゲインと空間ソフトマスク**: ガウス型空間ソフトマスク（Isolate / Cut・Width・Depth）と per-hop 1-pole パラメータ平滑化を用いてチャネル独立の MMSE Wiener ゲインを適用し、ミュージカルノイズやジッパーノイズを抑制します。
+- **ゼロ位相帯域フィルタ**: ゼロパディングなし STFT 上で 4 次 Butterworth（24 dB/oct）の周波数領域ゼロ位相応答（HPF / LPF）を乗算します。二重 Hann 窓と 75% オーバーラップにより時間領域エイリアシングを実用上抑制しており、`.lowLatency`（1024 点）における極低域の遷移幅制約は仕様として許容します。
+- **メイクアップゲイン・クリップ保護**: Wet 側（`Bypass` 内側）へ per-hop 平滑化メイクアップゲインを乗算し、出力段のゼロ遅延ステレオリンク型ピークリミッター（`StereoClipProtector`、`0 dBFS` 以下はビット完全透過）で超過ピークを抑制します。
