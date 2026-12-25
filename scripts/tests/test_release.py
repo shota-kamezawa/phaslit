@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import plistlib
+import re
 import subprocess
 import tempfile
 import unittest
@@ -101,8 +103,10 @@ class PreflightTests(unittest.TestCase):
             root = Path(tmp)
             _write_plist(root / "Resources" / "Info.plist", "1.0.0", "7")
             gh_output = root / "github-output.txt"
+            commands: list[list[str]] = []
 
             def fake_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+                commands.append(cmd)
                 self.assertIn("refs/tags/v1.0.0", cmd)
                 return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
 
@@ -122,10 +126,42 @@ class PreflightTests(unittest.TestCase):
                 )
 
             self.assertEqual(code, 0, msg=err.getvalue())
+            self.assertEqual(len(commands), 1)
+            self.assertEqual(commands[0][0], "git")
+            self.assertIn("SKIP: required CI checks skipped for dry_run=true", out.getvalue())
             self.assertEqual(
                 gh_output.read_text(encoding="utf-8"),
                 "tag=v1.0.0\nbuild_number=7\n",
             )
+
+    def test_allows_main_when_dry_run_and_skips_ci_checks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_plist(root / "Resources" / "Info.plist", "1.0.0", "7")
+            commands: list[list[str]] = []
+
+            def fake_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+                commands.append(cmd)
+                return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
+
+            out = io.StringIO()
+            err = io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                code = release.main(
+                    ["preflight"],
+                    root_dir=root,
+                    environ={
+                        "INPUT_VERSION": "1.0.0",
+                        "DRY_RUN": "true",
+                        "TARGET_REF": "refs/heads/main",
+                    },
+                    runner=fake_runner,
+                )
+
+            self.assertEqual(code, 0, msg=err.getvalue())
+            self.assertEqual(len(commands), 1)
+            self.assertEqual(commands[0][0], "git")
+            self.assertIn("SKIP: required CI checks skipped for dry_run=true", out.getvalue())
 
     def test_fails_when_local_tag_already_exists(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -149,6 +185,314 @@ class PreflightTests(unittest.TestCase):
                 )
             self.assertEqual(code, 1)
             self.assertIn("Tag v1.0.0 already exists", err.getvalue())
+
+
+def _check_run(run_id: int, name: str, status: str, conclusion: str | None) -> dict[str, object]:
+    return {"id": run_id, "name": name, "status": status, "conclusion": conclusion}
+
+
+def _make_preflight_runner(
+    *,
+    api_returncode: int = 0,
+    api_stdout: str = "",
+    api_stderr: str = "",
+    recorded_commands: list[list[str]] | None = None,
+):
+    def fake_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        if recorded_commands is not None:
+            recorded_commands.append(cmd)
+        if cmd[0] == "git":
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
+        if cmd[0] == "gh":
+            return subprocess.CompletedProcess(cmd, api_returncode, stdout=api_stdout, stderr=api_stderr)
+        raise AssertionError(f"Unexpected command: {cmd}")
+
+    return fake_runner
+
+
+class RequiredCIChecksTests(unittest.TestCase):
+    def _base_env(self, gh_output: Path | None = None) -> dict[str, str]:
+        env = {
+            "INPUT_VERSION": "1.2.3",
+            "DRY_RUN": "false",
+            "TARGET_REF": "refs/heads/main",
+            "TARGET_REPO": "shota-kamezawa/phaslit",
+            "TARGET_SHA": "abc123def456" * 3 + "abcd",
+        }
+        if gh_output is not None:
+            env["GITHUB_OUTPUT"] = str(gh_output)
+        return env
+
+    def test_succeeds_across_paginated_slurp_pages_with_extra_checks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_plist(root / "Resources" / "Info.plist", "1.2.3", "15")
+            gh_output = root / "github-output.txt"
+            env = self._base_env(gh_output)
+            pages = [
+                {
+                    "check_runs": [
+                        _check_run(10, "Dependabot", "completed", "success"),
+                        _check_run(11, "Lint & Security", "completed", "success"),
+                    ]
+                },
+                {
+                    "check_runs": [
+                        _check_run(12, "Build & Test", "completed", "success"),
+                        _check_run(13, "Formal Verify", "completed", "success"),
+                    ]
+                },
+            ]
+            commands: list[list[str]] = []
+            runner = _make_preflight_runner(api_stdout=json.dumps(pages), recorded_commands=commands)
+
+            out = io.StringIO()
+            err = io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                code = release.main(["preflight"], root_dir=root, environ=env, runner=runner)
+
+            self.assertEqual(code, 0, msg=err.getvalue())
+            self.assertEqual(
+                commands[1],
+                [
+                    "gh",
+                    "api",
+                    "--paginate",
+                    "--slurp",
+                    f"repos/{env['TARGET_REPO']}/commits/{env['TARGET_SHA']}/check-runs?per_page=100",
+                ],
+            )
+            self.assertIn("OK: required CI checks passed", out.getvalue())
+            self.assertIn("Lint & Security=#11", out.getvalue())
+            self.assertIn("Build & Test=#12", out.getvalue())
+            self.assertIn("Formal Verify=#13", out.getvalue())
+            self.assertEqual(gh_output.read_text(encoding="utf-8"), "tag=v1.2.3\nbuild_number=15\n")
+
+    def test_evaluates_rerun_by_latest_id_regardless_of_order(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_plist(root / "Resources" / "Info.plist", "1.2.3", "15")
+            env = self._base_env()
+            # Newer success (id=200) appears before older failure (id=100).
+            pages = [
+                {
+                    "check_runs": [
+                        _check_run(200, "Build & Test", "completed", "success"),
+                        _check_run(100, "Build & Test", "completed", "failure"),
+                        _check_run(150, "Lint & Security", "completed", "success"),
+                        _check_run(160, "Formal Verify", "completed", "success"),
+                    ]
+                }
+            ]
+            out = io.StringIO()
+            err = io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                code = release.main(
+                    ["preflight"],
+                    root_dir=root,
+                    environ=env,
+                    runner=_make_preflight_runner(api_stdout=json.dumps(pages)),
+                )
+            self.assertEqual(code, 0, msg=err.getvalue())
+            self.assertIn("Build & Test=#200", out.getvalue())
+
+            # Newer failure/in_progress (id=200) overrides older success (id=100).
+            for latest_status, latest_conclusion in (
+                ("completed", "failure"),
+                ("in_progress", None),
+            ):
+                with self.subTest(status=latest_status, conclusion=latest_conclusion):
+                    failing_pages = [
+                        {
+                            "check_runs": [
+                                _check_run(100, "Build & Test", "completed", "success"),
+                                _check_run(200, "Build & Test", latest_status, latest_conclusion),
+                                _check_run(150, "Lint & Security", "completed", "success"),
+                                _check_run(160, "Formal Verify", "completed", "success"),
+                            ]
+                        }
+                    ]
+                    err2 = io.StringIO()
+                    with redirect_stdout(io.StringIO()), redirect_stderr(err2):
+                        code2 = release.main(
+                            ["preflight"],
+                            root_dir=root,
+                            environ=env,
+                            runner=_make_preflight_runner(api_stdout=json.dumps(failing_pages)),
+                        )
+                    self.assertEqual(code2, 1)
+                    self.assertIn("Build & Test", err2.getvalue())
+                    self.assertIn("id=200", err2.getvalue())
+                    self.assertIn(f"status={latest_status}", err2.getvalue())
+                    self.assertIn(f"conclusion={latest_conclusion}", err2.getvalue())
+
+    def test_fails_for_incomplete_checks_and_does_not_write_output(self) -> None:
+        for status in ("in_progress", "queued"):
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                _write_plist(root / "Resources" / "Info.plist", "1.2.3", "15")
+                gh_output = root / "github-output.txt"
+                pages = [
+                    {
+                        "check_runs": [
+                            _check_run(11, "Lint & Security", "completed", "success"),
+                            _check_run(12, "Build & Test", status, None),
+                            _check_run(13, "Formal Verify", "completed", "success"),
+                        ]
+                    }
+                ]
+                err = io.StringIO()
+                with redirect_stdout(io.StringIO()), redirect_stderr(err):
+                    code = release.main(
+                        ["preflight"],
+                        root_dir=root,
+                        environ=self._base_env(gh_output),
+                        runner=_make_preflight_runner(api_stdout=json.dumps(pages)),
+                    )
+                self.assertEqual(code, 1)
+                self.assertIn(f"Build & Test: status={status}, conclusion=None (id=12)", err.getvalue())
+                self.assertFalse(gh_output.exists())
+
+    def test_fails_for_failed_or_cancelled_checks(self) -> None:
+        for conclusion in ("failure", "cancelled"):
+            with self.subTest(conclusion=conclusion), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                _write_plist(root / "Resources" / "Info.plist", "1.2.3", "15")
+                pages = [
+                    {
+                        "check_runs": [
+                            _check_run(11, "Lint & Security", "completed", conclusion),
+                            _check_run(12, "Build & Test", "completed", "success"),
+                            _check_run(13, "Formal Verify", "completed", "success"),
+                        ]
+                    }
+                ]
+                err = io.StringIO()
+                with redirect_stdout(io.StringIO()), redirect_stderr(err):
+                    code = release.main(
+                        ["preflight"],
+                        root_dir=root,
+                        environ=self._base_env(),
+                        runner=_make_preflight_runner(api_stdout=json.dumps(pages)),
+                    )
+                self.assertEqual(code, 1)
+                self.assertIn(f"Lint & Security: status=completed, conclusion={conclusion} (id=11)", err.getvalue())
+
+    def test_fails_when_required_check_is_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_plist(root / "Resources" / "Info.plist", "1.2.3", "15")
+            missing_one = [
+                {
+                    "check_runs": [
+                        _check_run(11, "Lint & Security", "completed", "success"),
+                        _check_run(12, "Build & Test", "completed", "success"),
+                    ]
+                }
+            ]
+            err = io.StringIO()
+            with redirect_stdout(io.StringIO()), redirect_stderr(err):
+                code = release.main(
+                    ["preflight"],
+                    root_dir=root,
+                    environ=self._base_env(),
+                    runner=_make_preflight_runner(api_stdout=json.dumps(missing_one)),
+                )
+            self.assertEqual(code, 1)
+            self.assertIn("Formal Verify: missing", err.getvalue())
+
+            empty_pages = [{"check_runs": []}]
+            err2 = io.StringIO()
+            with redirect_stdout(io.StringIO()), redirect_stderr(err2):
+                code2 = release.main(
+                    ["preflight"],
+                    root_dir=root,
+                    environ=self._base_env(),
+                    runner=_make_preflight_runner(api_stdout=json.dumps(empty_pages)),
+                )
+            self.assertEqual(code2, 1)
+            for name in release.REQUIRED_CI_CHECKS:
+                self.assertIn(f"{name}: missing", err2.getvalue())
+
+    def test_fails_when_target_repo_or_sha_missing_in_production(self) -> None:
+        for missing_key in ("TARGET_REPO", "TARGET_SHA"):
+            with self.subTest(missing_key=missing_key), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                _write_plist(root / "Resources" / "Info.plist", "1.2.3", "15")
+                env = self._base_env()
+                del env[missing_key]
+                err = io.StringIO()
+                with redirect_stdout(io.StringIO()), redirect_stderr(err):
+                    code = release.main(
+                        ["preflight"],
+                        root_dir=root,
+                        environ=env,
+                        runner=_make_preflight_runner(),
+                    )
+                self.assertEqual(code, 1)
+                self.assertIn(f"Required environment variable {missing_key} is not set.", err.getvalue())
+
+    def test_fails_when_gh_api_returns_nonzero(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_plist(root / "Resources" / "Info.plist", "1.2.3", "15")
+            err = io.StringIO()
+            with redirect_stdout(io.StringIO()), redirect_stderr(err):
+                code = release.main(
+                    ["preflight"],
+                    root_dir=root,
+                    environ=self._base_env(),
+                    runner=_make_preflight_runner(api_returncode=1, api_stderr="HTTP 403: Resource not accessible"),
+                )
+            self.assertEqual(code, 1)
+            self.assertIn("exit code 1", err.getvalue())
+            self.assertIn("HTTP 403: Resource not accessible", err.getvalue())
+
+    def test_parse_check_runs_pages_accepts_single_dict_and_rejects_invalid_payloads(self) -> None:
+        single = {"check_runs": [_check_run(1, "Lint & Security", "completed", "success")]}
+        parsed = release.parse_check_runs_pages(json.dumps(single))
+        self.assertEqual(parsed, single["check_runs"])
+
+        invalid_payloads = [
+            "not-json",
+            json.dumps("string-root"),
+            json.dumps(["not-a-dict"]),
+            json.dumps([{"wrong_key": []}]),
+            json.dumps([{"check_runs": "not-a-list"}]),
+            json.dumps([{"check_runs": ["not-a-dict"]}]),
+        ]
+        for payload in invalid_payloads:
+            with self.subTest(payload=payload), self.assertRaises(release.ReleaseError):
+                release.parse_check_runs_pages(payload)
+
+    def test_rejects_non_int_or_bool_check_run_id(self) -> None:
+        for bad_id in (True, "123", None):
+            with self.subTest(bad_id=bad_id):
+                runs = [{"id": bad_id, "name": "Lint & Security", "status": "completed", "conclusion": "success"}]
+                with self.assertRaisesRegex(release.ReleaseError, "Invalid check-run id"):
+                    release.evaluate_required_ci_checks(runs)
+
+    def test_required_ci_checks_match_ci_workflow_job_names(self) -> None:
+        workflows_dir = Path(__file__).resolve().parent.parent.parent / ".github" / "workflows"
+        job_names: set[str] = set()
+        for wf in sorted(workflows_dir.glob("ci-*.yml")):
+            in_jobs = False
+            for line in wf.read_text(encoding="utf-8").splitlines():
+                if line == "jobs:":
+                    in_jobs = True
+                    continue
+                if in_jobs and line and not line[0].isspace():
+                    in_jobs = False
+                    continue
+                if in_jobs:
+                    match = re.match(r'^    name:\s*["\']?(.+?)["\']?\s*$', line)
+                    if match:
+                        job_names.add(match.group(1))
+
+        self.assertGreater(len(job_names), 0)
+        for check_name in release.REQUIRED_CI_CHECKS:
+            with self.subTest(check_name=check_name):
+                self.assertIn(check_name, job_names)
 
 
 class PackageAndChecksumTests(unittest.TestCase):

@@ -51,13 +51,16 @@ description: >-
 
 ## 3. Release ワークフローの実行
 
-1. `origin/main` の反映とタグ・Release の未存在を確認する:
+1. `origin/main` の反映、必須 CI の完了・成功、およびタグ・Release の未存在を確認する:
    ```bash
    git fetch origin main --tags
    git show origin/main:Resources/Info.plist | grep -A1 -E 'CFBundleShortVersionString|CFBundleVersion'
+   gh api --paginate "repos/{owner}/{repo}/commits/$(git rev-parse origin/main)/check-runs?per_page=100" \
+     --jq '.check_runs[] | "\(.id)\t\(.name)\t\(.status)\t\(.conclusion)"'
    git rev-parse -q --verify refs/tags/vX.Y.Z || echo "tag not found (OK)"
    gh release view vX.Y.Z 2>/dev/null || echo "release not found (OK)"
    ```
+   本番リリースを実行する前に、必須チェック（`Lint & Security` / `Build & Test` / `Formal Verify`）の最新実行（最大 ID）がすべて `completed` かつ `success` であることを確認する。
 2. ユーザーの最終承認を得てから、[`docs/release.md`](../../../docs/release.md) の入口コマンドでワークフローを実行する:
    ```bash
    gh workflow run release.yml --ref main -f version=X.Y.Z

@@ -30,6 +30,7 @@ jobs:
     timeout-minutes: 25
     permissions:
       contents: read
+      checks: read # main ブランチの必須 CI 完了・成功を事前検証するため
     outputs:
       tag: ${{ steps.verify-version.outputs.tag }}
       build_number: ${{ steps.verify-version.outputs.build_number }}
@@ -48,9 +49,12 @@ jobs:
         with:
           install_args: python
 
-      - name: Verify branch, version, and tag uniqueness
+      - name: Verify branch, version, CI checks, and tag uniqueness
         id: verify-version
         env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_REPO: ${{ github.repository }}
+          TARGET_SHA: ${{ github.sha }}
           INPUT_VERSION: ${{ inputs.version }}
           DRY_RUN: ${{ inputs.dry_run }}
           TARGET_REF: ${{ github.ref }}
