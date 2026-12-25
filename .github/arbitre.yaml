@@ -10,6 +10,9 @@ required-checks:
   - name: Build & Test
     events:
       - pull_request
+  - name: Formal Verify
+    events:
+      - pull_request
 
 rules:
   dependabot-cooldown:

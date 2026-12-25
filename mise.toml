@@ -39,6 +39,11 @@ run = "python3 scripts/check-language-policy.py"
 description = "Quint による並行プロトコル形式検証（typecheck / test / run）"
 run = "python3 scripts/check-formal.py"
 
+[tasks."check:formal-verify"]
+description = "Quint + TLC による網羅的モデル検査（実行時のみ JDK・Apalache をオンデマンド導入）"
+tools = { java = "temurin-25.0.5.1+2.0.LTS", "github:apalache-mc/apalache" = { version = "0.62.4", version_prefix = "v", asset_pattern = "apalache-*.tgz" } }
+run = "python3 scripts/check-formal-verify.py"
+
 [tasks."test:formal-traces"]
 description = "Quint が生成した ITF トレースを Swift テストで自動再生し仕様・実装一致を検証"
 run = "python3 scripts/verify-formal-traces.py"

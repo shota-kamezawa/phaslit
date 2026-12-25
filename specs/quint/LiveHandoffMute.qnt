@@ -21,6 +21,7 @@ module LiveHandoffMuteBase {
   const MAX_TAPS: int
   const MAX_RETRIES: int
   const FADE_STEPS: int
+  const MAX_SESSION_GEN: int
 
   const BUGGY_DESTROY_BEFORE_SILENT: bool
   const BUGGY_LEAK_TAP_ON_RETRY_EXHAUST: bool
@@ -1016,29 +1017,32 @@ module LiveHandoffMuteBase {
     },
   }
 
-  action step = any {
-    startSourceA,
-    startSourceB,
-    startSessionFailure,
-    stopEngine,
-    deinitEngine,
-    scheduleOutputSwitch,
-    beginOutputDisconnect,
-    finishOutputDisconnect,
-    workerBeginHandoffNonZero,
-    workerBeginHandoffSilentStream,
-    workerBeginFromRetainedTap,
-    ioProcTick,
-    workerWaitExitSilent,
-    workerWaitExitTimeout,
-    workerWaitExitCancelled,
-    workerTeardownAndDetach,
-    workerStartReuseSuccess,
-    workerStartFallbackFreshSuccess,
-    workerStartRetryableFailure,
-    workerStartFallbackFreshFailure,
-    workerStartFallbackFreshRetryableFailure,
-    workerStartFinalFailure,
+  action step = all {
+    MAX_SESSION_GEN <= 0 or sessionGen < MAX_SESSION_GEN,
+    any {
+      startSourceA,
+      startSourceB,
+      startSessionFailure,
+      stopEngine,
+      deinitEngine,
+      scheduleOutputSwitch,
+      beginOutputDisconnect,
+      finishOutputDisconnect,
+      workerBeginHandoffNonZero,
+      workerBeginHandoffSilentStream,
+      workerBeginFromRetainedTap,
+      ioProcTick,
+      workerWaitExitSilent,
+      workerWaitExitTimeout,
+      workerWaitExitCancelled,
+      workerTeardownAndDetach,
+      workerStartReuseSuccess,
+      workerStartFallbackFreshSuccess,
+      workerStartRetryableFailure,
+      workerStartFallbackFreshFailure,
+      workerStartFallbackFreshRetryableFailure,
+      workerStartFinalFailure,
+    },
   }
 
   // 1. 再構成ハンドオフ中の対象アプリ原音漏れ防止（稼働中・再構成中は常にミュート済み Process Tap が生存）。
@@ -1099,7 +1103,7 @@ module LiveHandoffMuteBase {
     aliveTaps.subseteq(Set(engineTap, retainedTap, workerTap, disconnectTap).exclude(Set(0))),
     engineState == STATE_RUNNING implies retainedTap == 0,
     not(engineAggAlive and retainedTap != 0),
-    tapReuseFallbackLost implies (engineState == STATE_RECONFIGURING and aliveTaps == Set()),
+    tapReuseFallbackLost implies (engineState == STATE_RECONFIGURING and aliveTaps.exclude(Set(disconnectTap)) == Set()),
   }
 }
 
@@ -1108,6 +1112,7 @@ module LiveHandoffMute {
     MAX_TAPS = 8,
     MAX_RETRIES = 2,
     FADE_STEPS = 2,
+    MAX_SESSION_GEN = 0,
     BUGGY_DESTROY_BEFORE_SILENT = false,
     BUGGY_LEAK_TAP_ON_RETRY_EXHAUST = false,
     BUGGY_DESTROY_TAP_ON_HANDOFF = false,
@@ -1507,6 +1512,48 @@ module LiveHandoffMute {
         NoRawAudioLeakDuringHandoff,
         NoDoubleDestroyTap,
       })
+
+  // 旧世代の抜去処理がロック外で破棄待ちの間に新世代でフォールバック失敗しても、
+  // 現世代の Tap が破棄済みであれば TapOwnershipConsistency が成立し、遅延完了後に全 Tap が解放される。
+  run staleDisconnectDuringFallbackRetryableFailureTest =
+    init
+      .then(startSourceA)
+      .then(beginOutputDisconnect)
+      .then(startSourceA)
+      .then(scheduleOutputSwitch)
+      .then(workerBeginHandoffNonZero)
+      .then(workerWaitExitTimeout)
+      .then(workerTeardownAndDetach)
+      .then(workerStartFallbackFreshRetryableFailure)
+      .expect(and {
+        tapReuseFallbackLost,
+        disconnectTap == 1,
+        aliveTaps == Set(1),
+        TapOwnershipConsistency,
+        NoRawAudioLeakDuringHandoff,
+      })
+      .then(finishOutputDisconnect)
+      .expect(and {
+        disconnectTap == 0,
+        aliveTaps == Set(),
+        destroyedTaps == Set(1, 2),
+        TapOwnershipConsistency,
+        NoDoubleDestroyTap,
+      })
+}
+
+module LiveHandoffMuteBounded {
+  import LiveHandoffMuteBase(
+    MAX_TAPS = 8,
+    MAX_RETRIES = 2,
+    FADE_STEPS = 2,
+    MAX_SESSION_GEN = 4,
+    BUGGY_DESTROY_BEFORE_SILENT = false,
+    BUGGY_LEAK_TAP_ON_RETRY_EXHAUST = false,
+    BUGGY_DESTROY_TAP_ON_HANDOFF = false,
+    BUGGY_STALE_RETAINED_TAP = false,
+    BUGGY_DOUBLE_DESTROY_TAP = false
+  ).*
 }
 
 module LiveHandoffMuteBuggyPrematureDestroy {
@@ -1514,6 +1561,7 @@ module LiveHandoffMuteBuggyPrematureDestroy {
     MAX_TAPS = 8,
     MAX_RETRIES = 2,
     FADE_STEPS = 2,
+    MAX_SESSION_GEN = 0,
     BUGGY_DESTROY_BEFORE_SILENT = true,
     BUGGY_LEAK_TAP_ON_RETRY_EXHAUST = false,
     BUGGY_DESTROY_TAP_ON_HANDOFF = false,
@@ -1527,6 +1575,7 @@ module LiveHandoffMuteBuggyRetryLeak {
     MAX_TAPS = 8,
     MAX_RETRIES = 2,
     FADE_STEPS = 2,
+    MAX_SESSION_GEN = 0,
     BUGGY_DESTROY_BEFORE_SILENT = false,
     BUGGY_LEAK_TAP_ON_RETRY_EXHAUST = true,
     BUGGY_DESTROY_TAP_ON_HANDOFF = false,
@@ -1540,6 +1589,7 @@ module LiveHandoffMuteBuggyHandoffLeak {
     MAX_TAPS = 8,
     MAX_RETRIES = 2,
     FADE_STEPS = 2,
+    MAX_SESSION_GEN = 0,
     BUGGY_DESTROY_BEFORE_SILENT = false,
     BUGGY_LEAK_TAP_ON_RETRY_EXHAUST = false,
     BUGGY_DESTROY_TAP_ON_HANDOFF = true,
@@ -1553,6 +1603,7 @@ module LiveHandoffMuteBuggyDoubleDestroy {
     MAX_TAPS = 8,
     MAX_RETRIES = 2,
     FADE_STEPS = 2,
+    MAX_SESSION_GEN = 0,
     BUGGY_DESTROY_BEFORE_SILENT = false,
     BUGGY_LEAK_TAP_ON_RETRY_EXHAUST = false,
     BUGGY_DESTROY_TAP_ON_HANDOFF = false,
@@ -1566,6 +1617,7 @@ module LiveHandoffMuteBuggyStaleRetainedTap {
     MAX_TAPS = 8,
     MAX_RETRIES = 2,
     FADE_STEPS = 2,
+    MAX_SESSION_GEN = 0,
     BUGGY_DESTROY_BEFORE_SILENT = false,
     BUGGY_LEAK_TAP_ON_RETRY_EXHAUST = false,
     BUGGY_DESTROY_TAP_ON_HANDOFF = false,
