@@ -68,6 +68,7 @@ mise run test
 mise run test:asan
 mise run test:tsan
 mise run check:formal
+mise run test:formal-traces
 mise run check:arch --dump-package
 mise run check:secrets
 ```

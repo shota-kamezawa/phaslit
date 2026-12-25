@@ -34,7 +34,8 @@ mise x -- lefthook install
 - **単体テスト（`mise run test`）**: Xcode 未インストール（Command Line Tools のみ）＋ Swift 6.4 系環境では Swift Build のツールチェーン選択が非決定的に揺れ、素の `swift test` が `plugin for module 'TestingMacros' not found` で断続的に失敗することがあります。テスト実行時は解決パスを明示する `mise run test` を使用してください。
 - **カバレッジ計測・閾値検証**: `mise run coverage` で `Sources/` 配下の全体・ターゲット別・ファイル別カバレッジを、`mise run coverage:scripts` で `scripts/*.py` のラインカバレッジを集計出力し、最低ラインカバレッジ閾値を検証します（計測のみ行う場合は `--no-threshold`、Swift の `--filter` / `--skip` や Python の `-p` / `-k` 指定時は閾値検証を自動スキップ、Python の未カバー行表示は `--show-missing`）。
 - **サニタイザ検証**: `mise run test:asan`（ASan + C 向け UBSan、`ASAN_OPTIONS=halt_on_error=1`）と `mise run test:tsan`（TSan、`TSAN_OPTIONS=halt_on_error=1`）の 2 軸で全 8 テストターゲットを実行します。通常ビルドと成果物を分離するため `.build/sanitizers/{asan,tsan}` をスクラッチパスに使用し、`--filter` 等の引数はそのまま透過できます（macOS の Swift Build では `--sanitize=undefined` 単独がリンク失敗するため、UBSan ランタイムを同梱する ASan と組み合わせて実行）。
-- **形式プロトコル検証**: `mise run check:formal` は `specs/quint/` 配下の全 Quint 仕様に対して `quint typecheck`・`quint test`・`quint run` を実行します（`--backend=typescript` でオフライン完結・固定シード再現）。対象実装ファイル（`LivePipelineSwapSlot.swift`・`phaslit_atomics.c` 等）や `.qnt` 仕様の変更時は `pre-commit` でも自動実行されます。運用基準・フローは後述の「形式プロトコル検証（Quint）の運用」を参照してください。
+- **形式プロトコル検証**: `mise run check:formal` は `specs/quint/` 配下の全 Quint 仕様に対して `quint typecheck`・`quint test`・`quint run` を実行します（`--backend=typescript` でオフライン完結・固定シード再現）。対象実装ファイル（`LivePipelineSwapSlot.swift`・`phaslit_atomics.c` 等）や `.qnt` 仕様の変更時は `pre-commit` でも自動実行されます。
+- **ITF トレース自動再生（モデルベーステスト）**: `mise run test:formal-traces`（`scripts/verify-formal-traces.py`）は Quint が `--out-itf` で生成した ITF JSON トレース（`quint test` および `quint run --mbt`）を Swift Testing から読み込み、実実装（第 1 弾: `LivePipelineSwapBox`）へ自動再生して状態遷移・不変条件の一致を検証します。通常の `mise run test`（`quint` 未導入環境を含む）は環境変数 `PHASLIT_QUINT_ITF_DIR` 未指定のため外部トレース再生テストを自動スキップし、オフライン単体実行の完結性を維持します。生成・再生を分離する場合は `--traces-dir <dir>` と `--generate-only` / `--replay-only` を併用できます（運用基準は後述の「形式プロトコル検証（Quint）の運用」を参照）。
 - **自動フォーマット・リント修正**: 検査（`mise run lint:swift` / `mise run lint:python` / `mise run lint:dprint`）で指摘が出た場合は、`mise run format:swift`（Swift）、`mise run format:python`（Python / [`ruff.toml`](../ruff.toml) による安全な自動修正・整形）、`mise run format:dprint`（[`dprint.json`](../dprint.json) 対象の Swift・Python 以外）、または `mise run format`（一括）で整形します。
 - **厳密なアーキテクチャ検証**: 通常は静的パーサで高速に検証する `mise run check:arch` を使用し、`Package.swift` 変更時など SwiftPM マニフェストを実解決して照合したい場合は `mise run check:arch --dump-package` を実行します。
 - **タスク一覧**: 利用可能なタスクの一覧は `mise tasks ls` で確認できます。
@@ -74,6 +75,9 @@ mise x -- lefthook install
   - すでに Quint でモデル化されている領域で並行バグが発生した場合は、先に Quint 仕様・アクションテスト・再現シナリオを追加してバグの再現および反例検知を確認してから、仕様と実装を修正します。
 - **各モデルの最低品質基準（バグ注入必須）**:
   - 正常モデルに対する安全不変条件の通過とアクションテスト通過だけでなく、意図的バグ注入（ミューテーション）または仮説反証ケース（`expect_violation` 指定）による反例検知を必須とします（`scripts/check-formal.py` で機械検証）。
+- **仕様・実装ドリフトの自動検証（ITF トレース再生）**:
+  - `LivePipelineSwapBox` は `mise run test:formal-traces` により、Quint が生成する ITF JSON トレース（固定シード・`--backend=typescript`）を実実装へ再生して状態と不変条件を照合します。Swift テスト側には軽量なインライン ITF フィクスチャと早期回収等の乖離検知テストを含め、通常の `mise run test` でもデコーダ・照合ロジックを常時検証します。
+  - macOS CI（`build-and-test`）でも同一ビルドを再利用して `mise run test:formal-traces` を実行します。対象モデルを追加する際は `scripts/verify-formal-traces.py` の `TRACE_TARGETS` と対応する Swift リプレイテストを追加してください。
 
 ## `.app` バンドルの生成と起動
 
