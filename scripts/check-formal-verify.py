@@ -13,12 +13,19 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from lib.formal_suites import (
+    FormalSuitesConfigError,
+    FormalVerifySuite,
+    VerificationCase,
+    load_verify_suites,
+    validate_verify_suites,
+)
+
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
 
 DEFAULT_BACKEND = "tlc"
 DEFAULT_APALACHE_VERSION = "0.62.4"
-SPECS_SUBDIR = Path("specs/quint")
 
 USAGE_TEXT = """\
 Usage: python3 scripts/check-formal-verify.py [options]
@@ -43,142 +50,7 @@ class FormalVerifyError(Exception):
     pass
 
 
-@dataclass(frozen=True)
-class VerificationCase:
-    name: str
-    main_module: str
-    invariants: tuple[str, ...]
-    expect_violation: str | None = None
-
-
-@dataclass(frozen=True)
-class FormalVerifySuite:
-    rel_path: str
-    cases: tuple[VerificationCase, ...]
-
-
-VERIFY_SUITES: tuple[FormalVerifySuite, ...] = (
-    FormalVerifySuite(
-        rel_path="specs/quint/LivePipelineSwapBox.qnt",
-        cases=(
-            VerificationCase(
-                name="safety",
-                main_module="LivePipelineSwapBox",
-                invariants=(
-                    "NoUseAfterFree",
-                    "PublishedAlive",
-                    "NoDoubleFree",
-                    "NoLeakAfterStop",
-                    "ProtocolConsistency",
-                ),
-                expect_violation=None,
-            ),
-            VerificationCase(
-                name="buggy-reclaim-uaf",
-                main_module="LivePipelineSwapBoxBuggyReclaim",
-                invariants=("NoUseAfterFree",),
-                expect_violation="NoUseAfterFree",
-            ),
-            VerificationCase(
-                name="retired-bounded-by-one-refutation",
-                main_module="LivePipelineSwapBox",
-                invariants=("RetiredBoundedByOne",),
-                expect_violation="RetiredBoundedByOne",
-            ),
-        ),
-    ),
-    FormalVerifySuite(
-        rel_path="specs/quint/AudioInputCoordinator.qnt",
-        cases=(
-            VerificationCase(
-                name="safety",
-                main_module="AudioInputCoordinator",
-                invariants=(
-                    "NoSimultaneousIO",
-                    "ReleaseBeforeAcquire",
-                    "ModeMatchesActiveIO",
-                    "FileStateConsistency",
-                    "NoResourcesAfterShutdown",
-                    "DSPConfigConsistent",
-                ),
-                expect_violation=None,
-            ),
-            VerificationCase(
-                name="buggy-start-before-release",
-                main_module="AudioInputCoordinatorBuggyStartOrder",
-                invariants=("NoSimultaneousIO",),
-                expect_violation="NoSimultaneousIO",
-            ),
-            VerificationCase(
-                name="buggy-skip-dsp-rollback",
-                main_module="AudioInputCoordinatorBuggyNoRollback",
-                invariants=("DSPConfigConsistent",),
-                expect_violation="DSPConfigConsistent",
-            ),
-            VerificationCase(
-                name="buggy-shutdown-leak",
-                main_module="AudioInputCoordinatorBuggyShutdown",
-                invariants=("NoResourcesAfterShutdown",),
-                expect_violation="NoResourcesAfterShutdown",
-            ),
-        ),
-    ),
-    FormalVerifySuite(
-        rel_path="specs/quint/LiveHandoffMute.qnt",
-        cases=(
-            VerificationCase(
-                name="safety-bounded",
-                main_module="LiveHandoffMuteBounded",
-                invariants=(
-                    "NoRawAudioLeakDuringHandoff",
-                    "NoPrematureAggregateDestroy",
-                    "NoDoubleDestroyTap",
-                    "NoTapLeakWhenStopped",
-                    "HandoffMuteConsistency",
-                    "TapOwnershipConsistency",
-                    "SingleActiveProducer",
-                ),
-                expect_violation=None,
-            ),
-            VerificationCase(
-                name="buggy-premature-aggregate-destroy",
-                main_module="LiveHandoffMuteBuggyPrematureDestroy",
-                invariants=("NoPrematureAggregateDestroy",),
-                expect_violation="NoPrematureAggregateDestroy",
-            ),
-            VerificationCase(
-                name="buggy-retry-exhaust-tap-leak",
-                main_module="LiveHandoffMuteBuggyRetryLeak",
-                invariants=("NoTapLeakWhenStopped",),
-                expect_violation="NoTapLeakWhenStopped",
-            ),
-            VerificationCase(
-                name="buggy-handoff-raw-audio-leak",
-                main_module="LiveHandoffMuteBuggyHandoffLeak",
-                invariants=("NoRawAudioLeakDuringHandoff",),
-                expect_violation="NoRawAudioLeakDuringHandoff",
-            ),
-            VerificationCase(
-                name="buggy-double-destroy-tap",
-                main_module="LiveHandoffMuteBuggyDoubleDestroy",
-                invariants=("NoDoubleDestroyTap",),
-                expect_violation="NoDoubleDestroyTap",
-            ),
-            VerificationCase(
-                name="buggy-stale-retained-tap",
-                main_module="LiveHandoffMuteBuggyStaleRetainedTap",
-                invariants=("TapOwnershipConsistency",),
-                expect_violation="TapOwnershipConsistency",
-            ),
-            VerificationCase(
-                name="buggy-no-lifecycle-sync",
-                main_module="LiveHandoffMuteBuggyNoLifecycleSync",
-                invariants=("SingleActiveProducer",),
-                expect_violation="SingleActiveProducer",
-            ),
-        ),
-    ),
-)
+validate_spec_registry = validate_verify_suites
 
 
 @dataclass(frozen=True)
@@ -302,28 +174,6 @@ def resolve_apalache_dir(
     return Path(found).resolve().parent.parent
 
 
-def validate_spec_registry(root_dir: Path, suites: Sequence[FormalVerifySuite]) -> list[str]:
-    errors: list[str] = []
-    registered = {suite.rel_path for suite in suites}
-
-    for suite in suites:
-        spec_path = root_dir / suite.rel_path
-        if not spec_path.is_file():
-            errors.append(f"Registered Quint specification not found: {suite.rel_path}")
-        if not any(case.expect_violation is None for case in suite.cases):
-            errors.append(f"Registered Quint specification has no safety case: {suite.rel_path}")
-        if not any(case.expect_violation is not None for case in suite.cases):
-            errors.append(f"Registered Quint specification has no bug-injection/refutation case: {suite.rel_path}")
-
-    specs_dir = root_dir / SPECS_SUBDIR
-    if specs_dir.is_dir():
-        for found in sorted(specs_dir.rglob("*.qnt")):
-            rel = found.relative_to(root_dir).as_posix()
-            if rel not in registered:
-                errors.append(f"Unregistered Quint specification found: {rel} (add it to VERIFY_SUITES)")
-    return errors
-
-
 def allocate_ephemeral_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(("127.0.0.1", 0))
@@ -396,7 +246,7 @@ def main(
     argv: Sequence[str] | None = None,
     *,
     root_dir: Path | None = None,
-    suites: Sequence[FormalVerifySuite] = VERIFY_SUITES,
+    suites: Sequence[FormalVerifySuite] | None = None,
     runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
     which: Callable[[str], str | None] = shutil.which,
     base_env: Mapping[str, str] | None = None,
@@ -417,15 +267,24 @@ def main(
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 
-    registry_errors = validate_spec_registry(resolved_root, suites)
+    if suites is None:
+        try:
+            active_suites: Sequence[FormalVerifySuite] = load_verify_suites(resolved_root)
+        except FormalSuitesConfigError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
+    else:
+        active_suites = suites
+
+    registry_errors = validate_spec_registry(resolved_root, active_suites)
     if registry_errors:
         for err in registry_errors:
             print(f"Error: {err}", file=sys.stderr)
         return 1
 
-    selected_suites = suites
+    selected_suites = active_suites
     if options.spec_filter is not None:
-        selected_suites = tuple(s for s in suites if options.spec_filter in s.rel_path)
+        selected_suites = tuple(s for s in active_suites if options.spec_filter in s.rel_path)
         if not selected_suites:
             print(f"Error: No registered Quint specification matched --spec={options.spec_filter!r}.", file=sys.stderr)
             return 1

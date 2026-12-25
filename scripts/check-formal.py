@@ -11,12 +11,19 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from lib.formal_suites import (
+    FormalSpecSuite,
+    FormalSuitesConfigError,
+    SimulationCase,
+    load_spec_suites,
+    validate_spec_suites,
+)
+
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
 DEFAULT_BACKEND = "typescript"
 DEFAULT_SEED = "0x5048534c"
-SPECS_SUBDIR = Path("specs/quint")
 
 PASSING_COUNT_PATTERN = re.compile(r"\b([1-9]\d*)\s+passing\b")
 
@@ -43,187 +50,7 @@ class FormalCheckError(Exception):
     pass
 
 
-@dataclass(frozen=True)
-class SimulationCase:
-    name: str
-    main_module: str
-    invariants: tuple[str, ...]
-    max_samples: int
-    max_steps: int
-    expect_violation: str | None = None
-
-
-@dataclass(frozen=True)
-class FormalSpecSuite:
-    rel_path: str
-    test_module: str
-    source_files: tuple[str, ...]
-    simulations: tuple[SimulationCase, ...]
-
-
-SPEC_SUITES: tuple[FormalSpecSuite, ...] = (
-    FormalSpecSuite(
-        rel_path="specs/quint/LivePipelineSwapBox.qnt",
-        test_module="LivePipelineSwapBox",
-        source_files=(
-            "Sources/Audio/PhaslitLiveCapture/LivePipelineSwapSlot.swift",
-            "Sources/Core/CPhaslitAtomics/phaslit_atomics.c",
-        ),
-        simulations=(
-            SimulationCase(
-                name="safety",
-                main_module="LivePipelineSwapBox",
-                invariants=(
-                    "NoUseAfterFree",
-                    "PublishedAlive",
-                    "NoDoubleFree",
-                    "NoLeakAfterStop",
-                    "ProtocolConsistency",
-                ),
-                max_samples=1000,
-                max_steps=30,
-                expect_violation=None,
-            ),
-            SimulationCase(
-                name="buggy-reclaim-uaf",
-                main_module="LivePipelineSwapBoxBuggyReclaim",
-                invariants=("NoUseAfterFree",),
-                max_samples=200,
-                max_steps=20,
-                expect_violation="NoUseAfterFree",
-            ),
-            SimulationCase(
-                name="retired-bounded-by-one-refutation",
-                main_module="LivePipelineSwapBox",
-                invariants=("RetiredBoundedByOne",),
-                max_samples=200,
-                max_steps=20,
-                expect_violation="RetiredBoundedByOne",
-            ),
-        ),
-    ),
-    FormalSpecSuite(
-        rel_path="specs/quint/AudioInputCoordinator.qnt",
-        test_module="AudioInputCoordinator",
-        source_files=("Sources/Application/PhaslitApplication/AudioInputMode.swift",),
-        simulations=(
-            SimulationCase(
-                name="safety",
-                main_module="AudioInputCoordinator",
-                invariants=(
-                    "NoSimultaneousIO",
-                    "ReleaseBeforeAcquire",
-                    "ModeMatchesActiveIO",
-                    "FileStateConsistency",
-                    "NoResourcesAfterShutdown",
-                    "DSPConfigConsistent",
-                ),
-                max_samples=1000,
-                max_steps=30,
-                expect_violation=None,
-            ),
-            SimulationCase(
-                name="buggy-start-before-release",
-                main_module="AudioInputCoordinatorBuggyStartOrder",
-                invariants=("NoSimultaneousIO",),
-                max_samples=200,
-                max_steps=20,
-                expect_violation="NoSimultaneousIO",
-            ),
-            SimulationCase(
-                name="buggy-skip-dsp-rollback",
-                main_module="AudioInputCoordinatorBuggyNoRollback",
-                invariants=("DSPConfigConsistent",),
-                max_samples=200,
-                max_steps=20,
-                expect_violation="DSPConfigConsistent",
-            ),
-            SimulationCase(
-                name="buggy-shutdown-leak",
-                main_module="AudioInputCoordinatorBuggyShutdown",
-                invariants=("NoResourcesAfterShutdown",),
-                max_samples=200,
-                max_steps=20,
-                expect_violation="NoResourcesAfterShutdown",
-            ),
-        ),
-    ),
-    FormalSpecSuite(
-        rel_path="specs/quint/LiveHandoffMute.qnt",
-        test_module="LiveHandoffMute",
-        source_files=(
-            "Sources/Audio/PhaslitLiveCapture/LivePipelineSwapSlot.swift",
-            "Sources/Audio/PhaslitLiveCapture/CoreAudioPassthroughBackend.swift",
-            "Sources/Audio/PhaslitLiveCapture/ProcessTapAudioEngine.swift",
-        ),
-        simulations=(
-            SimulationCase(
-                name="safety",
-                main_module="LiveHandoffMute",
-                invariants=(
-                    "NoRawAudioLeakDuringHandoff",
-                    "NoPrematureAggregateDestroy",
-                    "NoDoubleDestroyTap",
-                    "NoTapLeakWhenStopped",
-                    "HandoffMuteConsistency",
-                    "TapOwnershipConsistency",
-                    "SingleActiveProducer",
-                ),
-                max_samples=1000,
-                max_steps=30,
-                expect_violation=None,
-            ),
-            SimulationCase(
-                name="buggy-premature-aggregate-destroy",
-                main_module="LiveHandoffMuteBuggyPrematureDestroy",
-                invariants=("NoPrematureAggregateDestroy",),
-                max_samples=200,
-                max_steps=20,
-                expect_violation="NoPrematureAggregateDestroy",
-            ),
-            SimulationCase(
-                name="buggy-retry-exhaust-tap-leak",
-                main_module="LiveHandoffMuteBuggyRetryLeak",
-                invariants=("NoTapLeakWhenStopped",),
-                max_samples=1000,
-                max_steps=30,
-                expect_violation="NoTapLeakWhenStopped",
-            ),
-            SimulationCase(
-                name="buggy-handoff-raw-audio-leak",
-                main_module="LiveHandoffMuteBuggyHandoffLeak",
-                invariants=("NoRawAudioLeakDuringHandoff",),
-                max_samples=200,
-                max_steps=20,
-                expect_violation="NoRawAudioLeakDuringHandoff",
-            ),
-            SimulationCase(
-                name="buggy-double-destroy-tap",
-                main_module="LiveHandoffMuteBuggyDoubleDestroy",
-                invariants=("NoDoubleDestroyTap",),
-                max_samples=1000,
-                max_steps=30,
-                expect_violation="NoDoubleDestroyTap",
-            ),
-            SimulationCase(
-                name="buggy-stale-retained-tap",
-                main_module="LiveHandoffMuteBuggyStaleRetainedTap",
-                invariants=("TapOwnershipConsistency",),
-                max_samples=1000,
-                max_steps=30,
-                expect_violation="TapOwnershipConsistency",
-            ),
-            SimulationCase(
-                name="buggy-no-lifecycle-sync",
-                main_module="LiveHandoffMuteBuggyNoLifecycleSync",
-                invariants=("SingleActiveProducer",),
-                max_samples=200,
-                max_steps=20,
-                expect_violation="SingleActiveProducer",
-            ),
-        ),
-    ),
-)
+validate_spec_registry = validate_spec_suites
 
 
 @dataclass(frozen=True)
@@ -308,37 +135,6 @@ def resolve_quint_binary(
             "`quint` executable was not found in PATH. Run `mise install` and invoke via `mise run check:formal`."
         )
     return found
-
-
-def validate_spec_registry(root_dir: Path, suites: Sequence[FormalSpecSuite]) -> list[str]:
-    errors: list[str] = []
-    registered = {suite.rel_path for suite in suites}
-
-    for suite in suites:
-        spec_path = root_dir / suite.rel_path
-        if not spec_path.is_file():
-            errors.append(f"Registered Quint specification not found: {suite.rel_path}")
-        if not suite.source_files:
-            errors.append(f"Registered Quint specification has no source_files: {suite.rel_path}")
-        errors.extend(
-            f"Registered implementation file not found for {suite.rel_path}: {src}"
-            for src in suite.source_files
-            if not (root_dir / src).is_file()
-        )
-        if not any(case.expect_violation is None for case in suite.simulations):
-            errors.append(f"Registered Quint specification has no safety simulation: {suite.rel_path}")
-        if not any(case.expect_violation is not None for case in suite.simulations):
-            errors.append(
-                f"Registered Quint specification has no bug-injection/refutation simulation: {suite.rel_path}"
-            )
-
-    specs_dir = root_dir / SPECS_SUBDIR
-    if specs_dir.is_dir():
-        for found in sorted(specs_dir.rglob("*.qnt")):
-            rel = found.relative_to(root_dir).as_posix()
-            if rel not in registered:
-                errors.append(f"Unregistered Quint specification found: {rel} (add it to SPEC_SUITES)")
-    return errors
 
 
 def _format_failure_output(proc: subprocess.CompletedProcess[str]) -> str:
@@ -463,7 +259,7 @@ def main(
     argv: Sequence[str] | None = None,
     *,
     root_dir: Path | None = None,
-    suites: Sequence[FormalSpecSuite] = SPEC_SUITES,
+    suites: Sequence[FormalSpecSuite] | None = None,
     runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
     which: Callable[[str], str | None] = shutil.which,
 ) -> int:
@@ -480,7 +276,16 @@ def main(
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 
-    registry_errors = validate_spec_registry(resolved_root, suites)
+    if suites is None:
+        try:
+            active_suites: Sequence[FormalSpecSuite] = load_spec_suites(resolved_root)
+        except FormalSuitesConfigError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
+    else:
+        active_suites = suites
+
+    registry_errors = validate_spec_registry(resolved_root, active_suites)
     if registry_errors:
         for err in registry_errors:
             print(f"Error: {err}", file=sys.stderr)
@@ -488,7 +293,7 @@ def main(
 
     total_cases = 0
     try:
-        for suite in suites:
+        for suite in active_suites:
             run_suite(quint_bin, resolved_root, suite, options, runner)
             total_cases += len(suite.simulations)
     except FormalCheckError as exc:
@@ -496,7 +301,7 @@ def main(
         return 1
 
     print(
-        f"OK: formal checks passed (specs: {len(suites)}, simulations: {total_cases}, "
+        f"OK: formal checks passed (specs: {len(active_suites)}, simulations: {total_cases}, "
         f"backend: {DEFAULT_BACKEND}, seed: {options.seed})"
     )
     return 0

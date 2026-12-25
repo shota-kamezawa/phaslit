@@ -13,6 +13,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from lib.formal_suites import (
+    FormalSuitesConfigError,
+    TraceSpecTarget,
+    load_trace_targets,
+    validate_trace_targets,
+)
+
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
 
@@ -51,44 +58,7 @@ class TraceVerificationError(Exception):
     pass
 
 
-@dataclass(frozen=True)
-class TraceSpecTarget:
-    name: str
-    spec_rel_path: str
-    main_module: str
-    invariants: tuple[str, ...]
-    swift_test_filter: str
-
-
-TRACE_TARGETS: tuple[TraceSpecTarget, ...] = (
-    TraceSpecTarget(
-        name="LivePipelineSwapBox",
-        spec_rel_path="specs/quint/LivePipelineSwapBox.qnt",
-        main_module="LivePipelineSwapBox",
-        invariants=(
-            "NoUseAfterFree",
-            "PublishedAlive",
-            "NoDoubleFree",
-            "NoLeakAfterStop",
-            "ProtocolConsistency",
-        ),
-        swift_test_filter="LivePipelineSwapITFReplayTests",
-    ),
-    TraceSpecTarget(
-        name="AudioInputCoordinator",
-        spec_rel_path="specs/quint/AudioInputCoordinator.qnt",
-        main_module="AudioInputCoordinator",
-        invariants=(
-            "NoSimultaneousIO",
-            "ReleaseBeforeAcquire",
-            "ModeMatchesActiveIO",
-            "FileStateConsistency",
-            "NoResourcesAfterShutdown",
-            "DSPConfigConsistent",
-        ),
-        swift_test_filter="AudioInputCoordinatorITFReplayTests",
-    ),
-)
+validate_targets = validate_trace_targets
 
 
 @dataclass(frozen=True)
@@ -215,19 +185,6 @@ def resolve_quint_binary(
             "`quint` executable was not found in PATH. Run `mise install` and invoke via `mise run test:formal-traces`."
         )
     return found
-
-
-def validate_targets(root_dir: Path, targets: Sequence[TraceSpecTarget]) -> list[str]:
-    if not targets:
-        return ["No trace verification targets are registered."]
-    errors: list[str] = []
-    for target in targets:
-        spec_path = root_dir / target.spec_rel_path
-        if not spec_path.is_file():
-            errors.append(f"Registered Quint specification not found: {target.spec_rel_path}")
-        if not target.invariants:
-            errors.append(f"Trace target '{target.name}' has no invariants configured.")
-    return errors
 
 
 def _format_failure_output(proc: subprocess.CompletedProcess[str]) -> str:
@@ -401,7 +358,7 @@ def main(
     argv: Sequence[str] | None = None,
     *,
     root_dir: Path | None = None,
-    targets: Sequence[TraceSpecTarget] = TRACE_TARGETS,
+    targets: Sequence[TraceSpecTarget] | None = None,
     environ: Mapping[str, str] | None = None,
     runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
     which: Callable[[str], str | None] = shutil.which,
@@ -414,8 +371,17 @@ def main(
     resolved_root = Path(__file__).resolve().parent.parent if root_dir is None else root_dir
     env = os.environ if environ is None else environ
 
+    if targets is None:
+        try:
+            active_targets: Sequence[TraceSpecTarget] = load_trace_targets(resolved_root)
+        except FormalSuitesConfigError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
+    else:
+        active_targets = targets
+
     if not options.replay_only:
-        target_errors = validate_targets(resolved_root, targets)
+        target_errors = validate_targets(resolved_root, active_targets)
         if target_errors:
             for err in target_errors:
                 print(f"Error: {err}", file=sys.stderr)
@@ -430,7 +396,7 @@ def main(
             return _execute_in_dir(
                 options.traces_dir,
                 resolved_root,
-                targets,
+                active_targets,
                 options,
                 quint_bin,
                 env,
@@ -441,7 +407,7 @@ def main(
             return _execute_in_dir(
                 Path(tmp_dir),
                 resolved_root,
-                targets,
+                active_targets,
                 options,
                 quint_bin,
                 env,

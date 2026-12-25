@@ -1,0 +1,164 @@
+[[suites]]
+name = "LivePipelineSwapBox"
+spec = "specs/quint/LivePipelineSwapBox.qnt"
+test_module = "LivePipelineSwapBox"
+source_files = [
+  "Sources/Audio/PhaslitLiveCapture/LivePipelineSwapSlot.swift",
+  "Sources/Core/CPhaslitAtomics/phaslit_atomics.c",
+]
+
+[suites.trace]
+swift_test_filter = "LivePipelineSwapITFReplayTests"
+
+[[suites.cases]]
+name = "safety"
+main_module = "LivePipelineSwapBox"
+invariants = [
+  "NoUseAfterFree",
+  "PublishedAlive",
+  "NoDoubleFree",
+  "NoLeakAfterStop",
+  "ProtocolConsistency",
+]
+max_samples = 1000
+max_steps = 30
+
+[[suites.cases]]
+name = "buggy-reclaim-uaf"
+main_module = "LivePipelineSwapBoxBuggyReclaim"
+invariants = ["NoUseAfterFree"]
+max_samples = 200
+max_steps = 20
+expect_violation = "NoUseAfterFree"
+
+[[suites.cases]]
+name = "retired-bounded-by-one-refutation"
+main_module = "LivePipelineSwapBox"
+invariants = ["RetiredBoundedByOne"]
+max_samples = 200
+max_steps = 20
+expect_violation = "RetiredBoundedByOne"
+
+[[suites]]
+name = "AudioInputCoordinator"
+spec = "specs/quint/AudioInputCoordinator.qnt"
+test_module = "AudioInputCoordinator"
+source_files = [
+  "Sources/Application/PhaslitApplication/AudioInputMode.swift",
+]
+
+[suites.trace]
+swift_test_filter = "AudioInputCoordinatorITFReplayTests"
+
+[[suites.cases]]
+name = "safety"
+main_module = "AudioInputCoordinator"
+invariants = [
+  "NoSimultaneousIO",
+  "ReleaseBeforeAcquire",
+  "ModeMatchesActiveIO",
+  "FileStateConsistency",
+  "NoResourcesAfterShutdown",
+  "DSPConfigConsistent",
+]
+max_samples = 1000
+max_steps = 30
+
+[[suites.cases]]
+name = "buggy-start-before-release"
+main_module = "AudioInputCoordinatorBuggyStartOrder"
+invariants = ["NoSimultaneousIO"]
+max_samples = 200
+max_steps = 20
+expect_violation = "NoSimultaneousIO"
+
+[[suites.cases]]
+name = "buggy-skip-dsp-rollback"
+main_module = "AudioInputCoordinatorBuggyNoRollback"
+invariants = ["DSPConfigConsistent"]
+max_samples = 200
+max_steps = 20
+expect_violation = "DSPConfigConsistent"
+
+[[suites.cases]]
+name = "buggy-shutdown-leak"
+main_module = "AudioInputCoordinatorBuggyShutdown"
+invariants = ["NoResourcesAfterShutdown"]
+max_samples = 200
+max_steps = 20
+expect_violation = "NoResourcesAfterShutdown"
+
+[[suites]]
+name = "LiveHandoffMute"
+spec = "specs/quint/LiveHandoffMute.qnt"
+test_module = "LiveHandoffMute"
+source_files = [
+  "Sources/Audio/PhaslitLiveCapture/LivePipelineSwapSlot.swift",
+  "Sources/Audio/PhaslitLiveCapture/CoreAudioPassthroughBackend.swift",
+  "Sources/Audio/PhaslitLiveCapture/ProcessTapAudioEngine.swift",
+]
+
+[[suites.cases]]
+name = "safety"
+main_module = "LiveHandoffMute"
+verify_name = "safety-bounded"
+verify_main_module = "LiveHandoffMuteBounded"
+invariants = [
+  "NoRawAudioLeakDuringHandoff",
+  "NoPrematureAggregateDestroy",
+  "NoDoubleDestroyTap",
+  "NoTapLeakWhenStopped",
+  "HandoffMuteConsistency",
+  "TapOwnershipConsistency",
+  "SingleActiveProducer",
+]
+max_samples = 1000
+max_steps = 30
+
+[[suites.cases]]
+name = "buggy-premature-aggregate-destroy"
+main_module = "LiveHandoffMuteBuggyPrematureDestroy"
+invariants = ["NoPrematureAggregateDestroy"]
+max_samples = 200
+max_steps = 20
+expect_violation = "NoPrematureAggregateDestroy"
+
+[[suites.cases]]
+name = "buggy-retry-exhaust-tap-leak"
+main_module = "LiveHandoffMuteBuggyRetryLeak"
+invariants = ["NoTapLeakWhenStopped"]
+max_samples = 1000
+max_steps = 30
+expect_violation = "NoTapLeakWhenStopped"
+
+[[suites.cases]]
+name = "buggy-handoff-raw-audio-leak"
+main_module = "LiveHandoffMuteBuggyHandoffLeak"
+invariants = ["NoRawAudioLeakDuringHandoff"]
+max_samples = 200
+max_steps = 20
+expect_violation = "NoRawAudioLeakDuringHandoff"
+
+[[suites.cases]]
+name = "buggy-double-destroy-tap"
+main_module = "LiveHandoffMuteBuggyDoubleDestroy"
+invariants = ["NoDoubleDestroyTap"]
+max_samples = 1000
+max_steps = 30
+expect_violation = "NoDoubleDestroyTap"
+
+[[suites.cases]]
+name = "buggy-stale-retained-tap"
+main_module = "LiveHandoffMuteBuggyStaleRetainedTap"
+invariants = ["TapOwnershipConsistency"]
+max_samples = 1000
+max_steps = 30
+expect_violation = "TapOwnershipConsistency"
+
+[[suites.cases]]
+name = "buggy-no-lifecycle-sync"
+main_module = "LiveHandoffMuteBuggyNoLifecycleSync"
+invariants = ["SingleActiveProducer"]
+max_samples = 200
+max_steps = 20
+expect_violation = "SingleActiveProducer"

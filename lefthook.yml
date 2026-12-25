@@ -44,6 +44,7 @@ pre-commit:
             glob:
               - "specs/quint/**"
               - "scripts/check-formal.py"
+              - "scripts/lib/formal_suites.py"
             run: mise run check:formal
           - name: lint:actions
             glob: ".github/**"

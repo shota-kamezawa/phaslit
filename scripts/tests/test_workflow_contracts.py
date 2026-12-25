@@ -10,9 +10,9 @@ import unittest
 from dataclasses import dataclass
 from pathlib import Path
 
-from _loader import load_script_module
+from _loader import load_lib_module
 
-check_formal = load_script_module("check_formal", "check-formal.py")
+formal_suites = load_lib_module("formal_suites")
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 SCRIPTS_DIR = REPO_ROOT / "scripts"
@@ -474,11 +474,14 @@ pre-commit:
         globs = extract_lefthook_job_globs(lefthook_text, "check:formal")
         self.assertEqual(
             globs,
-            ["specs/quint/**", "scripts/check-formal.py"],
-            msg="lefthook.yml check:formal glob must stay scoped to specs/quint/** and scripts/check-formal.py",
+            ["specs/quint/**", "scripts/check-formal.py", "scripts/lib/formal_suites.py"],
+            msg=(
+                "lefthook.yml check:formal glob must stay scoped to "
+                "specs/quint/**, scripts/check-formal.py, and scripts/lib/formal_suites.py"
+            ),
         )
 
-        suites = check_formal.SPEC_SUITES
+        suites = formal_suites.load_spec_suites(REPO_ROOT)
         self.assertGreater(len(suites), 0)
 
         for suite in suites:
@@ -487,7 +490,7 @@ pre-commit:
                 for src in suite.source_files:
                     self.assertTrue(
                         (REPO_ROOT / src).is_file(),
-                        msg=f"SPEC_SUITES source file does not exist: {src}",
+                        msg=f"suites.toml source file does not exist: {src}",
                     )
 
 
@@ -539,6 +542,40 @@ class ScriptsHygieneContractTests(unittest.TestCase):
                     f'"{script_name}"',
                     test_blobs,
                     msg=f"Script {script_name} is not loaded by any test under scripts/tests/",
+                )
+
+    def test_lib_modules_are_valid_python_and_referenced_by_scripts_and_tests(self) -> None:
+        lib_dir = SCRIPTS_DIR / "lib"
+        if not lib_dir.is_dir():
+            return
+
+        lib_modules = sorted(
+            p for p in lib_dir.rglob("*.py") if p.is_file() and "__pycache__" not in p.relative_to(lib_dir).parts
+        )
+        self.assertGreater(len(lib_modules), 0)
+
+        script_blobs = "\n".join(p.read_text(encoding="utf-8") for p in sorted(SCRIPTS_DIR.glob("*.py")))
+        test_blobs = "\n".join(p.read_text(encoding="utf-8") for p in sorted((SCRIPTS_DIR / "tests").glob("test_*.py")))
+
+        for module_path in lib_modules:
+            rel_no_suffix = module_path.relative_to(lib_dir).with_suffix("")
+            dotted_name = "lib." + ".".join(rel_no_suffix.parts)
+            module_stem = rel_no_suffix.parts[-1]
+            with self.subTest(module=dotted_name):
+                with tempfile.TemporaryDirectory() as tmp:
+                    py_compile.compile(
+                        str(module_path),
+                        cfile=str(Path(tmp) / f"{module_stem}.pyc"),
+                        doraise=True,
+                    )
+                self.assertIn(
+                    dotted_name,
+                    script_blobs,
+                    msg=f"Library module {dotted_name} is not referenced by any top-level script under scripts/",
+                )
+                self.assertTrue(
+                    f'load_lib_module("{module_stem}")' in test_blobs or dotted_name in test_blobs,
+                    msg=f"Library module {dotted_name} is not tested under scripts/tests/",
                 )
 
 
