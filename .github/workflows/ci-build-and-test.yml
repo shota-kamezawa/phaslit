@@ -62,6 +62,9 @@ jobs:
       - name: Verify .app bundle build
         run: mise run --skip-tools build:app debug
 
+      - name: Verify real-time audio thread safety
+        run: mise run --skip-tools check:realtime
+
       - name: Run tests with coverage
         run: mise run --skip-tools coverage
 
