@@ -225,6 +225,11 @@ public struct SpatialSpectrumSnapshot: Sendable, Equatable {
 
 /// Lock-free, wait-free SPSC triple buffer for transferring 2D spectrum snapshots from the
 /// real-time audio thread to the UI thread without heap allocations or locks on the producer side.
+///
+/// Strict single-producer contract: callers must ensure at most one audio producer thread invokes
+/// `writeRealtime(_:)` at any time. When a buffer instance is shared across engines, this invariant
+/// is enforced by `ProcessTapAudioEngine` lifecycle synchronization (waiting for in-flight
+/// reconfiguration and disconnect teardowns) and `AudioInputCoordinator` mode exclusivity.
 public final class SpatialSpectrumBuffer: @unchecked Sendable {
     private static let slotCount = 3
 
@@ -283,6 +288,7 @@ public final class SpatialSpectrumBuffer: @unchecked Sendable {
     /// Wait-free, lock-free snapshot publication invoked from the real-time audio thread.
     ///
     /// Performs zero heap allocations, zero locks, and zero ARC traffic.
+    /// Must never be called concurrently from multiple producer threads (strict SPSC contract).
     public func writeRealtime(
         _ writer: (UnsafeMutableBufferPointer<Float>) -> (sampleRate: Double, peakNormalizedLevel: Float)
     ) {

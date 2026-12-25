@@ -1434,6 +1434,355 @@ struct ProcessTapAudioEngineTests {
             #expect(reconfiguredIndex < fallbackIndex)
         }
     }
+
+    @Test("stop during reconfiguration handoff cancels wait, tears down session, and invalidates tap before returning")
+    func stopDuringReconfigurationHandoffWaitsForTeardownAndInvalidatesTap() throws {
+        let speakers = AudioOutputDevice(
+            id: 10, uid: "BuiltInSpeakers", name: "Speakers", sampleRate: 48_000, isDefault: true
+        )
+        let headphones = AudioOutputDevice(
+            id: 20, uid: "Headphones", name: "Headphones", sampleRate: 48_000, isDefault: false
+        )
+        let backend = MockPassthroughBackend(outputDevice: speakers, availableDevices: [speakers, headphones])
+        let monitorFactory = MockSessionMonitorFactory()
+        let engine = ProcessTapAudioEngine(
+            backend: backend,
+            monitorFactory: monitorFactory,
+            reconfigurationDebounceInterval: 0,
+            reconfigurationRetryDelay: 0
+        )
+
+        let events = LockedBox<[String]>([])
+        let handoffEntered = DispatchSemaphore(value: 0)
+        let sawCancel = LockedBox(false)
+        backend.onWaitUntilMutedHandoffSilent = { _, shouldCancel in
+            handoffEntered.signal()
+            let deadline = Date().addingTimeInterval(2.0)
+            while Date() < deadline {
+                if shouldCancel() {
+                    sawCancel.value = true
+                    break
+                }
+                Thread.sleep(forTimeInterval: 0.002)
+            }
+        }
+        backend.onTeardownAndDetachReusableTap = {
+            Thread.sleep(forTimeInterval: 0.03)
+            events.withLock { $0.append("teardownCompleted") }
+        }
+        backend.onInvalidateTap = {
+            Thread.sleep(forTimeInterval: 0.02)
+            events.withLock { $0.append("invalidateCompleted") }
+        }
+
+        try engine.start(source: .systemAudio)
+        backend.outputDevice = headphones
+        monitorFactory.monitors[0].emit(.defaultOutputDeviceChanged)
+
+        #expect(handoffEntered.wait(timeout: .now() + 2.0) == .success)
+        engine.stop()
+        events.withLock { $0.append("stopReturned") }
+
+        #expect(sawCancel.value)
+        #expect(engine.state == .stopped)
+        #expect(backend.createdSessions.count == 1)
+        #expect(backend.createdSessions[0].teardownCount == 1)
+        #expect(backend.createdSessions[0].detachedTap?.invalidateCount == 1)
+        #expect(backend.maxConcurrentActiveSessions == 1)
+        #expect(events.value == ["teardownCompleted", "invalidateCompleted", "stopReturned"])
+    }
+
+    @Test("start during reconfiguration handoff waits for old session teardown before starting new session")
+    func startDuringReconfigurationHandoffWaitsForOldTeardownBeforeStartingNewSession() throws {
+        let speakers = AudioOutputDevice(
+            id: 10, uid: "BuiltInSpeakers", name: "Speakers", sampleRate: 48_000, isDefault: true
+        )
+        let headphones = AudioOutputDevice(
+            id: 20, uid: "Headphones", name: "Headphones", sampleRate: 48_000, isDefault: false
+        )
+        let backend = MockPassthroughBackend(outputDevice: speakers, availableDevices: [speakers, headphones])
+        let monitorFactory = MockSessionMonitorFactory()
+        let engine = ProcessTapAudioEngine(
+            backend: backend,
+            monitorFactory: monitorFactory,
+            reconfigurationDebounceInterval: 0,
+            reconfigurationRetryDelay: 0
+        )
+
+        let events = LockedBox<[String]>([])
+        let handoffEntered = DispatchSemaphore(value: 0)
+        backend.onWaitUntilMutedHandoffSilent = { _, shouldCancel in
+            handoffEntered.signal()
+            let deadline = Date().addingTimeInterval(2.0)
+            while Date() < deadline && !shouldCancel() {
+                Thread.sleep(forTimeInterval: 0.002)
+            }
+        }
+        backend.onTeardownAndDetachReusableTap = {
+            Thread.sleep(forTimeInterval: 0.03)
+            events.withLock { $0.append("oldTeardownCompleted") }
+        }
+        backend.onInvalidateTap = {
+            Thread.sleep(forTimeInterval: 0.02)
+            events.withLock { $0.append("oldTapInvalidated") }
+        }
+        backend.onStartSession = { attempt in
+            if attempt >= 2 {
+                events.withLock { $0.append("newStartSession(\(attempt))") }
+            }
+        }
+
+        try engine.start(source: .systemAudio)
+        backend.outputDevice = headphones
+        monitorFactory.monitors[0].emit(.defaultOutputDeviceChanged)
+
+        #expect(handoffEntered.wait(timeout: .now() + 2.0) == .success)
+        try engine.start(source: .systemAudio)
+
+        #expect(engine.state == .running(source: .systemAudio, outputDevice: headphones))
+        #expect(backend.createdSessions.count == 2)
+        #expect(backend.createdSessions[0].teardownCount == 1)
+        #expect(backend.createdSessions[0].detachedTap?.invalidateCount == 1)
+        #expect(backend.createdSessions[1].teardownCount == 0)
+        #expect(backend.maxConcurrentActiveSessions == 1)
+        #expect(
+            events.value == ["oldTeardownCompleted", "oldTapInvalidated", "newStartSession(2)"]
+        )
+    }
+
+    @Test("stop and start during worker startSession wait for cancelled session teardown")
+    func stopAndStartDuringReconfigurationBackendStartSessionWaitForCancelledSessionTeardown() throws {
+        // Subcase A: stop() waits for the cancelled replacement session created by the worker to finish teardown.
+        do {
+            let speakers = AudioOutputDevice(
+                id: 10, uid: "BuiltInSpeakers", name: "Speakers", sampleRate: 48_000, isDefault: true
+            )
+            let headphones = AudioOutputDevice(
+                id: 20, uid: "Headphones", name: "Headphones", sampleRate: 48_000, isDefault: false
+            )
+            let backend = MockPassthroughBackend(outputDevice: speakers, availableDevices: [speakers, headphones])
+            let monitorFactory = MockSessionMonitorFactory()
+            let engine = ProcessTapAudioEngine(
+                backend: backend,
+                monitorFactory: monitorFactory,
+                reconfigurationDebounceInterval: 0,
+                reconfigurationRetryDelay: 0
+            )
+
+            let events = LockedBox<[String]>([])
+            let workerStartEntered = DispatchSemaphore(value: 0)
+            let allowWorkerStartFinish = DispatchSemaphore(value: 0)
+            let stopStarted = DispatchSemaphore(value: 0)
+            let stopFinished = DispatchSemaphore(value: 0)
+
+            backend.onStartSession = { attempt in
+                if attempt == 2 {
+                    workerStartEntered.signal()
+                    _ = allowWorkerStartFinish.wait(timeout: .now() + 2.0)
+                }
+            }
+            backend.onTeardown = {
+                Thread.sleep(forTimeInterval: 0.03)
+                events.withLock { $0.append("cancelledTeardownCompleted") }
+            }
+
+            try engine.start(source: .systemAudio)
+            backend.outputDevice = headphones
+            monitorFactory.monitors[0].emit(.defaultOutputDeviceChanged)
+            #expect(workerStartEntered.wait(timeout: .now() + 2.0) == .success)
+
+            Thread.detachNewThread {
+                stopStarted.signal()
+                engine.stop()
+                events.withLock { $0.append("stopReturned") }
+                stopFinished.signal()
+            }
+
+            #expect(stopStarted.wait(timeout: .now() + 2.0) == .success)
+            #expect(stopFinished.wait(timeout: .now() + 0.05) == .timedOut)
+
+            allowWorkerStartFinish.signal()
+            #expect(stopFinished.wait(timeout: .now() + 2.0) == .success)
+
+            #expect(engine.state == .stopped)
+            #expect(backend.createdSessions.count == 2)
+            #expect(backend.createdSessions[0].teardownCount == 1)
+            #expect(backend.createdSessions[1].teardownCount == 1)
+            #expect(backend.maxConcurrentActiveSessions == 1)
+            #expect(events.value == ["cancelledTeardownCompleted", "stopReturned"])
+        }
+
+        // Subcase B: start(source:) waits for the cancelled replacement session teardown before starting session 3.
+        do {
+            let speakers = AudioOutputDevice(
+                id: 10, uid: "BuiltInSpeakers", name: "Speakers", sampleRate: 48_000, isDefault: true
+            )
+            let headphones = AudioOutputDevice(
+                id: 20, uid: "Headphones", name: "Headphones", sampleRate: 48_000, isDefault: false
+            )
+            let backend = MockPassthroughBackend(outputDevice: speakers, availableDevices: [speakers, headphones])
+            let monitorFactory = MockSessionMonitorFactory()
+            let engine = ProcessTapAudioEngine(
+                backend: backend,
+                monitorFactory: monitorFactory,
+                reconfigurationDebounceInterval: 0,
+                reconfigurationRetryDelay: 0
+            )
+
+            let events = LockedBox<[String]>([])
+            let workerStartEntered = DispatchSemaphore(value: 0)
+            let allowWorkerStartFinish = DispatchSemaphore(value: 0)
+            let startStarted = DispatchSemaphore(value: 0)
+            let startFinished = DispatchSemaphore(value: 0)
+            let startError = LockedBox<(any Error)?>(nil)
+
+            backend.onStartSession = { attempt in
+                if attempt == 2 {
+                    workerStartEntered.signal()
+                    _ = allowWorkerStartFinish.wait(timeout: .now() + 2.0)
+                } else if attempt == 3 {
+                    events.withLock { $0.append("callerStartSession") }
+                }
+            }
+            backend.onTeardown = {
+                Thread.sleep(forTimeInterval: 0.03)
+                events.withLock { $0.append("cancelledTeardownCompleted") }
+            }
+
+            try engine.start(source: .systemAudio)
+            backend.outputDevice = headphones
+            monitorFactory.monitors[0].emit(.defaultOutputDeviceChanged)
+            #expect(workerStartEntered.wait(timeout: .now() + 2.0) == .success)
+
+            Thread.detachNewThread {
+                startStarted.signal()
+                do {
+                    _ = try engine.start(source: .systemAudio)
+                } catch {
+                    startError.value = error
+                }
+                startFinished.signal()
+            }
+
+            #expect(startStarted.wait(timeout: .now() + 2.0) == .success)
+            #expect(startFinished.wait(timeout: .now() + 0.05) == .timedOut)
+
+            allowWorkerStartFinish.signal()
+            #expect(startFinished.wait(timeout: .now() + 2.0) == .success)
+
+            #expect(startError.value == nil)
+            #expect(engine.state == .running(source: .systemAudio, outputDevice: headphones))
+            #expect(backend.createdSessions.count == 3)
+            #expect(backend.createdSessions[0].teardownCount == 1)
+            #expect(backend.createdSessions[1].teardownCount == 1)
+            #expect(backend.createdSessions[2].teardownCount == 0)
+            #expect(backend.maxConcurrentActiveSessions == 1)
+            #expect(events.value == ["cancelledTeardownCompleted", "callerStartSession"])
+        }
+    }
+
+    @Test("stop during immediate disconnect teardown waits for teardown and tap invalidation")
+    func stopDuringImmediateDisconnectTeardownWaitsForCompletion() throws {
+        let usbDAC = AudioOutputDevice(
+            id: 20, uid: "USB-DAC", name: "USB DAC", sampleRate: 48_000, isDefault: true
+        )
+        let speakers = AudioOutputDevice(
+            id: 10, uid: "BuiltInSpeakers", name: "Speakers", sampleRate: 48_000, isDefault: false
+        )
+        let backend = MockPassthroughBackend(outputDevice: usbDAC, availableDevices: [usbDAC, speakers])
+        let monitorFactory = MockSessionMonitorFactory()
+        let engine = ProcessTapAudioEngine(
+            backend: backend,
+            monitorFactory: monitorFactory,
+            reconfigurationDebounceInterval: 0.05,
+            reconfigurationRetryDelay: 0
+        )
+
+        let events = LockedBox<[String]>([])
+        let teardownEntered = DispatchSemaphore(value: 0)
+        let allowTeardownFinish = DispatchSemaphore(value: 0)
+        let disconnectFinished = DispatchSemaphore(value: 0)
+        let stopStarted = DispatchSemaphore(value: 0)
+        let stopFinished = DispatchSemaphore(value: 0)
+
+        backend.onTeardownAndDetachReusableTap = {
+            teardownEntered.signal()
+            _ = allowTeardownFinish.wait(timeout: .now() + 2.0)
+            events.withLock { $0.append("disconnectTeardownCompleted") }
+        }
+        backend.onInvalidateTap = {
+            Thread.sleep(forTimeInterval: 0.02)
+            events.withLock { $0.append("disconnectTapInvalidated") }
+        }
+
+        try engine.start(source: .systemAudio)
+        backend.outputDevice = speakers
+        Thread.detachNewThread {
+            monitorFactory.monitors[0].emit(.outputDeviceDisconnected(deviceID: 20))
+            disconnectFinished.signal()
+        }
+
+        #expect(teardownEntered.wait(timeout: .now() + 2.0) == .success)
+
+        Thread.detachNewThread {
+            stopStarted.signal()
+            engine.stop()
+            events.withLock { $0.append("stopReturned") }
+            stopFinished.signal()
+        }
+
+        #expect(stopStarted.wait(timeout: .now() + 2.0) == .success)
+        #expect(stopFinished.wait(timeout: .now() + 0.05) == .timedOut)
+
+        allowTeardownFinish.signal()
+        #expect(stopFinished.wait(timeout: .now() + 2.0) == .success)
+        #expect(disconnectFinished.wait(timeout: .now() + 2.0) == .success)
+
+        #expect(engine.state == .stopped)
+        #expect(backend.createdSessions.count == 1)
+        #expect(backend.createdSessions[0].teardownCount == 1)
+        #expect(backend.createdSessions[0].detachedTap?.invalidateCount == 1)
+        #expect(events.value == ["disconnectTeardownCompleted", "disconnectTapInvalidated", "stopReturned"])
+    }
+
+    @Test("Calling stop reentrantly from eventHandler does not deadlock")
+    func reentrantStopFromEventHandlerDoesNotDeadlock() throws {
+        let speakers = AudioOutputDevice(
+            id: 10, uid: "BuiltInSpeakers", name: "Speakers", sampleRate: 48_000, isDefault: true
+        )
+        let backend = MockPassthroughBackend(outputDevice: speakers)
+        let engine = ProcessTapAudioEngine(backend: backend)
+
+        let didTriggerReentrantStop = LockedBox(false)
+        engine.setEventHandler { event in
+            if case .stateChanged(.running) = event {
+                let shouldStop = !didTriggerReentrantStop.value
+                if shouldStop {
+                    didTriggerReentrantStop.value = true
+                    engine.stop()
+                }
+            }
+        }
+
+        let startFinished = DispatchSemaphore(value: 0)
+        let startError = LockedBox<(any Error)?>(nil)
+        Thread.detachNewThread {
+            do {
+                _ = try engine.start(source: .systemAudio)
+            } catch {
+                startError.value = error
+            }
+            startFinished.signal()
+        }
+
+        #expect(startFinished.wait(timeout: .now() + 2.0) == .success)
+        #expect(startError.value == nil)
+        #expect(didTriggerReentrantStop.value)
+        #expect(engine.state == .stopped)
+        let sessions = backend.createdSessions
+        #expect(sessions.count == 1)
+        #expect(sessions.first?.teardownCount == 1)
+    }
 }
 
 // MARK: - Mocks
@@ -1564,6 +1913,7 @@ private final class MockReusableProcessTap: ReusableProcessTap, @unchecked Senda
     private let lock = NSLock()
     private var _invalidateCount = 0
     private let onLifecycleEvent: (@Sendable (String) -> Void)?
+    private let onInvalidateTap: (@Sendable () -> Void)?
 
     var invalidateCount: Int {
         lock.lock()
@@ -1571,15 +1921,21 @@ private final class MockReusableProcessTap: ReusableProcessTap, @unchecked Senda
         return _invalidateCount
     }
 
-    init(onLifecycleEvent: (@Sendable (String) -> Void)? = nil) {
+    init(
+        onLifecycleEvent: (@Sendable (String) -> Void)? = nil,
+        onInvalidateTap: (@Sendable () -> Void)? = nil
+    ) {
         self.onLifecycleEvent = onLifecycleEvent
+        self.onInvalidateTap = onInvalidateTap
     }
 
     func invalidate() {
         lock.lock()
         _invalidateCount += 1
         let callback = onLifecycleEvent
+        let invalidateHook = onInvalidateTap
         lock.unlock()
+        invalidateHook?()
         callback?("invalidateTap")
     }
 }
@@ -1594,9 +1950,15 @@ private final class MockPassthroughSession: AudioPassthroughSession, @unchecked 
     private var _teardownCount = 0
     private var _beginMutedHandoffCount = 0
     private var _inPlaceDSPUpdateCount = 0
+    private var _didMarkInactive = false
     private var _detachedTap: MockReusableProcessTap?
     private var _nextDSPUpdateError: (any Error)?
     private let onLifecycleEvent: (@Sendable (String) -> Void)?
+    private let onWaitUntilMutedHandoffSilent: (@Sendable (TimeInterval, @Sendable () -> Bool) -> Void)?
+    private let onTeardownAndDetachReusableTap: (@Sendable () -> Void)?
+    private let onTeardown: (@Sendable () -> Void)?
+    private let onInvalidateTap: (@Sendable () -> Void)?
+    private let onMarkInactive: (@Sendable () -> Void)?
 
     var teardownCount: Int {
         lock.lock()
@@ -1668,13 +2030,23 @@ private final class MockPassthroughSession: AudioPassthroughSession, @unchecked 
         dspConfiguration: DSPConfiguration = .standard,
         pitchControlStore: PitchShiftControlStore = PitchShiftControlStore(),
         supportsInPlaceDSPUpdate: Bool = true,
-        onLifecycleEvent: (@Sendable (String) -> Void)? = nil
+        onLifecycleEvent: (@Sendable (String) -> Void)? = nil,
+        onWaitUntilMutedHandoffSilent: (@Sendable (TimeInterval, @Sendable () -> Bool) -> Void)? = nil,
+        onTeardownAndDetachReusableTap: (@Sendable () -> Void)? = nil,
+        onTeardown: (@Sendable () -> Void)? = nil,
+        onInvalidateTap: (@Sendable () -> Void)? = nil,
+        onMarkInactive: (@Sendable () -> Void)? = nil
     ) {
         self.outputDeviceResolution = outputDeviceResolution
         self._dspConfiguration = dspConfiguration
         self.pitchControlStore = pitchControlStore
         self.supportsInPlaceDSPUpdate = supportsInPlaceDSPUpdate
         self.onLifecycleEvent = onLifecycleEvent
+        self.onWaitUntilMutedHandoffSilent = onWaitUntilMutedHandoffSilent
+        self.onTeardownAndDetachReusableTap = onTeardownAndDetachReusableTap
+        self.onTeardown = onTeardown
+        self.onInvalidateTap = onInvalidateTap
+        self.onMarkInactive = onMarkInactive
     }
 
     func updateDSPConfiguration(_ configuration: DSPConfiguration) throws -> Bool {
@@ -1703,17 +2075,28 @@ private final class MockPassthroughSession: AudioPassthroughSession, @unchecked 
     func waitUntilMutedHandoffSilent(timeout: TimeInterval, shouldCancel: @Sendable () -> Bool) {
         lock.lock()
         let callback = onLifecycleEvent
+        let waitHook = onWaitUntilMutedHandoffSilent
         lock.unlock()
+        waitHook?(timeout, shouldCancel)
         callback?("waitUntilMutedHandoffSilent")
     }
 
     func teardownAndDetachReusableTap() -> (any ReusableProcessTap)? {
         lock.lock()
         _teardownCount += 1
-        let tap = MockReusableProcessTap(onLifecycleEvent: onLifecycleEvent)
+        let shouldMarkInactive = !_didMarkInactive
+        _didMarkInactive = true
+        let tap = MockReusableProcessTap(
+            onLifecycleEvent: onLifecycleEvent,
+            onInvalidateTap: onInvalidateTap
+        )
         _detachedTap = tap
         let callback = onLifecycleEvent
+        let detachHook = onTeardownAndDetachReusableTap
+        let markInactiveHook = shouldMarkInactive ? onMarkInactive : nil
         lock.unlock()
+        detachHook?()
+        markInactiveHook?()
         callback?("teardownAndDetachReusableTap")
         return tap
     }
@@ -1721,8 +2104,14 @@ private final class MockPassthroughSession: AudioPassthroughSession, @unchecked 
     func teardown() {
         lock.lock()
         _teardownCount += 1
+        let shouldMarkInactive = !_didMarkInactive
+        _didMarkInactive = true
         let callback = onLifecycleEvent
+        let teardownHook = onTeardown
+        let markInactiveHook = shouldMarkInactive ? onMarkInactive : nil
         lock.unlock()
+        teardownHook?()
+        markInactiveHook?()
         callback?("teardown")
     }
 }
@@ -1740,8 +2129,15 @@ private final class MockPassthroughBackend: AudioPassthroughBackend, @unchecked 
     private var _queuedErrors: [AudioCaptureError] = []
     private var _invalidatesReusedTapOnQueuedError = false
     private var _startAttemptCount = 0
+    private var _activeSessionCount = 0
+    private var _maxConcurrentActiveSessions = 0
     private var _supportsInPlaceDSPUpdate = true
     private var _onLifecycleEvent: (@Sendable (String) -> Void)?
+    private var _onStartSession: (@Sendable (Int) -> Void)?
+    private var _onWaitUntilMutedHandoffSilent: (@Sendable (TimeInterval, @Sendable () -> Bool) -> Void)?
+    private var _onTeardownAndDetachReusableTap: (@Sendable () -> Void)?
+    private var _onTeardown: (@Sendable () -> Void)?
+    private var _onInvalidateTap: (@Sendable () -> Void)?
 
     var onLifecycleEvent: (@Sendable (String) -> Void)? {
         get {
@@ -1754,6 +2150,77 @@ private final class MockPassthroughBackend: AudioPassthroughBackend, @unchecked 
             defer { lock.unlock() }
             _onLifecycleEvent = newValue
         }
+    }
+
+    var onStartSession: (@Sendable (Int) -> Void)? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _onStartSession
+        }
+        set {
+            lock.lock()
+            defer { lock.unlock() }
+            _onStartSession = newValue
+        }
+    }
+
+    var onWaitUntilMutedHandoffSilent: (@Sendable (TimeInterval, @Sendable () -> Bool) -> Void)? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _onWaitUntilMutedHandoffSilent
+        }
+        set {
+            lock.lock()
+            defer { lock.unlock() }
+            _onWaitUntilMutedHandoffSilent = newValue
+        }
+    }
+
+    var onTeardownAndDetachReusableTap: (@Sendable () -> Void)? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _onTeardownAndDetachReusableTap
+        }
+        set {
+            lock.lock()
+            defer { lock.unlock() }
+            _onTeardownAndDetachReusableTap = newValue
+        }
+    }
+
+    var onTeardown: (@Sendable () -> Void)? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _onTeardown
+        }
+        set {
+            lock.lock()
+            defer { lock.unlock() }
+            _onTeardown = newValue
+        }
+    }
+
+    var onInvalidateTap: (@Sendable () -> Void)? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _onInvalidateTap
+        }
+        set {
+            lock.lock()
+            defer { lock.unlock() }
+            _onInvalidateTap = newValue
+        }
+    }
+
+    var maxConcurrentActiveSessions: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return _maxConcurrentActiveSessions
     }
 
     var supportsInPlaceDSPUpdate: Bool {
@@ -1908,20 +2375,22 @@ private final class MockPassthroughBackend: AudioPassthroughBackend, @unchecked 
         reusingTap reusableTap: (any ReusableProcessTap)?
     ) throws -> any AudioPassthroughSession {
         lock.lock()
-        defer { lock.unlock() }
         _startAttemptCount += 1
+        let attempt = _startAttemptCount
         _recordedSelections.append(outputDeviceSelection)
         _receivedReusedTaps.append(reusableTap as? MockReusableProcessTap)
-        _onLifecycleEvent?(reusableTap != nil ? "startSession(reusedTap)" : "startSession")
-        if !_queuedErrors.isEmpty {
-            if _invalidatesReusedTapOnQueuedError {
-                reusableTap?.invalidate()
-            }
-            throw _queuedErrors.removeFirst()
-        }
-        if let error = _nextError {
+        let lifecycle = _onLifecycleEvent
+        let startHook = _onStartSession
+        let waitHook = _onWaitUntilMutedHandoffSilent
+        let detachHook = _onTeardownAndDetachReusableTap
+        let teardownHook = _onTeardown
+        let invalidateHook = _onInvalidateTap
+        let shouldThrowQueued = !_queuedErrors.isEmpty
+        let queuedError = shouldThrowQueued ? _queuedErrors.removeFirst() : nil
+        let shouldInvalidateOnQueued = _invalidatesReusedTapOnQueuedError
+        let nextErr = _nextError
+        if nextErr != nil && !shouldThrowQueued {
             _nextError = nil
-            throw error
         }
         let resolution: AudioOutputDeviceResolution
         switch outputDeviceSelection {
@@ -1939,14 +2408,50 @@ private final class MockPassthroughBackend: AudioPassthroughBackend, @unchecked 
                 )
             }
         }
+        let config = _dspConfiguration
+        let supportsInPlace = _supportsInPlaceDSPUpdate
+        let willFail = queuedError != nil || nextErr != nil
+        if !willFail {
+            _activeSessionCount += 1
+            if _activeSessionCount > _maxConcurrentActiveSessions {
+                _maxConcurrentActiveSessions = _activeSessionCount
+            }
+        }
+        lock.unlock()
+
+        lifecycle?(reusableTap != nil ? "startSession(reusedTap)" : "startSession")
+        startHook?(attempt)
+        if let queuedError {
+            if shouldInvalidateOnQueued {
+                reusableTap?.invalidate()
+            }
+            throw queuedError
+        }
+        if let nextErr {
+            throw nextErr
+        }
         let session = MockPassthroughSession(
             outputDeviceResolution: resolution,
-            dspConfiguration: _dspConfiguration,
+            dspConfiguration: config,
             pitchControlStore: pitchControlStore,
-            supportsInPlaceDSPUpdate: _supportsInPlaceDSPUpdate,
-            onLifecycleEvent: _onLifecycleEvent
+            supportsInPlaceDSPUpdate: supportsInPlace,
+            onLifecycleEvent: lifecycle,
+            onWaitUntilMutedHandoffSilent: waitHook,
+            onTeardownAndDetachReusableTap: detachHook,
+            onTeardown: teardownHook,
+            onInvalidateTap: invalidateHook,
+            onMarkInactive: { [weak self] in
+                guard let self else {
+                    return
+                }
+                self.lock.lock()
+                self._activeSessionCount = max(0, self._activeSessionCount - 1)
+                self.lock.unlock()
+            }
         )
+        lock.lock()
         _createdSessions.append(session)
+        lock.unlock()
         return session
     }
 }
