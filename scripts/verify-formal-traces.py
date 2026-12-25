@@ -50,6 +50,7 @@ Options:
   --traces-dir PATH   Directory for ITF traces (default: temporary directory removed on exit).
   --generate-only     Only generate ITF traces into --traces-dir (requires --traces-dir).
   --replay-only       Only replay existing ITF traces from --traces-dir (requires --traces-dir).
+  --skip-build        Skip building Swift test targets and reuse already-built test binaries.
   -h, --help          Show this help message.
 """
 
@@ -71,6 +72,7 @@ class TraceVerifyOptions:
     traces_dir: Path | None = None
     generate_only: bool = False
     replay_only: bool = False
+    skip_build: bool = False
 
     @property
     def resolved_max_samples(self) -> int:
@@ -110,6 +112,7 @@ def parse_args(argv: Sequence[str]) -> TraceVerifyOptions:
     traces_dir: Path | None = None
     generate_only = False
     replay_only = False
+    skip_build = False
 
     idx = 0
     while idx < len(argv):
@@ -139,6 +142,9 @@ def parse_args(argv: Sequence[str]) -> TraceVerifyOptions:
         elif arg == "--replay-only":
             replay_only = True
             idx += 1
+        elif arg == "--skip-build":
+            skip_build = True
+            idx += 1
         elif arg in ("-h", "--help"):
             print(USAGE_TEXT, end="")
             raise SystemExit(0)
@@ -148,6 +154,9 @@ def parse_args(argv: Sequence[str]) -> TraceVerifyOptions:
 
     if generate_only and replay_only:
         print("Error: --generate-only and --replay-only are mutually exclusive.", file=sys.stderr)
+        raise SystemExit(2)
+    if generate_only and skip_build:
+        print("Error: --generate-only and --skip-build are mutually exclusive.", file=sys.stderr)
         raise SystemExit(2)
     if (generate_only or replay_only) and traces_dir is None:
         print("Error: --generate-only and --replay-only require --traces-dir.", file=sys.stderr)
@@ -168,6 +177,7 @@ def parse_args(argv: Sequence[str]) -> TraceVerifyOptions:
         traces_dir=traces_dir,
         generate_only=generate_only,
         replay_only=replay_only,
+        skip_build=skip_build,
     )
 
 
@@ -277,6 +287,7 @@ def replay_traces_for_target(
     replay_dir: Path,
     *,
     expect_full_coverage: bool,
+    skip_build: bool = False,
     environ: Mapping[str, str],
     runner: Callable[..., subprocess.CompletedProcess[str]],
 ) -> int:
@@ -292,7 +303,11 @@ def replay_traces_for_target(
     else:
         env.pop(EXPECT_FULL_COVERAGE_ENV, None)
 
-    cmd = [sys.executable, str(run_tests_script), "--filter", target.swift_test_filter]
+    cmd = [sys.executable, str(run_tests_script)]
+    if skip_build:
+        env.setdefault("LLVM_PROFILE_FILE", os.devnull)
+        cmd.append("--skip-build")
+    cmd.extend(["--filter", target.swift_test_filter])
     proc = runner(cmd, env=env)
     if proc.returncode != 0:
         raise TraceVerificationError(f"Swift ITF replay failed for {target.name} (exit={proc.returncode}).")
@@ -317,6 +332,7 @@ def _execute_in_dir(
                 target,
                 replay_dir,
                 expect_full_coverage=False,
+                skip_build=options.skip_build,
                 environ=env,
                 runner=runner,
             )
@@ -342,6 +358,7 @@ def _execute_in_dir(
                 target,
                 target_dir,
                 expect_full_coverage=True,
+                skip_build=options.skip_build,
                 environ=env,
                 runner=runner,
             )
