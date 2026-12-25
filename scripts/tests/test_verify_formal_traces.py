@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import os
 import subprocess
 import tempfile
 import unittest
@@ -57,6 +58,7 @@ class ParseArgsTests(unittest.TestCase):
         self.assertIsNone(opts.traces_dir)
         self.assertFalse(opts.generate_only)
         self.assertFalse(opts.replay_only)
+        self.assertFalse(opts.skip_build)
 
     def test_parses_all_options_in_both_forms(self) -> None:
         opts1 = verify_traces.parse_args(
@@ -93,6 +95,7 @@ class ParseArgsTests(unittest.TestCase):
                 "--max-steps=30",
                 "--traces-dir=/path/to/out",
                 "--replay-only",
+                "--skip-build",
             ]
         )
         self.assertEqual(opts2.quint_path, "/opt/quint")
@@ -103,6 +106,12 @@ class ParseArgsTests(unittest.TestCase):
         self.assertEqual(opts2.traces_dir, Path("/path/to/out"))
         self.assertFalse(opts2.generate_only)
         self.assertTrue(opts2.replay_only)
+        self.assertTrue(opts2.skip_build)
+
+        opts3 = verify_traces.parse_args(["--skip-build"])
+        self.assertFalse(opts3.generate_only)
+        self.assertFalse(opts3.replay_only)
+        self.assertTrue(opts3.skip_build)
 
     def test_help_exits_zero(self) -> None:
         out = io.StringIO()
@@ -124,6 +133,7 @@ class ParseArgsTests(unittest.TestCase):
             ["--generate-only"],
             ["--replay-only"],
             ["--generate-only", "--replay-only", "--traces-dir", "/path/to/itf"],
+            ["--traces-dir", "/path/to/itf", "--generate-only", "--skip-build"],
             ["--n-traces", "10", "--max-samples", "5"],
         ]
         for argv in invalid_argvs:
@@ -206,9 +216,61 @@ class RunnerFlowTests(unittest.TestCase):
         replay_cmd, replay_env = recorded[2]
         self.assertIn("DemoITFReplayTests", replay_cmd)
         assert replay_env is not None
+        self.assertNotIn("--skip-build", replay_cmd)
+        self.assertNotIn("LLVM_PROFILE_FILE", replay_env)
         self.assertEqual(replay_env[verify_traces.EXPECT_FULL_COVERAGE_ENV], "1")
         self.assertTrue(replay_env[verify_traces.EXTERNAL_DIR_ENV].endswith("/Demo"))
         self.assertFalse(Path(replay_env[verify_traces.EXTERNAL_DIR_ENV]).exists())
+
+    def test_skip_build_forwards_flag_and_sets_default_llvm_profile_file(self) -> None:
+        recorded: list[tuple[list[str], dict[str, str]]] = []
+
+        def fake_runner(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            if cmd[0] == "/usr/bin/quint":
+                if cmd[1] == "test":
+                    _write_fake_trace_from_cmd(cmd, 1)
+                    return subprocess.CompletedProcess(cmd, 0, stdout="  1 passing (5ms)\n", stderr="")
+                _write_fake_trace_from_cmd(cmd, 1)
+                return subprocess.CompletedProcess(cmd, 0, stdout="[ok] No violation found (10ms).\n", stderr="")
+            env = kwargs["env"]
+            assert isinstance(env, dict)
+            recorded.append((cmd, env))
+            return subprocess.CompletedProcess(cmd, 0, stdout="ok", stderr="")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _create_spec_file(root)
+            out = io.StringIO()
+            with redirect_stdout(out):
+                code = verify_traces.main(
+                    ["--n-traces", "1", "--skip-build"],
+                    root_dir=root,
+                    targets=_make_fake_target(),
+                    environ={"PATH": "/usr/bin"},
+                    runner=fake_runner,
+                    which=lambda _name: "/usr/bin/quint",
+                )
+            self.assertEqual(code, 0)
+            replay_cmd, replay_env = recorded[-1]
+            self.assertEqual(replay_cmd[-3:], ["--skip-build", "--filter", "DemoITFReplayTests"])
+            self.assertEqual(replay_env["LLVM_PROFILE_FILE"], os.devnull)
+
+            # Existing LLVM_PROFILE_FILE should be preserved when reusing built binaries.
+            traces_dir = root / "traces"
+            traces_dir.mkdir()
+            (traces_dir / "single.itf.json").write_text("{}", encoding="utf-8")
+            with redirect_stdout(io.StringIO()):
+                replay_code = verify_traces.main(
+                    ["--traces-dir", str(traces_dir), "--replay-only", "--skip-build"],
+                    root_dir=root,
+                    targets=_make_fake_target(),
+                    environ={"PATH": "/usr/bin", "LLVM_PROFILE_FILE": "/custom/profile.profraw"},
+                    runner=fake_runner,
+                )
+            self.assertEqual(replay_code, 0)
+            custom_cmd, custom_env = recorded[-1]
+            self.assertEqual(custom_cmd[-3:], ["--skip-build", "--filter", "DemoITFReplayTests"])
+            self.assertEqual(custom_env["LLVM_PROFILE_FILE"], "/custom/profile.profraw")
 
     def test_generate_only_clears_stale_traces_and_replay_only_supports_nested_and_flat_dirs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
