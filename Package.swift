@@ -72,9 +72,18 @@ let package = Package(
         ),
 
         // MARK: - Tests
+        .target(
+            name: "CPhaslitAllocationTracker",
+            path: "Tests/CPhaslitAllocationTracker"
+        ),
+        .target(
+            name: "PhaslitAllocationTracker",
+            dependencies: ["CPhaslitAllocationTracker"],
+            path: "Tests/PhaslitAllocationTracker"
+        ),
         .testTarget(
             name: "PhaslitDSPTests",
-            dependencies: ["PhaslitDSP"]
+            dependencies: ["PhaslitDSP", "PhaslitAllocationTracker"]
         ),
         .testTarget(
             name: "PhaslitCoreAudioHALTests",
@@ -82,15 +91,31 @@ let package = Package(
         ),
         .testTarget(
             name: "PhaslitLiveCaptureTests",
-            dependencies: ["PhaslitLiveCapture", "PhaslitCoreAudioHAL", "PhaslitDSP", "CPhaslitAtomics"]
+            dependencies: [
+                "PhaslitLiveCapture",
+                "PhaslitCoreAudioHAL",
+                "PhaslitDSP",
+                "CPhaslitAtomics",
+                "PhaslitAllocationTracker",
+            ]
         ),
         .testTarget(
             name: "PhaslitFilePlaybackTests",
-            dependencies: ["PhaslitFilePlayback", "PhaslitCoreAudioHAL", "PhaslitDSP"]
+            dependencies: [
+                "PhaslitFilePlayback",
+                "PhaslitCoreAudioHAL",
+                "PhaslitDSP",
+                "PhaslitAllocationTracker",
+            ]
         ),
         .testTarget(
             name: "PhaslitInputMonitorTests",
-            dependencies: ["PhaslitInputMonitor", "PhaslitCoreAudioHAL", "CPhaslitAtomics"]
+            dependencies: [
+                "PhaslitInputMonitor",
+                "PhaslitCoreAudioHAL",
+                "CPhaslitAtomics",
+                "PhaslitAllocationTracker",
+            ]
         ),
         .testTarget(
             name: "PhaslitApplicationTests",
