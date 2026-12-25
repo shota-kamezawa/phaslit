@@ -402,11 +402,14 @@ package enum InputMonitorBufferRouter {
     }
 
     private static func zeroOutputBuffers(_ outputBuffers: UnsafeMutableAudioBufferListPointer) {
-        for index in 0..<outputBuffers.count {
+        let bufferCount = outputBuffers.count
+        var index = 0
+        while index < bufferCount {
             let buffer = outputBuffers[index]
             if let data = buffer.mData, buffer.mDataByteSize > 0 {
                 memset(data, 0, Int(buffer.mDataByteSize))
             }
+            index &+= 1
         }
     }
 
@@ -416,8 +419,10 @@ package enum InputMonitorBufferRouter {
         bufferCount: Int
     ) -> Int {
         var total = 0
-        for index in 0..<bufferCount {
+        var index = 0
+        while index < bufferCount {
             total += max(0, Int(buffers[bufferOffset + index].mNumberChannels))
+            index &+= 1
         }
         return total
     }
@@ -433,7 +438,8 @@ package enum InputMonitorBufferRouter {
         }
 
         var remaining = channelIndex
-        for index in 0..<layout.inputBufferCount {
+        var index = 0
+        while index < layout.inputBufferCount {
             let buffer = inputBuffers[layout.inputBufferOffset + index]
             let channelCount = max(0, Int(buffer.mNumberChannels))
             if remaining < channelCount {
@@ -452,6 +458,7 @@ package enum InputMonitorBufferRouter {
                 )
             }
             remaining -= channelCount
+            index &+= 1
         }
         return nil
     }
@@ -467,7 +474,8 @@ package enum InputMonitorBufferRouter {
         }
 
         var remaining = channelIndex
-        for index in 0..<layout.outputBufferCount {
+        var index = 0
+        while index < layout.outputBufferCount {
             let buffer = outputBuffers[layout.outputBufferOffset + index]
             let channelCount = max(0, Int(buffer.mNumberChannels))
             if remaining < channelCount {
@@ -486,6 +494,7 @@ package enum InputMonitorBufferRouter {
                 )
             }
             remaining -= channelCount
+            index &+= 1
         }
         return nil
     }
@@ -543,7 +552,8 @@ package enum InputMonitorBufferRouter {
             let outRightStride = outRight.stride
             let outRightOffset = outRight.offset
 
-            for frame in 0..<frameCount {
+            var frame = 0
+            while frame < frameCount {
                 let rawSample = inPtr[frame * inStride + inOffset]
                 let sample: Float = rawSample.isFinite ? rawSample : 0
                 let magnitude = abs(sample)
@@ -559,9 +569,11 @@ package enum InputMonitorBufferRouter {
                 let outputSample = sample * gain
                 outLeftPtr[frame * outLeftStride + outLeftOffset] = outputSample
                 outRightPtr[frame * outRightStride + outRightOffset] = outputSample
+                frame &+= 1
             }
         } else {
-            for frame in 0..<frameCount {
+            var frame = 0
+            while frame < frameCount {
                 let rawSample = inPtr[frame * inStride + inOffset]
                 let sample: Float = rawSample.isFinite ? rawSample : 0
                 let magnitude = abs(sample)
@@ -575,6 +587,7 @@ package enum InputMonitorBufferRouter {
 
                 let gain = gainSmoother.nextGain(target: targetGain)
                 outLeftPtr[frame * outLeftStride + outLeftOffset] = sample * gain
+                frame &+= 1
             }
         }
 
@@ -621,7 +634,8 @@ package enum InputMonitorBufferRouter {
             let outRightStride = outRight.stride
             let outRightOffset = outRight.offset
 
-            for frame in 0..<frameCount {
+            var frame = 0
+            while frame < frameCount {
                 let rawLeft = inLeftPtr[frame * inLeftStride + inLeftOffset]
                 let rawRight = inRightPtr[frame * inRightStride + inRightOffset]
                 let sampleLeft: Float = rawLeft.isFinite ? rawLeft : 0
@@ -644,9 +658,11 @@ package enum InputMonitorBufferRouter {
                 let gain = gainSmoother.nextGain(target: targetGain)
                 outLeftPtr[frame * outLeftStride + outLeftOffset] = sampleLeft * gain
                 outRightPtr[frame * outRightStride + outRightOffset] = sampleRight * gain
+                frame &+= 1
             }
         } else {
-            for frame in 0..<frameCount {
+            var frame = 0
+            while frame < frameCount {
                 let rawLeft = inLeftPtr[frame * inLeftStride + inLeftOffset]
                 let rawRight = inRightPtr[frame * inRightStride + inRightOffset]
                 let sampleLeft: Float = rawLeft.isFinite ? rawLeft : 0
@@ -668,6 +684,7 @@ package enum InputMonitorBufferRouter {
 
                 let gain = gainSmoother.nextGain(target: targetGain)
                 outLeftPtr[frame * outLeftStride + outLeftOffset] = (sampleLeft + sampleRight) * 0.5 * gain
+                frame &+= 1
             }
         }
 

@@ -108,6 +108,24 @@ TARGET_SPECS: dict[str, TargetSpec] = {
 
 
 @dataclass(frozen=True)
+class TestSupportTargetSpec:
+    path: str
+    allowed_deps: frozenset[str]
+
+
+TEST_SUPPORT_TARGET_SPECS: dict[str, TestSupportTargetSpec] = {
+    "CPhaslitAllocationTracker": TestSupportTargetSpec(
+        path="Tests/CPhaslitAllocationTracker",
+        allowed_deps=frozenset(),
+    ),
+    "PhaslitAllocationTracker": TestSupportTargetSpec(
+        path="Tests/PhaslitAllocationTracker",
+        allowed_deps=frozenset({"CPhaslitAllocationTracker"}),
+    ),
+}
+
+
+@dataclass(frozen=True)
 class ImportRule:
     rel_dir: str
     forbidden_frameworks: frozenset[str]
@@ -534,6 +552,8 @@ def parse_targets_dump_package(root_dir: str) -> list[ParsedTarget]:
 def classify_dependency_violation(src: str, dst: str) -> str:
     if src == dst:
         return "Self-dependency is not allowed"
+    if dst in TEST_SUPPORT_TARGET_SPECS:
+        return "Production target must not depend on test-only target"
 
     src_spec = TARGET_SPECS[src]
     dst_spec = TARGET_SPECS.get(dst)
@@ -560,6 +580,7 @@ def check_target_dependencies(root_dir: str, parsed_targets: list[ParsedTarget])
     violations: list[str] = []
     seen_names: set[str] = set()
     non_test_targets: dict[str, ParsedTarget] = {}
+    test_support_targets: dict[str, ParsedTarget] = {}
 
     for target in parsed_targets:
         if target.name in seen_names:
@@ -569,7 +590,32 @@ def check_target_dependencies(root_dir: str, parsed_targets: list[ParsedTarget])
 
         if target.kind == "testTarget":
             continue
+        if target.name in TEST_SUPPORT_TARGET_SPECS:
+            test_support_targets[target.name] = target
+            continue
         non_test_targets[target.name] = target
+
+    for name, target in test_support_targets.items():
+        spec = TEST_SUPPORT_TARGET_SPECS[name]
+        if target.kind != "target":
+            violations.append(
+                f"[dependency] Test-only target `{name}` must have kind `.target` (actual: `.{target.kind}`)"
+            )
+        if target.path != spec.path:
+            violations.append(
+                f"[dependency] Test-only target `{name}` path does not match convention "
+                f"(actual: `{target.path}`, expected: `{spec.path}`)"
+            )
+        abs_target_dir = Path(root_dir) / target.path
+        if not abs_target_dir.is_dir():
+            violations.append(f"[dependency] Directory for test-only target `{name}` does not exist: `{target.path}`")
+        for dep in target.dependencies:
+            if dep not in spec.allowed_deps:
+                allowed_list = ", ".join(sorted(spec.allowed_deps)) or "(none)"
+                violations.append(
+                    f"[dependency] Test-only target `{name}` -> `{dep}`: "
+                    f"Dependency outside allowlist matrix (allowed: {allowed_list})"
+                )
 
     if not non_test_targets:
         violations.append("[dependency] No non-test targets found in Package.swift")

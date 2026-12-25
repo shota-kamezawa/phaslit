@@ -346,10 +346,12 @@ package enum AudioBufferRouter {
         let inSamples = inRawData.assumingMemoryBound(to: Float.self)
 
         if inChannels >= 2 {
-            for frame in 0..<frameCount {
+            var frame = 0
+            while frame < frameCount {
                 let base = (frameOffset + frame) * inChannels
                 left[frame] = inSamples[base]
                 right[frame] = inSamples[base + 1]
+                frame &+= 1
             }
         } else {
             let source = inSamples.advanced(by: frameOffset)
@@ -378,8 +380,10 @@ package enum AudioBufferRouter {
                 memcpy(outLeft, left, frameCount * floatSize)
                 memcpy(outRight, right, frameCount * floatSize)
             } else {
-                for frame in 0..<frameCount {
+                var frame = 0
+                while frame < frameCount {
                     outLeft[frame] = (left[frame] + right[frame]) * 0.5
+                    frame &+= 1
                 }
             }
             return
@@ -393,14 +397,18 @@ package enum AudioBufferRouter {
         let outSamples = outRawData.assumingMemoryBound(to: Float.self)
 
         if outChannels >= 2 {
-            for frame in 0..<frameCount {
+            var frame = 0
+            while frame < frameCount {
                 let outBase = (frameOffset + frame) * outChannels
                 outSamples[outBase] = left[frame]
                 outSamples[outBase + 1] = right[frame]
+                frame &+= 1
             }
         } else {
-            for frame in 0..<frameCount {
+            var frame = 0
+            while frame < frameCount {
                 outSamples[frameOffset + frame] = (left[frame] + right[frame]) * 0.5
+                frame &+= 1
             }
         }
     }
@@ -414,11 +422,14 @@ package enum AudioBufferRouter {
     }
 
     private static func zeroOutputBuffers(_ outputBuffers: UnsafeMutableAudioBufferListPointer) {
-        for index in 0..<outputBuffers.count {
+        let bufferCount = outputBuffers.count
+        var index = 0
+        while index < bufferCount {
             let buffer = outputBuffers[index]
             if let data = buffer.mData, buffer.mDataByteSize > 0 {
                 memset(data, 0, Int(buffer.mDataByteSize))
             }
+            index &+= 1
         }
     }
 
@@ -452,24 +463,30 @@ package enum AudioBufferRouter {
                 let outRight = outRightRaw.assumingMemoryBound(to: Float.self)
 
                 if inChannels >= 2 {
-                    for frame in 0..<frameCount {
+                    var frame = 0
+                    while frame < frameCount {
                         let base = frame * inChannels
                         outLeft[frame] = inSamples[base]
                         outRight[frame] = inSamples[base + 1]
+                        frame &+= 1
                     }
                 } else {
-                    for frame in 0..<frameCount {
+                    var frame = 0
+                    while frame < frameCount {
                         let sample = inSamples[frame]
                         outLeft[frame] = sample
                         outRight[frame] = sample
+                        frame &+= 1
                     }
                 }
             } else {
                 let frameCount = min(inFrames, outLeftFrames)
                 if inChannels >= 2 {
-                    for frame in 0..<frameCount {
+                    var frame = 0
+                    while frame < frameCount {
                         let base = frame * inChannels
                         outLeft[frame] = (inSamples[base] + inSamples[base + 1]) * 0.5
+                        frame &+= 1
                     }
                 } else {
                     memcpy(outLeft, inSamples, frameCount * floatSize)
@@ -491,23 +508,29 @@ package enum AudioBufferRouter {
             if inChannels == 2, outChannels == 2 {
                 memcpy(outSamples, inSamples, frameCount * 2 * floatSize)
             } else if inChannels >= 2, outChannels >= 2 {
-                for frame in 0..<frameCount {
+                var frame = 0
+                while frame < frameCount {
                     let inBase = frame * inChannels
                     let outBase = frame * outChannels
                     outSamples[outBase] = inSamples[inBase]
                     outSamples[outBase + 1] = inSamples[inBase + 1]
+                    frame &+= 1
                 }
             } else if inChannels == 1, outChannels >= 2 {
-                for frame in 0..<frameCount {
+                var frame = 0
+                while frame < frameCount {
                     let sample = inSamples[frame]
                     let outBase = frame * outChannels
                     outSamples[outBase] = sample
                     outSamples[outBase + 1] = sample
+                    frame &+= 1
                 }
             } else if inChannels >= 2, outChannels == 1 {
-                for frame in 0..<frameCount {
+                var frame = 0
+                while frame < frameCount {
                     let inBase = frame * inChannels
                     outSamples[frame] = (inSamples[inBase] + inSamples[inBase + 1]) * 0.5
+                    frame &+= 1
                 }
             } else {
                 memcpy(outSamples, inSamples, frameCount * floatSize)
@@ -564,8 +587,10 @@ package enum AudioBufferRouter {
                 let frameCount = min(inFrames, outLeftFrames)
                 if let inRightRaw {
                     let inRight = inRightRaw.assumingMemoryBound(to: Float.self)
-                    for frame in 0..<frameCount {
+                    var frame = 0
+                    while frame < frameCount {
                         outLeft[frame] = (inLeft[frame] + inRight[frame]) * 0.5
+                        frame &+= 1
                     }
                 } else {
                     memcpy(outLeft, inLeft, frameCount * floatSize)
@@ -587,23 +612,29 @@ package enum AudioBufferRouter {
             if outChannels >= 2 {
                 if let inRightRaw {
                     let inRight = inRightRaw.assumingMemoryBound(to: Float.self)
-                    for frame in 0..<frameCount {
+                    var frame = 0
+                    while frame < frameCount {
                         let outBase = frame * outChannels
                         outSamples[outBase] = inLeft[frame]
                         outSamples[outBase + 1] = inRight[frame]
+                        frame &+= 1
                     }
                 } else {
-                    for frame in 0..<frameCount {
+                    var frame = 0
+                    while frame < frameCount {
                         let sample = inLeft[frame]
                         let outBase = frame * outChannels
                         outSamples[outBase] = sample
                         outSamples[outBase + 1] = sample
+                        frame &+= 1
                     }
                 }
             } else if let inRightRaw {
                 let inRight = inRightRaw.assumingMemoryBound(to: Float.self)
-                for frame in 0..<frameCount {
+                var frame = 0
+                while frame < frameCount {
                     outSamples[frame] = (inLeft[frame] + inRight[frame]) * 0.5
+                    frame &+= 1
                 }
             } else {
                 memcpy(outSamples, inLeft, frameCount * floatSize)

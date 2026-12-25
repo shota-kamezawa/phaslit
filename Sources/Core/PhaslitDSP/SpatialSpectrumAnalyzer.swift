@@ -150,7 +150,8 @@ public final class SpatialSpectrumAnalyzer: @unchecked Sendable {
         let cols = panColumns
         let estimator = covarianceEstimator
 
-        for band in 0..<frequencyBands {
+        var band = 0
+        while band < frequencyBands {
             let mapping: BandMapping
             if usePrecomputed {
                 mapping = bandMappings[band]
@@ -199,7 +200,8 @@ public final class SpatialSpectrumAnalyzer: @unchecked Sendable {
                     )
                 }
             } else if mapping.startBin < mapping.endBin {
-                for bin in mapping.startBin..<mapping.endBin {
+                var bin = mapping.startBin
+                while bin < mapping.endBin {
                     Self.accumulateBin(
                         bin,
                         binCount: binCount,
@@ -214,8 +216,10 @@ public final class SpatialSpectrumAnalyzer: @unchecked Sendable {
                         rowOffset: rowOffset,
                         frameGrid: frameGrid
                     )
+                    bin &+= 1
                 }
             }
+            band &+= 1
         }
 
         let config = configuration
@@ -227,7 +231,8 @@ public final class SpatialSpectrumAnalyzer: @unchecked Sendable {
 
         buffer.writeRealtime { cells in
             var peakNormalized: Float = 0.0
-            for index in 0..<totalCells {
+            var index = 0
+            while index < totalCells {
                 let raw = frameGrid[index]
                 let prev = smoothedGrid[index]
                 let alpha = raw >= prev ? attack : release
@@ -242,6 +247,7 @@ public final class SpatialSpectrumAnalyzer: @unchecked Sendable {
                 if normalized > peakNormalized {
                     peakNormalized = normalized
                 }
+                index &+= 1
             }
             return (sampleRate: sampleRate, peakNormalizedLevel: peakNormalized)
         }

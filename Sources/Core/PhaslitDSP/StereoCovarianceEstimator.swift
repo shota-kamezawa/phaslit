@@ -109,7 +109,8 @@ internal final class StereoCovarianceEstimator: @unchecked Sendable {
         let rightReal = spectrum.rightReal
         let rightImag = spectrum.rightImag
 
-        for bin in 0..<count {
+        var bin = 0
+        while bin < count {
             let lRe = leftReal[bin]
             let lIm = leftImag[bin]
             let rRe = rightReal[bin]
@@ -136,6 +137,7 @@ internal final class StereoCovarianceEstimator: @unchecked Sendable {
             phiLL[bin] = nextLL
             phiRR[bin] = nextRR
             phiLRReal[bin] = nextLR
+            bin &+= 1
         }
     }
 

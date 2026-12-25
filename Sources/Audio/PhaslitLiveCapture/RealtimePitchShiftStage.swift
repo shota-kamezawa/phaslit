@@ -411,11 +411,13 @@ package final class RealtimePitchShiftStage: @unchecked Sendable {
                 let fadeRemaining = crossfadeFrameCount - fadeIndex
                 let fadeFrames = min(chunk, fadeRemaining)
                 if targetActive {
-                    for index in 0..<fadeFrames {
+                    var index = 0
+                    while index < fadeFrames {
                         let dryGain = fadeOutTable[fadeIndex + index]
                         let wetGain = fadeInTable[fadeIndex + index]
                         outL[index] = inL[index] * dryGain + wetLeft[index] * wetGain
                         outR[index] = inR[index] * dryGain + wetRight[index] * wetGain
+                        index &+= 1
                     }
                     if fadeFrames < chunk {
                         let tailCount = chunk - fadeFrames
@@ -431,11 +433,13 @@ package final class RealtimePitchShiftStage: @unchecked Sendable {
                         )
                     }
                 } else {
-                    for index in 0..<fadeFrames {
+                    var index = 0
+                    while index < fadeFrames {
                         let wetGain = fadeOutTable[fadeIndex + index]
                         let dryGain = fadeInTable[fadeIndex + index]
                         outL[index] = wetLeft[index] * wetGain + inL[index] * dryGain
                         outR[index] = wetRight[index] * wetGain + inR[index] * dryGain
+                        index &+= 1
                     }
                     if fadeFrames < chunk {
                         let tailCount = chunk - fadeFrames

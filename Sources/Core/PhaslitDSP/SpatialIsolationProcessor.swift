@@ -330,7 +330,8 @@ public final class SpatialIsolationProcessor: StereoSpectralProcessor, @unchecke
         let rightReal = spectrum.rightReal
         let rightImag = spectrum.rightImag
 
-        for bin in 0..<binCount {
+        var bin = 0
+        while bin < binCount {
             let lRe = leftReal[bin]
             let lIm = leftImag[bin]
             let rRe = rightReal[bin]
@@ -338,6 +339,7 @@ public final class SpatialIsolationProcessor: StereoSpectralProcessor, @unchecke
 
             let totalEnergy = lRe * lRe + lIm * lIm + rRe * rRe + rIm * rIm
             guard totalEnergy > Self.silenceEnergyFloor else {
+                bin &+= 1
                 continue
             }
 
@@ -426,6 +428,7 @@ public final class SpatialIsolationProcessor: StereoSpectralProcessor, @unchecke
                 rightReal[bin] = procRRe
                 rightImag[bin] = procRIm
             }
+            bin &+= 1
         }
     }
 

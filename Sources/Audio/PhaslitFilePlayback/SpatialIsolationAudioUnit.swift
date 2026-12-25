@@ -405,17 +405,21 @@ package final class SpatialIsolationAudioUnit: AUAudioUnit {
         }
 
         // Pulled buffers may have been replaced by the upstream node; validate what is actually there.
-        for index in 0..<expectedBufferCount {
+        var index = 0
+        while index < expectedBufferCount {
             guard buffers[index].mData != nil, Int(buffers[index].mDataByteSize) >= bytesPerBuffer else {
                 return kAudio_ParamError
             }
+            index &+= 1
         }
 
         if pullFlags.contains(.unitRenderAction_OutputIsSilence) {
-            for index in 0..<expectedBufferCount {
-                if let data = buffers[index].mData {
+            var silenceIndex = 0
+            while silenceIndex < expectedBufferCount {
+                if let data = buffers[silenceIndex].mData {
                     memset(data, 0, bytesPerBuffer)
                 }
+                silenceIndex &+= 1
             }
             actionFlags.pointee.remove(.unitRenderAction_OutputIsSilence)
         }
@@ -490,7 +494,8 @@ package final class SpatialIsolationAudioUnit: AUAudioUnit {
                 return
             }
             let samples = raw.assumingMemoryBound(to: Float.self)
-            for frame in 0..<frameCount {
+            var frame = 0
+            while frame < frameCount {
                 let gain = nextDeclickGain(
                     context: context,
                     fadeInLength: fadeInLength,
@@ -502,11 +507,13 @@ package final class SpatialIsolationAudioUnit: AUAudioUnit {
                     samples[frame * 2] *= gain
                     samples[frame * 2 + 1] *= gain
                 }
+                frame &+= 1
             }
         } else if let leftRaw = buffers[0].mData, let rightRaw = buffers[1].mData {
             let left = leftRaw.assumingMemoryBound(to: Float.self)
             let right = rightRaw.assumingMemoryBound(to: Float.self)
-            for frame in 0..<frameCount {
+            var frame = 0
+            while frame < frameCount {
                 let gain = nextDeclickGain(
                     context: context,
                     fadeInLength: fadeInLength,
@@ -518,6 +525,7 @@ package final class SpatialIsolationAudioUnit: AUAudioUnit {
                     left[frame] *= gain
                     right[frame] *= gain
                 }
+                frame &+= 1
             }
         }
     }
@@ -568,9 +576,11 @@ package final class SpatialIsolationAudioUnit: AUAudioUnit {
         while offset < frameCount {
             let chunk = min(frameCount - offset, scratch.capacity)
             let base = data.advanced(by: offset * 2)
-            for index in 0..<chunk {
-                scratch.inputLeft[index] = base[index * 2]
-                scratch.inputRight[index] = base[index * 2 + 1]
+            var inIndex = 0
+            while inIndex < chunk {
+                scratch.inputLeft[inIndex] = base[inIndex * 2]
+                scratch.inputRight[inIndex] = base[inIndex * 2 + 1]
+                inIndex &+= 1
             }
             pipeline.process(
                 inputLeft: UnsafePointer(scratch.inputLeft),
@@ -579,9 +589,11 @@ package final class SpatialIsolationAudioUnit: AUAudioUnit {
                 outputRight: scratch.outputRight,
                 frameCount: chunk
             )
-            for index in 0..<chunk {
-                base[index * 2] = scratch.outputLeft[index]
-                base[index * 2 + 1] = scratch.outputRight[index]
+            var outIndex = 0
+            while outIndex < chunk {
+                base[outIndex * 2] = scratch.outputLeft[outIndex]
+                base[outIndex * 2 + 1] = scratch.outputRight[outIndex]
+                outIndex &+= 1
             }
             offset += chunk
         }

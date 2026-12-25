@@ -175,6 +175,64 @@ class CheckTargetDependenciesTests(unittest.TestCase):
         self.assertIn("Undefined layer directory", joined)
         self.assertIn("not registered in Package.swift", joined)
 
+    def test_valid_test_support_targets_pass(self) -> None:
+        targets = [
+            arch.ParsedTarget("CPhaslitAtomics", "target", "Sources/Core/CPhaslitAtomics", ()),
+            arch.ParsedTarget(
+                "CPhaslitAllocationTracker",
+                "target",
+                "Tests/CPhaslitAllocationTracker",
+                (),
+            ),
+            arch.ParsedTarget(
+                "PhaslitAllocationTracker",
+                "target",
+                "Tests/PhaslitAllocationTracker",
+                ("CPhaslitAllocationTracker",),
+            ),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for target in targets:
+                (root / target.path).mkdir(parents=True, exist_ok=True)
+            violations, count = arch.check_target_dependencies(tmp, targets)
+        self.assertEqual(violations, [])
+        self.assertEqual(count, 1)
+
+    def test_detects_test_support_target_violations(self) -> None:
+        targets = [
+            arch.ParsedTarget(
+                "CPhaslitAtomics",
+                "target",
+                "Sources/Core/CPhaslitAtomics",
+                ("PhaslitAllocationTracker",),  # production -> test-only
+            ),
+            arch.ParsedTarget(
+                "CPhaslitAllocationTracker",
+                "executableTarget",  # wrong kind
+                "Sources/Core/CPhaslitAllocationTracker",  # wrong path
+                ("CPhaslitAtomics",),  # disallowed dependency
+            ),
+            arch.ParsedTarget(
+                "PhaslitAllocationTracker",
+                "target",
+                "Tests/PhaslitAllocationTracker",  # missing directory
+                (),
+            ),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "Sources/Core/CPhaslitAtomics").mkdir(parents=True, exist_ok=True)
+            violations, count = arch.check_target_dependencies(tmp, targets)
+        joined = "\n".join(violations)
+        self.assertEqual(count, 1)
+        self.assertIn("Production target must not depend on test-only target", joined)
+        self.assertIn("must have kind `.target`", joined)
+        self.assertIn("Test-only target `CPhaslitAllocationTracker` path does not match convention", joined)
+        self.assertIn("Directory for test-only target `CPhaslitAllocationTracker` does not exist", joined)
+        self.assertIn("Test-only target `CPhaslitAllocationTracker` -> `CPhaslitAtomics`", joined)
+        self.assertIn("Directory for test-only target `PhaslitAllocationTracker` does not exist", joined)
+
 
 class CheckForbiddenImportsTests(unittest.TestCase):
     def test_ignores_comments_and_strings_and_detects_real_imports(self) -> None:

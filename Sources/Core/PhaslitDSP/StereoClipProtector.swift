@@ -76,7 +76,8 @@ public struct StereoClipProtector: Sendable {
         let coeff = releaseCoeff
         var env = currentGain
 
-        for index in 0..<frameCount {
+        var index = 0
+        while index < frameCount {
             var l = left[index]
             var r = right[index]
 
@@ -114,6 +115,7 @@ public struct StereoClipProtector: Sendable {
                 left[index] = min(max(outL, -ceiling), ceiling)
                 right[index] = min(max(outR, -ceiling), ceiling)
             }
+            index &+= 1
         }
 
         currentGain = env
