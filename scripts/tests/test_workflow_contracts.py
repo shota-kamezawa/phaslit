@@ -469,16 +469,18 @@ pre-commit:
         with self.assertRaises(LookupError):
             extract_lefthook_job_globs(sample, "missing-job")
 
-    def test_check_formal_globs_match_spec_suite_source_files(self) -> None:
+    def test_check_formal_globs_cover_specs_and_script_only_and_source_files_exist(self) -> None:
         lefthook_text = (REPO_ROOT / "lefthook.yml").read_text(encoding="utf-8")
         globs = extract_lefthook_job_globs(lefthook_text, "check:formal")
-        self.assertIn("specs/quint/**", globs)
-        self.assertIn("scripts/check-formal.py", globs)
+        self.assertEqual(
+            globs,
+            ["specs/quint/**", "scripts/check-formal.py"],
+            msg="lefthook.yml check:formal glob must stay scoped to specs/quint/** and scripts/check-formal.py",
+        )
 
         suites = check_formal.SPEC_SUITES
         self.assertGreater(len(suites), 0)
 
-        expected_sources: set[str] = set()
         for suite in suites:
             with self.subTest(spec=suite.rel_path):
                 self.assertGreater(len(suite.source_files), 0)
@@ -487,19 +489,6 @@ pre-commit:
                         (REPO_ROOT / src).is_file(),
                         msg=f"SPEC_SUITES source file does not exist: {src}",
                     )
-                    self.assertIn(
-                        src,
-                        globs,
-                        msg=f"lefthook.yml check:formal glob is missing source file: {src}",
-                    )
-                    expected_sources.add(src)
-
-        actual_sources = {g for g in globs if g.startswith("Sources/")}
-        self.assertEqual(
-            actual_sources,
-            expected_sources,
-            msg="lefthook.yml check:formal Sources/ globs must exactly match SPEC_SUITES source_files",
-        )
 
 
 class ScriptsHygieneContractTests(unittest.TestCase):
