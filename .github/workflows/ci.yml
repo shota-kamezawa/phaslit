@@ -125,6 +125,14 @@ jobs:
       - name: Build
         run: mise run --skip-tools build
 
+      - name: Install Quint for formal trace replay
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: mise install github:quint-co/quint
+
+      - name: Replay Quint ITF traces against Swift implementation
+        run: mise exec github:quint-co/quint -- mise run --skip-tools test:formal-traces
+
       - name: Verify .app bundle build
         run: mise run --skip-tools build:app debug
 
