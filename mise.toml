@@ -38,6 +38,10 @@ run = "python3 scripts/check-language-policy.py"
 description = "Quint による並行プロトコル形式検証（typecheck / test / run）"
 run = "python3 scripts/check-formal.py"
 
+[tasks."test:formal-traces"]
+description = "Quint が生成した ITF トレースを Swift テストで自動再生し仕様・実装一致を検証"
+run = "python3 scripts/verify-formal-traces.py"
+
 [tasks."check:release-version"]
 description = "リリースバージョンと Info.plist の整合性検証"
 run = "python3 scripts/release.py verify-version"

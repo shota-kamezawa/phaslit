@@ -1,0 +1,364 @@
+from __future__ import annotations
+
+import io
+import subprocess
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+
+from _loader import load_script_module
+
+verify_traces = load_script_module("verify_formal_traces", "verify-formal-traces.py")
+
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+
+
+def _make_fake_target(
+    name: str = "Demo",
+    spec_rel_path: str = "specs/quint/Demo.qnt",
+    invariants: tuple[str, ...] = ("InvA",),
+) -> tuple[object, ...]:
+    return (
+        verify_traces.TraceSpecTarget(
+            name=name,
+            spec_rel_path=spec_rel_path,
+            main_module=name,
+            invariants=invariants,
+            swift_test_filter="DemoITFReplayTests",
+        ),
+    )
+
+
+def _create_spec_file(root: Path, rel_path: str = "specs/quint/Demo.qnt") -> Path:
+    path = root / rel_path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("module Demo {}\n", encoding="utf-8")
+    return path
+
+
+def _write_fake_trace_from_cmd(cmd: list[str], count: int) -> None:
+    out_itf = next(arg.split("=", 1)[1] for arg in cmd if arg.startswith("--out-itf="))
+    target_dir = Path(out_itf).parent
+    target_dir.mkdir(parents=True, exist_ok=True)
+    prefix = "test" if cmd[1] == "test" else "run"
+    for idx in range(count):
+        (target_dir / f"{prefix}_{idx}.itf.json").write_text("{}", encoding="utf-8")
+
+
+class ParseArgsTests(unittest.TestCase):
+    def test_defaults(self) -> None:
+        opts = verify_traces.parse_args([])
+        self.assertIsNone(opts.quint_path)
+        self.assertEqual(opts.seed, verify_traces.DEFAULT_SEED)
+        self.assertEqual(opts.n_traces, verify_traces.DEFAULT_N_TRACES)
+        self.assertEqual(opts.resolved_max_samples, verify_traces.MIN_DEFAULT_MAX_SAMPLES)
+        self.assertEqual(opts.max_steps, verify_traces.DEFAULT_MAX_STEPS)
+        self.assertIsNone(opts.traces_dir)
+        self.assertFalse(opts.generate_only)
+        self.assertFalse(opts.replay_only)
+
+    def test_parses_all_options_in_both_forms(self) -> None:
+        opts1 = verify_traces.parse_args(
+            [
+                "--quint",
+                "/bin/quint",
+                "--seed",
+                "0x42",
+                "--n-traces",
+                "5",
+                "--max-samples",
+                "20",
+                "--max-steps",
+                "12",
+                "--traces-dir",
+                "/path/to/itf",
+                "--generate-only",
+            ]
+        )
+        self.assertEqual(opts1.quint_path, "/bin/quint")
+        self.assertEqual(opts1.seed, "0x42")
+        self.assertEqual(opts1.n_traces, 5)
+        self.assertEqual(opts1.resolved_max_samples, 20)
+        self.assertEqual(opts1.max_steps, 12)
+        self.assertEqual(opts1.traces_dir, Path("/path/to/itf"))
+        self.assertTrue(opts1.generate_only)
+        self.assertFalse(opts1.replay_only)
+
+        opts2 = verify_traces.parse_args(
+            [
+                "--quint=/opt/quint",
+                "--seed=0x7",
+                "--n-traces=120",
+                "--max-steps=30",
+                "--traces-dir=/path/to/out",
+                "--replay-only",
+            ]
+        )
+        self.assertEqual(opts2.quint_path, "/opt/quint")
+        self.assertEqual(opts2.seed, "0x7")
+        self.assertEqual(opts2.n_traces, 120)
+        self.assertEqual(opts2.resolved_max_samples, 120)
+        self.assertEqual(opts2.max_steps, 30)
+        self.assertEqual(opts2.traces_dir, Path("/path/to/out"))
+        self.assertFalse(opts2.generate_only)
+        self.assertTrue(opts2.replay_only)
+
+    def test_help_exits_zero(self) -> None:
+        out = io.StringIO()
+        with redirect_stdout(out), self.assertRaises(SystemExit) as ctx:
+            verify_traces.parse_args(["--help"])
+        self.assertEqual(ctx.exception.code, 0)
+        self.assertIn("Usage:", out.getvalue())
+
+    def test_invalid_arguments_exit_two(self) -> None:
+        invalid_argvs = [
+            ["--unknown"],
+            ["--quint"],
+            ["--seed"],
+            ["--n-traces", "0"],
+            ["--n-traces", "abc"],
+            ["--max-samples", "-1"],
+            ["--max-steps", "0"],
+            ["--traces-dir", "   "],
+            ["--generate-only"],
+            ["--replay-only"],
+            ["--generate-only", "--replay-only", "--traces-dir", "/path/to/itf"],
+            ["--n-traces", "10", "--max-samples", "5"],
+        ]
+        for argv in invalid_argvs:
+            with self.subTest(argv=argv):
+                err = io.StringIO()
+                with redirect_stderr(err), self.assertRaises(SystemExit) as ctx:
+                    verify_traces.parse_args(argv)
+                self.assertEqual(ctx.exception.code, 2)
+
+
+class ValidationTests(unittest.TestCase):
+    def test_missing_or_empty_quint_binary_fails(self) -> None:
+        err = io.StringIO()
+        with redirect_stderr(err):
+            code = verify_traces.main([], which=lambda _name: None)
+        self.assertEqual(code, 1)
+        self.assertIn("not found in PATH", err.getvalue())
+
+        err2 = io.StringIO()
+        with redirect_stderr(err2):
+            code2 = verify_traces.main(["--quint", "   "])
+        self.assertEqual(code2, 1)
+        self.assertIn("must not be empty", err2.getvalue())
+
+    def test_validate_targets_catches_empty_missing_and_no_invariants(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.assertIn("No trace verification targets", verify_traces.validate_targets(root, ())[0])
+            errors = verify_traces.validate_targets(root, _make_fake_target(invariants=()))
+            self.assertTrue(any("not found" in msg for msg in errors))
+            self.assertTrue(any("no invariants" in msg for msg in errors))
+
+            err = io.StringIO()
+            with redirect_stderr(err):
+                code = verify_traces.main(
+                    ["--quint", "/fake/quint"],
+                    root_dir=root,
+                    targets=_make_fake_target(invariants=()),
+                )
+            self.assertEqual(code, 1)
+            self.assertIn("not found", err.getvalue())
+
+
+class RunnerFlowTests(unittest.TestCase):
+    def test_generate_and_replay_success_uses_temp_dir_and_passes_env(self) -> None:
+        recorded: list[tuple[list[str], dict[str, str] | None]] = []
+
+        def fake_runner(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            env = kwargs.get("env")
+            recorded.append((cmd, env if isinstance(env, dict) else None))
+            if cmd[0] == "/usr/bin/quint":
+                if cmd[1] == "test":
+                    _write_fake_trace_from_cmd(cmd, 1)
+                    return subprocess.CompletedProcess(cmd, 0, stdout="  2 passing (5ms)\n", stderr="")
+                _write_fake_trace_from_cmd(cmd, 3)
+                return subprocess.CompletedProcess(cmd, 0, stdout="[ok] No violation found (10ms).\n", stderr="")
+            return subprocess.CompletedProcess(cmd, 0, stdout="ok", stderr="")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _create_spec_file(root)
+            out = io.StringIO()
+            err = io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                code = verify_traces.main(
+                    ["--n-traces", "3", "--max-samples", "10", "--max-steps", "8", "--seed", "0x123"],
+                    root_dir=root,
+                    targets=_make_fake_target(),
+                    environ={"PATH": "/usr/bin"},
+                    runner=fake_runner,
+                    which=lambda _name: "/usr/bin/quint",
+                )
+
+        self.assertEqual(code, 0, msg=err.getvalue())
+        self.assertIn("mode: generate+replay, targets: 1, traces: 4, seed: 0x123", out.getvalue())
+        self.assertEqual(len(recorded), 3)
+        self.assertIn("--backend=typescript", recorded[0][0])
+        self.assertIn("--mbt", recorded[1][0])
+        self.assertIn("--n-traces=3", recorded[1][0])
+        replay_cmd, replay_env = recorded[2]
+        self.assertIn("DemoITFReplayTests", replay_cmd)
+        assert replay_env is not None
+        self.assertEqual(replay_env[verify_traces.EXPECT_FULL_COVERAGE_ENV], "1")
+        self.assertTrue(replay_env[verify_traces.EXTERNAL_DIR_ENV].endswith("/Demo"))
+        self.assertFalse(Path(replay_env[verify_traces.EXTERNAL_DIR_ENV]).exists())
+
+    def test_generate_only_clears_stale_traces_and_replay_only_supports_nested_and_flat_dirs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            traces_dir = root / "traces"
+            nested_dir = traces_dir / "Demo"
+            nested_dir.mkdir(parents=True)
+            stale = nested_dir / "stale.itf.json"
+            stale.write_text("{}", encoding="utf-8")
+            _create_spec_file(root)
+
+            def fake_gen_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+                if cmd[1] == "test":
+                    _write_fake_trace_from_cmd(cmd, 1)
+                    return subprocess.CompletedProcess(cmd, 0, stdout="  1 passing (3ms)\n", stderr="")
+                _write_fake_trace_from_cmd(cmd, 2)
+                return subprocess.CompletedProcess(cmd, 0, stdout="[ok] No violation found\n", stderr="")
+
+            out = io.StringIO()
+            with redirect_stdout(out):
+                gen_code = verify_traces.main(
+                    ["--quint", "/fake/quint", "--n-traces", "2", "--traces-dir", str(traces_dir), "--generate-only"],
+                    root_dir=root,
+                    targets=_make_fake_target(),
+                    runner=fake_gen_runner,
+                )
+            self.assertEqual(gen_code, 0)
+            self.assertFalse(stale.exists())
+            self.assertIn("mode: generate-only, targets: 1, traces: 3", out.getvalue())
+
+            seen_dirs: list[str] = []
+            seen_cov_flags: list[str | None] = []
+
+            def fake_replay_runner(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+                env = kwargs["env"]
+                assert isinstance(env, dict)
+                seen_dirs.append(env[verify_traces.EXTERNAL_DIR_ENV])
+                seen_cov_flags.append(env.get(verify_traces.EXPECT_FULL_COVERAGE_ENV))
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            out_nested = io.StringIO()
+            with redirect_stdout(out_nested):
+                replay_nested = verify_traces.main(
+                    ["--traces-dir", str(traces_dir), "--replay-only"],
+                    root_dir=root,
+                    targets=_make_fake_target(),
+                    environ={verify_traces.EXPECT_FULL_COVERAGE_ENV: "1"},
+                    runner=fake_replay_runner,
+                )
+            self.assertEqual(replay_nested, 0)
+            self.assertEqual(seen_dirs[-1], str(nested_dir))
+            self.assertIsNone(seen_cov_flags[-1])
+
+            flat_dir = root / "flat"
+            flat_dir.mkdir()
+            (flat_dir / "single.itf.json").write_text("{}", encoding="utf-8")
+            out_flat = io.StringIO()
+            with redirect_stdout(out_flat):
+                replay_flat = verify_traces.main(
+                    ["--traces-dir", str(flat_dir), "--replay-only"],
+                    root_dir=root,
+                    targets=_make_fake_target(),
+                    runner=fake_replay_runner,
+                )
+            self.assertEqual(replay_flat, 0)
+            self.assertEqual(seen_dirs[-1], str(flat_dir))
+
+    def test_failure_paths_report_clear_errors(self) -> None:
+        scenarios: list[tuple[str, str]] = [
+            ("test_nonzero", "quint test failed"),
+            ("test_zero_passing", "zero passing tests"),
+            ("run_nonzero", "quint run failed"),
+            ("too_few_traces", "Expected at least 3 ITF traces"),
+            ("replay_nonzero", "Swift ITF replay failed"),
+        ]
+        for label, expected_msg in scenarios:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                _create_spec_file(root)
+
+                def fake_runner(
+                    cmd: list[str],
+                    _label: str = label,
+                    **_kwargs: object,
+                ) -> subprocess.CompletedProcess[str]:
+                    if cmd[0] == "/fake/quint":
+                        if cmd[1] == "test":
+                            if _label == "test_nonzero":
+                                return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="boom")
+                            if _label == "test_zero_passing":
+                                return subprocess.CompletedProcess(cmd, 0, stdout="  0 passing\n", stderr="")
+                            _write_fake_trace_from_cmd(cmd, 1)
+                            return subprocess.CompletedProcess(cmd, 0, stdout="  1 passing\n", stderr="")
+                        if _label == "run_nonzero":
+                            return subprocess.CompletedProcess(cmd, 1, stdout="[violation]", stderr="err")
+                        _write_fake_trace_from_cmd(cmd, 1 if _label == "too_few_traces" else 2)
+                        return subprocess.CompletedProcess(cmd, 0, stdout="[ok] No violation found\n", stderr="")
+                    return subprocess.CompletedProcess(
+                        cmd, 1 if _label == "replay_nonzero" else 0, stdout="", stderr=""
+                    )
+
+                err = io.StringIO()
+                with redirect_stderr(err):
+                    code = verify_traces.main(
+                        ["--quint", "/fake/quint", "--n-traces", "2"],
+                        root_dir=root,
+                        targets=_make_fake_target(),
+                        runner=fake_runner,
+                    )
+                self.assertEqual(code, 1)
+                self.assertIn(expected_msg, err.getvalue())
+
+    def test_replay_only_empty_directory_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            empty_dir = Path(tmp) / "empty"
+            empty_dir.mkdir()
+            err = io.StringIO()
+            with redirect_stderr(err):
+                code = verify_traces.main(
+                    ["--traces-dir", str(empty_dir), "--replay-only"],
+                    targets=_make_fake_target(),
+                )
+            self.assertEqual(code, 1)
+            self.assertIn("No *.itf.json trace files found", err.getvalue())
+
+    def test_real_repository_generate_only_succeeds(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            traces_dir = Path(tmp)
+            out = io.StringIO()
+            err = io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                code = verify_traces.main(
+                    [
+                        "--n-traces",
+                        "5",
+                        "--max-samples",
+                        "25",
+                        "--max-steps",
+                        "15",
+                        "--traces-dir",
+                        str(traces_dir),
+                        "--generate-only",
+                    ],
+                    root_dir=REPO_ROOT,
+                )
+            self.assertEqual(code, 0, msg=err.getvalue())
+            self.assertIn("mode: generate-only", out.getvalue())
+            generated = list((traces_dir / "LivePipelineSwapBox").glob("*.itf.json"))
+            self.assertGreaterEqual(len(generated), 6)
+
+
+if __name__ == "__main__":
+    unittest.main()
