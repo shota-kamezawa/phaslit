@@ -1,0 +1,17 @@
+name: Setup mise
+description: Set up mise with the repository's minimum_release_age policy.
+
+inputs:
+  install_args:
+    description: Optional arguments passed to `mise install` (for example, `python`).
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Setup mise
+      uses: jdx/mise-action@v5.6.2
+      with:
+        install_args: ${{ inputs.install_args }}
+        minimum_release_age: "3d"

@@ -29,12 +29,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Setup mise (tasks only)
-        uses: jdx/mise-action@v5.6.2
+      - name: Setup mise (python & quint)
+        uses: $/.github/actions/setup-mise
         with:
-          install: false
-          cache: false
-          minimum_release_age: "3d"
+          install_args: python github:quint-co/quint
 
       - name: Inspect Swift version
         id: swift-version
@@ -58,13 +56,8 @@ jobs:
       - name: Build
         run: mise run --skip-tools build
 
-      - name: Install Quint for formal trace replay
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: mise install github:quint-co/quint
-
       - name: Replay Quint ITF traces against Swift implementation
-        run: mise exec github:quint-co/quint -- mise run --skip-tools test:formal-traces
+        run: mise run --skip-tools test:formal-traces
 
       - name: Verify .app bundle build
         run: mise run --skip-tools build:app debug

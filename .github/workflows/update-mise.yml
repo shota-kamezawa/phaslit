@@ -31,9 +31,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup mise
-        uses: jdx/mise-action@v5.6.2
-        with:
-          minimum_release_age: "3d"
+        uses: $/.github/actions/setup-mise
 
       - name: Upgrade mise tools
         env:

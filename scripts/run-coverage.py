@@ -147,7 +147,7 @@ def find_llvm_cov() -> str | None:
             found = proc.stdout.strip()
             if found:
                 return found
-        except (OSError, subprocess.SubprocessError):
+        except OSError, subprocess.SubprocessError:
             pass
     return shutil.which("llvm-cov")
 
@@ -201,7 +201,7 @@ def load_coverage_payload(
                 text=True,
             )
             return json.loads(proc.stdout)
-        except (OSError, subprocess.SubprocessError, ValueError):
+        except OSError, subprocess.SubprocessError, ValueError:
             print(
                 f"Warning: llvm-cov export failed; falling back to {codecov_json}",
                 file=sys.stderr,
@@ -227,7 +227,7 @@ def load_package_target_paths(package_root: str) -> list[tuple[str, str]]:
             text=True,
         )
         manifest = json.loads(proc.stdout)
-    except (OSError, subprocess.SubprocessError, ValueError):
+    except OSError, subprocess.SubprocessError, ValueError:
         return []
 
     resolved: list[tuple[str, str]] = []

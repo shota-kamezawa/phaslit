@@ -364,7 +364,7 @@ class RuffConfigContractTests(unittest.TestCase):
     def test_ruff_toml_is_valid_and_defines_strict_settings(self) -> None:
         with (REPO_ROOT / "ruff.toml").open("rb") as fh:
             config = tomllib.load(fh)
-        self.assertEqual(config.get("target-version"), "py311")
+        self.assertEqual(config.get("target-version"), "py315")
         self.assertEqual(config.get("line-length"), 120)
         self.assertEqual(config.get("indent-width"), 4)
         self.assertIn("*.md", config.get("extend-exclude", []))
@@ -426,6 +426,7 @@ class LefthookContractTests(unittest.TestCase):
             '"lefthook.yml"',
             '"dprint.json"',
             '"ruff.toml"',
+            '".github/actions/**"',
             '".github/workflows/*.yml"',
         ):
             self.assertIn(expected_glob, lefthook_text)
@@ -587,6 +588,45 @@ class WorkflowContractTests(unittest.TestCase):
                             "extract logic into scripts/."
                         ),
                     )
+
+    def test_mise_setup_is_centralized_with_minimum_release_age_matching_mise_toml(self) -> None:
+        with (REPO_ROOT / "mise.toml").open("rb") as fh:
+            mise_config = tomllib.load(fh)
+        settings = mise_config.get("settings", {})
+        self.assertIsInstance(settings, dict)
+        expected_age = settings.get("minimum_release_age")
+        self.assertIsInstance(expected_age, str)
+        assert isinstance(expected_age, str)
+        self.assertTrue(expected_age.strip(), msg="mise.toml settings.minimum_release_age must be non-empty")
+
+        action_path = REPO_ROOT / ".github" / "actions" / "setup-mise" / "action.yml"
+        self.assertTrue(action_path.is_file(), msg=f"Missing local composite action: {action_path}")
+        action_text = action_path.read_text(encoding="utf-8")
+        self.assertRegex(
+            action_text, r"(?m)^\s*uses:\s*jdx/mise-action@", msg="setup-mise action must use jdx/mise-action"
+        )
+        match = re.search(r"^\s*minimum_release_age:\s*['\"]?([^'\"\s]+)['\"]?\s*$", action_text, re.MULTILINE)
+        self.assertIsNotNone(match, msg="setup-mise action must specify minimum_release_age")
+        assert match is not None
+        self.assertEqual(
+            match.group(1),
+            expected_age,
+            msg="setup-mise action minimum_release_age must match mise.toml settings.minimum_release_age",
+        )
+
+        workflow_files = sorted(WORKFLOWS_DIR.glob("*.yml"))
+        uses_local_action = False
+        for wf in workflow_files:
+            wf_text = wf.read_text(encoding="utf-8")
+            with self.subTest(workflow=wf.name):
+                self.assertNotIn(
+                    "jdx/mise-action",
+                    wf_text,
+                    msg=f"{wf.name} must use $/.github/actions/setup-mise instead of calling jdx/mise-action directly",
+                )
+            if "uses: $/.github/actions/setup-mise" in wf_text:
+                uses_local_action = True
+        self.assertTrue(uses_local_action, msg="At least one workflow must use $/.github/actions/setup-mise")
 
 
 if __name__ == "__main__":
