@@ -118,17 +118,17 @@ IMPORT_RULES: tuple[ImportRule, ...] = (
     ImportRule(
         rel_dir="Sources/Core",
         forbidden_frameworks=frozenset({"SwiftUI", "AppKit"}),
-        reason="Core 層では UI フレームワークの import を禁止しています",
+        reason="UI frameworks are forbidden in the Core layer",
     ),
     ImportRule(
         rel_dir="Sources/Audio",
         forbidden_frameworks=frozenset({"SwiftUI", "AppKit"}),
-        reason="Audio 層では UI フレームワークの import を禁止しています",
+        reason="UI frameworks are forbidden in the Audio layer",
     ),
     ImportRule(
         rel_dir="Sources/Core/PhaslitDSP",
         forbidden_frameworks=frozenset({"CoreAudio", "AVFAudio", "AudioToolbox", "AVFoundation"}),
-        reason="PhaslitDSP ではプラットフォーム音声フレームワークの import を禁止しています",
+        reason="platform audio frameworks are forbidden in PhaslitDSP",
     ),
 )
 
@@ -464,8 +464,8 @@ def parse_targets_static(root_dir: str) -> list[ParsedTarget]:
 
 def parse_targets_dump_package(root_dir: str) -> list[ParsedTarget]:
     try:
-        proc = subprocess.run(  # noqa: S603  # 固定の swift package コマンド実行
-            ["swift", "package", "--package-path", root_dir, "dump-package"],  # noqa: S607  # PATH 上の swift を使用
+        proc = subprocess.run(  # noqa: S603  # fixed swift package command execution
+            ["swift", "package", "--package-path", root_dir, "dump-package"],  # noqa: S607  # uses swift from PATH
             check=True,
             capture_output=True,
             text=True,
@@ -533,27 +533,27 @@ def parse_targets_dump_package(root_dir: str) -> list[ParsedTarget]:
 
 def classify_dependency_violation(src: str, dst: str) -> str:
     if src == dst:
-        return "自己依存は許可されていません"
+        return "Self-dependency is not allowed"
 
     src_spec = TARGET_SPECS[src]
     dst_spec = TARGET_SPECS.get(dst)
     if dst_spec is None:
-        return "許可マトリクス外の依存（未登録ターゲットまたは外部パッケージ）"
+        return "Dependency outside allowlist matrix (unregistered target or external package)"
 
     src_rank = LAYER_RANK[src_spec.layer]
     dst_rank = LAYER_RANK[dst_spec.layer]
 
     if src_rank < dst_rank:
-        return f"下位レイヤーから上位レイヤーへの逆依存 ({src_spec.layer} -> {dst_spec.layer})"
+        return f"Reverse dependency from lower layer to higher layer ({src_spec.layer} -> {dst_spec.layer})"
     if src_spec.role == "audio_slice" and dst_spec.role == "audio_slice":
-        return "Audio 機能スライス間の横参照は禁止されています"
+        return "Cross-dependency between Audio feature slices is forbidden"
     if src_spec.role == "audio_hal" and dst_spec.role == "audio_slice":
-        return "Audio 共通 HAL から Audio 機能スライスへの逆依存は禁止されています"
+        return "Reverse dependency from Audio shared HAL to an Audio feature slice is forbidden"
     if src_spec.layer == "Presentation" and (dst_spec.layer == "Audio" or dst == "CPhaslitAtomics"):
-        return "Presentation 層から Audio 層 / CPhaslitAtomics への直依存は禁止されています"
+        return "Direct dependency from Presentation layer to Audio layer / CPhaslitAtomics is forbidden"
     if src_spec.layer == "Application" and dst == "CPhaslitAtomics":
-        return "Application 層から CPhaslitAtomics への直依存は禁止されています"
-    return "許可マトリクス外の依存"
+        return "Direct dependency from Application layer to CPhaslitAtomics is forbidden"
+    return "Dependency outside allowlist matrix"
 
 
 def check_target_dependencies(root_dir: str, parsed_targets: list[ParsedTarget]) -> tuple[list[str], int]:
@@ -563,7 +563,7 @@ def check_target_dependencies(root_dir: str, parsed_targets: list[ParsedTarget])
 
     for target in parsed_targets:
         if target.name in seen_names:
-            violations.append(f"[dependency] Package.swift に重複ターゲット `{target.name}` が定義されています")
+            violations.append(f"[dependency] Duplicate target `{target.name}` defined in Package.swift")
             continue
         seen_names.add(target.name)
 
@@ -572,33 +572,33 @@ def check_target_dependencies(root_dir: str, parsed_targets: list[ParsedTarget])
         non_test_targets[target.name] = target
 
     if not non_test_targets:
-        violations.append("[dependency] Package.swift に非テストターゲットが見つかりません")
+        violations.append("[dependency] No non-test targets found in Package.swift")
         return violations, 0
 
     for name, target in non_test_targets.items():
         spec = TARGET_SPECS.get(name)
         if spec is None:
             violations.append(
-                f"[dependency] 未登録の本番ターゲット `{name}` (path: `{target.path}`) が検出されました。"
-                "新ターゲットを追加する場合は scripts/check-architecture.py の許可マトリクスを更新してください"
+                f"[dependency] Unregistered production target `{name}` (path: `{target.path}`) detected. "
+                "Update the allowlist matrix in scripts/check-architecture.py when adding a new target"
             )
             continue
 
         if target.path != spec.path:
             violations.append(
-                f"[dependency] ターゲット `{name}` の path が規約と一致しません "
+                f"[dependency] Target `{name}` path does not match convention "
                 f"(actual: `{target.path}`, expected: `{spec.path}`)"
             )
 
         abs_target_dir = Path(root_dir) / target.path
         if not abs_target_dir.is_dir():
-            violations.append(f"[dependency] ターゲット `{name}` のソースディレクトリが存在しません: `{target.path}`")
+            violations.append(f"[dependency] Source directory for target `{name}` does not exist: `{target.path}`")
 
         for dep in target.dependencies:
             if dep not in spec.allowed_deps:
                 reason = classify_dependency_violation(name, dep)
                 allowed_list = ", ".join(sorted(spec.allowed_deps)) or "(none)"
-                violations.append(f"[dependency] `{name}` -> `{dep}`: {reason} (許可依存: {allowed_list})")
+                violations.append(f"[dependency] `{name}` -> `{dep}`: {reason} (allowed: {allowed_list})")
 
     # Verify filesystem layout under Sources/ matches Sources/<Layer>/<Target>
     sources_dir = Path(root_dir) / "Sources"
@@ -610,14 +610,14 @@ def check_target_dependencies(root_dir: str, parsed_targets: list[ParsedTarget])
                 continue
             if not layer_path.is_dir():
                 violations.append(
-                    f"[dependency] Sources/ 直下に不正なファイルがあります: `Sources/{layer_entry}` "
-                    "(Sources/<Layer>/<Target> 構成を維持してください)"
+                    f"[dependency] Unexpected file directly under Sources/: `Sources/{layer_entry}` "
+                    "(maintain Sources/<Layer>/<Target> layout)"
                 )
                 continue
             if layer_entry not in LAYER_RANK:
                 violations.append(
-                    f"[dependency] Sources/ 配下に未定義のレイヤーディレクトリがあります: `Sources/{layer_entry}` "
-                    f"(許可レイヤー: {', '.join(LAYER_RANK.keys())})"
+                    f"[dependency] Undefined layer directory under Sources/: `Sources/{layer_entry}` "
+                    f"(allowed layers: {', '.join(LAYER_RANK.keys())})"
                 )
                 continue
             for abs_entry in sorted(layer_path.iterdir(), key=lambda p: p.name):
@@ -626,12 +626,13 @@ def check_target_dependencies(root_dir: str, parsed_targets: list[ParsedTarget])
                     continue
                 rel_target_path = f"Sources/{layer_entry}/{target_entry}"
                 if not abs_entry.is_dir():
-                    violations.append(f"[dependency] レイヤー直下に不正なファイルがあります: `{rel_target_path}`")
+                    violations.append(
+                        f"[dependency] Unexpected file directly under layer directory: `{rel_target_path}`"
+                    )
                     continue
                 if rel_target_path not in registered_paths:
                     violations.append(
-                        "[dependency] Package.swift に未登録のディレクトリが Sources/ 配下にあります: "
-                        f"`{rel_target_path}`"
+                        f"[dependency] Directory under Sources/ is not registered in Package.swift: `{rel_target_path}`"
                     )
 
     return violations, len(non_test_targets)
@@ -806,8 +807,8 @@ def check_forbidden_imports(root_dir: str) -> list[str]:
                 for lineno, module in extract_imported_modules(abs_file):
                     if module in rule.forbidden_frameworks:
                         violations.append(
-                            f"[import] {rel_file}:{lineno}: 禁止されたフレームワーク `{module}` の import を検出 "
-                            f"(対象: `{rule.rel_dir}`, 理由: {rule.reason})"
+                            f"[import] {rel_file}:{lineno}: Forbidden framework import `{module}` detected "
+                            f"(scope: `{rule.rel_dir}`, reason: {rule.reason})"
                         )
 
     return violations
@@ -895,7 +896,7 @@ def check_doc_budgets(root_dir: str) -> tuple[list[str], list[str]]:
         abs_path = Path(root_dir) / budget.rel_path
         if not abs_path.is_file():
             if budget.required:
-                violations.append(f"[doc-budget] 必須ドキュメントが見つかりません: `{budget.rel_path}`")
+                violations.append(f"[doc-budget] Required document not found: `{budget.rel_path}`")
             else:
                 summaries.append(f"{budget.rel_path}: skipped (not found)")
             continue
@@ -911,15 +912,15 @@ def check_doc_budgets(root_dir: str) -> tuple[list[str], list[str]]:
 
         exceeded: list[str] = []
         if line_count > budget.max_lines:
-            exceeded.append(f"行数 {line_count} > 上限 {budget.max_lines} (+{line_count - budget.max_lines})")
+            exceeded.append(f"lines {line_count} > max {budget.max_lines} (+{line_count - budget.max_lines})")
         if char_count > budget.max_chars:
-            exceeded.append(f"文字数 {char_count} > 上限 {budget.max_chars} (+{char_count - budget.max_chars})")
+            exceeded.append(f"chars {char_count} > max {budget.max_chars} (+{char_count - budget.max_chars})")
 
         if exceeded:
             violations.append(
-                f"[doc-budget] `{budget.rel_path}` が 2 軸バジェットを超過しています: "
+                f"[doc-budget] `{budget.rel_path}` exceeds 2-axis budget: "
                 + " / ".join(exceeded)
-                + "（追記ではなく置換により簡潔に保ってください）"
+                + " (replace rather than append to keep it concise)"
             )
 
     return violations, summaries
@@ -975,7 +976,7 @@ def main(argv: list[str] | None = None) -> int:
         dep_violations, target_count = check_target_dependencies(root_dir, parsed_targets)
         all_violations.extend(dep_violations)
     except PackageParseError as exc:
-        all_violations.append(f"[dependency] Package.swift の解析に失敗しました: {exc}")
+        all_violations.append(f"[dependency] Failed to parse Package.swift: {exc}")
 
     all_violations.extend(check_forbidden_imports(root_dir))
 
@@ -984,7 +985,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if all_violations:
         print(
-            f"Error: アーキテクチャ検査で {len(all_violations)} 件の違反が検出されました:",
+            f"Error: Architecture checks found {len(all_violations)} violation(s):",
             file=sys.stderr,
         )
         for violation in all_violations:

@@ -686,7 +686,7 @@ package final class ProcessTapAudioEngine: @unchecked Sendable {
             if let detachedTap {
                 var previousTapToInvalidate: (any ReusableProcessTap)?
                 lock.lock()
-                // 並行再構成が既に新セッションを確立している場合、保持すると activeSession と Tap が二重に生存する。
+                // If a concurrent reconfiguration has already established a new session, retaining this tap would leave both activeSession and the tap alive.
                 if sessionGeneration == generation, activeSession == nil {
                     previousTapToInvalidate = retainedReusableTap
                     retainedReusableTap = detachedTap
@@ -770,7 +770,7 @@ package final class ProcessTapAudioEngine: @unchecked Sendable {
             let sessionFollowsDefault = resolution.didFallbackToSystemDefault || requestedSelection.isSystemDefault
             let shouldRescheduleForNewSelection =
                 selectionChangedDuringReconfig && pendingReconfigurationWorkItem == nil
-            // 並行する出力デバイス抜去が保持した Tap を残すと、新セッション稼働中に原音ミュートだけが取り残される。
+            // Leaving a tap retained by a concurrent output-device removal would leave only the source mute active while the new session is running.
             let staleRetainedTap: (any ReusableProcessTap)?
             if let existing = retainedReusableTap, existing !== tapToReuse {
                 staleRetainedTap = existing
@@ -838,7 +838,7 @@ package final class ProcessTapAudioEngine: @unchecked Sendable {
                     tapToReuse?.invalidate()
                     return
                 }
-                // tapToReuse が nil の場合、並行抜去が保持した Tap を破棄・上書きしない。
+                // When tapToReuse is nil, do not discard or overwrite a tap retained by a concurrent removal.
                 if let tapToReuse {
                     if let existing = retainedReusableTap, existing !== tapToReuse {
                         previousTapToInvalidate = existing

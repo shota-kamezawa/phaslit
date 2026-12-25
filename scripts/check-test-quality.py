@@ -377,7 +377,7 @@ def check_swift_source(rel_path: str, source: str) -> tuple[list[TestQualityViol
                 path=rel_path,
                 line=_line_number(masked, match.start()),
                 rule="tautological-expect",
-                message=f"#expect({value}) は禁止です。失敗経路には Issue.record(...) を使用してください。",
+                message=f"#expect({value}) is forbidden; use Issue.record(...) for failure paths.",
             )
         )
 
@@ -392,7 +392,7 @@ def check_swift_source(rel_path: str, source: str) -> tuple[list[TestQualityViol
                     line=1,
                     rule="missing-target-import",
                     message=(
-                        f"@Test を含むファイルですが、対応する本番モジュール '{prod_module}' が import されていません。"
+                        f"File contains @Test but does not import the corresponding production module '{prod_module}'."
                     ),
                 )
             )
@@ -407,9 +407,7 @@ def check_swift_source(rel_path: str, source: str) -> tuple[list[TestQualityViol
                     path=rel_path,
                     line=test_fn.line,
                     rule="assertion-free-test",
-                    message=(
-                        f"@Test '{test_fn.name}' にアサーション（#expect / #require / Issue.record）がありません。"
-                    ),
+                    message=(f"@Test '{test_fn.name}' has no assertions (#expect / #require / Issue.record)."),
                 )
             )
 
@@ -424,8 +422,8 @@ def check_swift_source(rel_path: str, source: str) -> tuple[list[TestQualityViol
                     line=test_fn.line,
                     rule="unconditioned-env-test",
                     message=(
-                        f"@Test '{test_fn.name}' は ProcessInfo.processInfo.environment を参照しています。"
-                        ".enabled(if:) または .disabled(if:) で通常テストから分離してください。"
+                        f"@Test '{test_fn.name}' reads ProcessInfo.processInfo.environment. "
+                        "Guard it with .enabled(if:) or .disabled(if:) to separate it from standard tests."
                     ),
                 )
             )
@@ -439,8 +437,8 @@ def check_swift_source(rel_path: str, source: str) -> tuple[list[TestQualityViol
                     line=weak_line,
                     rule="weak-error-description-only",
                     message=(
-                        f"@Test '{test_fn.name}' は errorDescription の非空チェックのみ検証しています。"
-                        "埋め込み値やケース間差異（.contains / Set / == / !=）も検証してください。"
+                        f"@Test '{test_fn.name}' only checks that errorDescription is non-empty. "
+                        "Also verify embedded values or case differences (.contains / Set / == / !=)."
                     ),
                 )
             )

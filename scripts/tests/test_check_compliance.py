@@ -13,8 +13,8 @@ compliance = load_script_module("check_compliance", "check-compliance.py")
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(  # noqa: S603  # テスト用一時リポジトリへの固定 git 操作
-        ["git", "-C", str(repo), *args],  # noqa: S607  # PATH 上の git を使用
+    subprocess.run(  # noqa: S603  # fixed git command against temporary test repository
+        ["git", "-C", str(repo), *args],  # noqa: S607  # uses git from PATH
         check=True,
         capture_output=True,
         text=True,

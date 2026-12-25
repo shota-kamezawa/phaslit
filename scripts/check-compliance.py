@@ -59,8 +59,8 @@ def parse_args(argv: Sequence[str]) -> ComplianceOptions:
 
 
 def is_git_work_tree(root_dir: Path) -> bool:
-    proc = subprocess.run(  # noqa: S603  # 固定の git サブコマンド実行
-        ["git", "-C", str(root_dir), "rev-parse", "--is-inside-work-tree"],  # noqa: S607  # PATH 上の git を使用
+    proc = subprocess.run(  # noqa: S603  # fixed git subcommand execution
+        ["git", "-C", str(root_dir), "rev-parse", "--is-inside-work-tree"],  # noqa: S607  # uses git from PATH
         capture_output=True,
         text=True,
     )
@@ -99,8 +99,8 @@ def find_private_api_in_repository(root_dir: Path) -> list[str]:
 
 
 def find_private_api_in_staged(root_dir: Path) -> list[str]:
-    proc = subprocess.run(  # noqa: S603  # 固定の git grep コマンド実行
-        [  # noqa: S607  # PATH 上の git を使用
+    proc = subprocess.run(  # noqa: S603  # fixed git grep command execution
+        [  # noqa: S607  # uses git from PATH
             "git",
             "-C",
             str(root_dir),
@@ -121,7 +121,7 @@ def find_private_api_in_staged(root_dir: Path) -> list[str]:
     if proc.returncode == 1:
         return []
     output = (proc.stderr or proc.stdout).strip()
-    raise ComplianceError(f"git grep の実行に失敗しました (exit={proc.returncode}):\n{output}")
+    raise ComplianceError(f"git grep failed (exit={proc.returncode}):\n{output}")
 
 
 def is_audio_asset(path_str: str) -> bool:
@@ -143,7 +143,7 @@ def find_audio_assets(root_dir: Path, mode: str) -> list[str]:
     else:
         cmd = ["git", "-C", str(root_dir), "ls-files", "-z"]
 
-    proc = subprocess.run(cmd, capture_output=True)  # noqa: S603  # 固定の git コマンド実行
+    proc = subprocess.run(cmd, capture_output=True)  # noqa: S603  # fixed git command execution
     if proc.returncode != 0:
         err = proc.stderr.decode("utf-8", errors="replace").strip()
         raise ComplianceError(f"git file listing failed (exit={proc.returncode}): {err}")
@@ -182,14 +182,14 @@ def main(
     if api_matches:
         if options.mode == "staged":
             print(
-                "Error: ステージ済みの Sources/ または Resources/ 内に禁止された非公開 API 参照"
-                "（PrivateFrameworks / dlopen / dlsym）が検出されました:",
+                "Error: Forbidden private API reference (PrivateFrameworks / dlopen / dlsym) "
+                "detected in staged Sources/ or Resources/:",
                 file=sys.stderr,
             )
         else:
             print(
-                "Error: Sources/ または Resources/ 内に禁止された非公開 API 参照"
-                "（PrivateFrameworks / dlopen / dlsym）が検出されました:",
+                "Error: Forbidden private API reference (PrivateFrameworks / dlopen / dlsym) "
+                "detected in Sources/ or Resources/:",
                 file=sys.stderr,
             )
         for line in api_matches:
@@ -205,12 +205,12 @@ def main(
     if audio_matches:
         if options.mode == "staged":
             print(
-                "Error: 検証用の音声ファイルがステージされています（コミット不可）:",
+                "Error: Audio asset files are staged (committing real audio files is forbidden):",
                 file=sys.stderr,
             )
         else:
             print(
-                "Error: 検証用の音声ファイルがリポジトリ追跡対象に含まれています:",
+                "Error: Audio asset files are tracked in the repository:",
                 file=sys.stderr,
             )
         for file_path in audio_matches:

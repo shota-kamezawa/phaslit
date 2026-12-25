@@ -138,7 +138,7 @@ def find_llvm_cov() -> str | None:
     xcrun_path = shutil.which("xcrun")
     if xcrun_path:
         try:
-            proc = subprocess.run(  # noqa: S603  # 解決済み xcrun バイナリの固定コマンド実行
+            proc = subprocess.run(  # noqa: S603  # fixed command execution on resolved xcrun binary
                 [xcrun_path, "--find", "llvm-cov"],
                 check=True,
                 capture_output=True,
@@ -194,7 +194,7 @@ def load_coverage_payload(
             cmd.extend(["-object", str(binary)])
 
         try:
-            proc = subprocess.run(  # noqa: S603  # 解決済み llvm-cov によるプロファイル出力
+            proc = subprocess.run(  # noqa: S603  # exports coverage profile via resolved llvm-cov
                 cmd,
                 check=True,
                 capture_output=True,
@@ -220,8 +220,8 @@ def load_coverage_payload(
 def load_package_target_paths(package_root: str) -> list[tuple[str, str]]:
     """Resolve (real_path, target_name) for non-test targets via `swift package dump-package`."""
     try:
-        proc = subprocess.run(  # noqa: S603  # 固定の swift package コマンド実行
-            ["swift", "package", "--package-path", package_root, "dump-package"],  # noqa: S607  # PATH 上の swift を使用
+        proc = subprocess.run(  # noqa: S603  # fixed swift package command execution
+            ["swift", "package", "--package-path", package_root, "dump-package"],  # noqa: S607  # uses swift from PATH
             check=True,
             capture_output=True,
             text=True,
@@ -669,7 +669,7 @@ def main(
     run_tests_script = resolved_root / "scripts" / "run-tests.py"
 
     try:
-        proc = subprocess.run(  # noqa: S603  # 自リポジトリの run-tests.py を実行
+        proc = subprocess.run(  # noqa: S603  # runs this repository's run-tests.py
             [sys.executable, str(run_tests_script), "--show-codecov-path"],
             check=True,
             capture_output=True,
@@ -695,7 +695,7 @@ def main(
             *CLANG_COVERAGE_FLAGS,
             *options.test_args,
         ]
-        result = subprocess.run(test_cmd)  # noqa: S603  # 自リポジトリの run-tests.py を実行
+        result = subprocess.run(test_cmd)  # noqa: S603  # runs this repository's run-tests.py
         if result.returncode != 0:
             return result.returncode
 

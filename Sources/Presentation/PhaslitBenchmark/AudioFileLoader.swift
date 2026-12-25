@@ -38,19 +38,19 @@ enum AudioLoadError: Error, Equatable, LocalizedError, Sendable {
     var errorDescription: String? {
         switch self {
         case .fileNotFound(let path):
-            return "音声ファイルが見つかりません: \(path)"
+            return "Audio file not found: \(path)"
         case .openFailed(let path, let reason):
-            return "音声ファイルを開けませんでした (\(path)): \(reason)"
+            return "Failed to open audio file (\(path)): \(reason)"
         case .invalidFormat(let detail):
-            return "音声フォーマットが無効です: \(detail)"
+            return "Invalid audio format: \(detail)"
         case .emptyAudio(let path):
-            return "音声データが空です: \(path)"
+            return "Audio file contains no frames: \(path)"
         case .sectionOutOfRange(let startSeconds, let durationSeconds):
             let startText = String(format: "%.2f", startSeconds)
             let durationText = String(format: "%.2f", durationSeconds)
-            return "--section の開始位置 (\(startText)s) が音声の長さ (\(durationText)s) の範囲外です。"
+            return "--section start time (\(startText)s) is outside audio duration (\(durationText)s)."
         case .readFailed(let reason):
-            return "音声データの読み込みに失敗しました: \(reason)"
+            return "Failed to read audio data: \(reason)"
         }
     }
 }
@@ -127,7 +127,7 @@ enum AudioFileLoader {
         }
 
         guard let buffer = AVAudioPCMBuffer(pcmFormat: processingFormat, frameCapacity: readChunkFrames) else {
-            throw AudioLoadError.readFailed("PCM バッファの確保に失敗しました。")
+            throw AudioLoadError.readFailed("Failed to allocate PCM buffer.")
         }
 
         var left: [Float] = []
@@ -151,7 +151,7 @@ enum AudioFileLoader {
             }
 
             guard let channelData = buffer.floatChannelData else {
-                throw AudioLoadError.readFailed("Float32 チャンネルデータへアクセスできませんでした。")
+                throw AudioLoadError.readFailed("Failed to access Float32 channel data.")
             }
 
             let leftSource = UnsafeBufferPointer(start: channelData[0], count: framesRead)

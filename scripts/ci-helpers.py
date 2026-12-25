@@ -88,7 +88,7 @@ def cmd_swift_version_hash(
     runner: Callable[..., subprocess.CompletedProcess[str]],
 ) -> int:
     if args:
-        raise CIHelperError(f"swift-version-hash は引数を取りません: {' '.join(args)}")
+        raise CIHelperError(f"swift-version-hash takes no arguments: {' '.join(args)}")
 
     proc = runner(["swift", "--version"], capture_output=True, text=True)
     if proc.returncode != 0:
@@ -122,16 +122,16 @@ def _cmd_prepare_update_pr(
     while idx < len(args):
         if args[idx] == "--output":
             if idx + 1 >= len(args):
-                raise CIHelperError("--output には出力ファイルパスを指定してください。")
+                raise CIHelperError("--output requires an output file path.")
             output_path = Path(args[idx + 1])
             idx += 2
         else:
-            raise CIHelperError(f"不明な引数です: {args[idx]}")
+            raise CIHelperError(f"Unknown argument: {args[idx]}")
 
     if output_path is None:
         runner_temp = env.get("RUNNER_TEMP", "").strip()
         if not runner_temp:
-            raise CIHelperError("RUNNER_TEMP 環境変数または --output を指定してください。")
+            raise CIHelperError("Specify either the RUNNER_TEMP environment variable or --output.")
         output_path = Path(runner_temp) / "pr-body.md"
 
     diff_proc = runner(
