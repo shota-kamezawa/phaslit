@@ -65,6 +65,7 @@ mise run check
 mise run test
 
 # 個別実行の例（全タスク一覧は mise tasks ls）
+mise run check:realtime
 mise run test:asan
 mise run test:tsan
 mise run check:formal

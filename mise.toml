@@ -35,6 +35,10 @@ run = "python3 scripts/check-test-quality.py"
 description = "コード・スクリプトの言語方針チェック（英語原則領域への日本語混入検知）"
 run = "python3 scripts/check-language-policy.py"
 
+[tasks."check:realtime"]
+description = "Release バイナリの機械語・シンボル解析によるリアルタイム音声スレッド安全性検証"
+run = "python3 scripts/check-realtime-safety.py"
+
 [tasks."check:formal"]
 description = "Quint による並行プロトコル形式検証（typecheck / test / run）"
 run = "python3 scripts/check-formal.py"

@@ -122,10 +122,14 @@ public final class SpatialIsolationProcessor: StereoSpectralProcessor, @unchecke
 
     /// Snaps all internal parameter smoothers and clears smoothed covariance state.
     ///
-    /// Intended to be called between playback sessions (e.g. from `StereoSTFTPipeline.reset()`).
+    /// Intended to be called between playback sessions or from real-time reset paths (e.g.
+    /// `StereoSTFTPipeline.reset()`). Executes with zero heap allocations, zero locks, and zero ARC
+    /// traffic; if a concurrent writer is mid-update, retains the previously cached parameters.
     public func reset() {
-        let latest = parameterStore.load()
-        targetParameters = latest
+        if let updated = parameterStore.tryLoadRealtime() {
+            targetParameters = updated
+        }
+        let latest = targetParameters
         smoothedPan = latest.pan
         smoothedWidth = latest.width
         smoothedDepth = latest.depth
