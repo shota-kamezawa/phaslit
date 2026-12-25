@@ -45,6 +45,33 @@ url = "https://github.com/dprint/dprint/releases/download/0.67.1/dprint-x86_64-a
 url_api = "https://api.github.com/repos/dprint/dprint/releases/assets/872117659"
 provenance = "github-attestations"
 
+[[tools."github:apalache-mc/apalache"]]
+version = "0.62.4"
+backend = "github:apalache-mc/apalache"
+specifiers = ["0.62.4"]
+
+[tools."github:apalache-mc/apalache".options]
+asset_pattern = "apalache-*.tgz"
+version_prefix = "v"
+
+[tools."github:apalache-mc/apalache"."platforms.linux-x64"]
+checksum = "sha256:b781b53bba32fac14ac2e02b0332e1dc2edc64cb7b850c0608d8142cc7aa2ef4"
+checksum_source = "mise-versions"
+url = "https://github.com/apalache-mc/apalache/releases/download/v0.62.4/apalache-0.62.4.tgz"
+url_api = "https://api.github.com/repos/apalache-mc/apalache/releases/assets/633378248"
+
+[tools."github:apalache-mc/apalache"."platforms.macos-arm64"]
+checksum = "sha256:b781b53bba32fac14ac2e02b0332e1dc2edc64cb7b850c0608d8142cc7aa2ef4"
+checksum_source = "mise-versions"
+url = "https://github.com/apalache-mc/apalache/releases/download/v0.62.4/apalache-0.62.4.tgz"
+url_api = "https://api.github.com/repos/apalache-mc/apalache/releases/assets/633378248"
+
+[tools."github:apalache-mc/apalache"."platforms.macos-x64"]
+checksum = "sha256:b781b53bba32fac14ac2e02b0332e1dc2edc64cb7b850c0608d8142cc7aa2ef4"
+checksum_source = "mise-versions"
+url = "https://github.com/apalache-mc/apalache/releases/download/v0.62.4/apalache-0.62.4.tgz"
+url_api = "https://api.github.com/repos/apalache-mc/apalache/releases/assets/633378248"
+
 [[tools."github:quint-co/quint"]]
 version = "0.35.0"
 backend = "github:quint-co/quint"
@@ -93,6 +120,23 @@ checksum = "sha256:dfe101a4db2255fc85120ac7f3d25e4342c3c20cf749f2c20a18081af1952
 checksum_source = "mise-versions"
 url = "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_darwin_x64.tar.gz"
 url_api = "https://api.github.com/repos/gitleaks/gitleaks/releases/assets/378332053"
+
+[[tools.java]]
+version = "temurin-25.0.5.1+2.0.LTS"
+backend = "core:java"
+specifiers = ["temurin-25.0.5.1+2.0.LTS"]
+
+[tools.java."platforms.linux-x64"]
+checksum = "sha256:760f91b22c3efc9bd1b64ff950598231be82928cc807e30691a0e7a2995a62c0"
+url = "https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/OpenJDK25U-jdk_x64_linux_hotspot_25.0.5.1_2.tar.gz"
+
+[tools.java."platforms.macos-arm64"]
+checksum = "sha256:248353ea41be39d5d2c1c67c7ce0ae4d1668966aacd0c5308464bc1be42f677b"
+url = "https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/OpenJDK25U-jdk_aarch64_mac_hotspot_25.0.5.1_2.tar.gz"
+
+[tools.java."platforms.macos-x64"]
+checksum = "sha256:b4b96fb7b9babd1b4faab1238e1835d0d7dd77b0690d220643c749a9ac00db36"
+url = "https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/OpenJDK25U-jdk_x64_mac_hotspot_25.0.5.1_2.tar.gz"
 
 [[tools.lefthook]]
 version = "2.3.3"
