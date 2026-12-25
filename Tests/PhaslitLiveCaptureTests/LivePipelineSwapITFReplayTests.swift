@@ -210,7 +210,10 @@ private struct ITFState: Sendable {
                 matches: matches
             )
         }
-        return values[matches[0]]!
+        guard let resolved = values[matches[0]] else {
+            throw ITFReplayError.missingVariable(traceName: traceName, stateIndex: index, variable: name)
+        }
+        return resolved
     }
 
     func intValue(forVariable name: String, traceName: String) throws -> Int {
@@ -1003,7 +1006,7 @@ struct LivePipelineSwapITFReplayTests {
         let action: String?
     }
 
-    private static func makeITFJSON(states: [RawStateSpec]) -> Data {
+    private static func makeITFJSON(states: [RawStateSpec]) throws -> Data {
         func bigint(_ value: Int) -> [String: String] {
             ["#bigint": String(value)]
         }
@@ -1047,14 +1050,14 @@ struct LivePipelineSwapITFReplayTests {
             "vars": [],
             "states": encodedStates,
         ]
-        return try! JSONSerialization.data(withJSONObject: doc)
+        return try JSONSerialization.data(withJSONObject: doc)
     }
 
     @Test("Replays embedded MBT ITF traces covering all LivePipelineSwapBox actions")
     func replayEmbeddedMBTTracesMatchesLivePipelineSwapBox() throws {
         // Covers consecutive publish, coalesced pollSwap (adopt+ack pair), interleaved publish/reclaim
         // between adopt and acknowledge, auto-reclaim on publish, stopAudio, release, and post-release guards.
-        let mbtData = Self.makeITFJSON(states: [
+        let mbtData = try Self.makeITFJSON(states: [
             RawStateSpec(
                 currentGen: 1, currentPipeline: 1, publishedGen: 1, ackedGen: 1, audioActive: 1, observedGen: 1,
                 retired: [:], alive: [1], freed: [], audioRunning: true, isReleased: false, action: "init"
@@ -1146,7 +1149,7 @@ struct LivePipelineSwapITFReplayTests {
 
     @Test("Replays embedded quint-test ITF traces without mbt::actionTaken metadata")
     func replayEmbeddedQuintTestTracesWithoutMBTMetadata() throws {
-        let testTraceData = Self.makeITFJSON(states: [
+        let testTraceData = try Self.makeITFJSON(states: [
             RawStateSpec(
                 currentGen: 1, currentPipeline: 1, publishedGen: 1, ackedGen: 1, audioActive: 1, observedGen: 1,
                 retired: [:], alive: [1], freed: [], audioRunning: true, isReleased: false, action: nil
@@ -1196,7 +1199,7 @@ struct LivePipelineSwapITFReplayTests {
     @Test("Detects premature reclamation drift matching LivePipelineSwapBoxBuggyReclaim")
     func replayDetectsPrematureReclamationDrift() throws {
         // Mirrors the buggy spec where publish() reclaims gen 1 using publishedGen instead of ackedGen.
-        let buggyTraceData = Self.makeITFJSON(states: [
+        let buggyTraceData = try Self.makeITFJSON(states: [
             RawStateSpec(
                 currentGen: 1, currentPipeline: 1, publishedGen: 1, ackedGen: 1, audioActive: 1, observedGen: 1,
                 retired: [:], alive: [1], freed: [], audioRunning: true, isReleased: false, action: "init"
@@ -1224,7 +1227,7 @@ struct LivePipelineSwapITFReplayTests {
     @Test("Detects generation, audioActive, and post-release leak drift")
     func replayDetectsGenerationAndLifecycleDrift() throws {
         let wrongGenTrace = try ITFTrace.decode(
-            data: Self.makeITFJSON(states: [
+            data: try Self.makeITFJSON(states: [
                 RawStateSpec(
                     currentGen: 1, currentPipeline: 1, publishedGen: 1, ackedGen: 1, audioActive: 1, observedGen: 1,
                     retired: [:], alive: [1], freed: [], audioRunning: true, isReleased: false, action: "init"
@@ -1242,7 +1245,7 @@ struct LivePipelineSwapITFReplayTests {
         #expect(wrongGenError?.description.contains("publish().returnedGeneration") == true)
 
         let wrongActiveTrace = try ITFTrace.decode(
-            data: Self.makeITFJSON(states: [
+            data: try Self.makeITFJSON(states: [
                 RawStateSpec(
                     currentGen: 1, currentPipeline: 1, publishedGen: 1, ackedGen: 1, audioActive: 1, observedGen: 1,
                     retired: [:], alive: [1], freed: [], audioRunning: true, isReleased: false, action: "init"
@@ -1270,7 +1273,7 @@ struct LivePipelineSwapITFReplayTests {
         #expect(wrongActiveError?.description.contains("audioActive") == true)
 
         let postReleaseLeakTrace = try ITFTrace.decode(
-            data: Self.makeITFJSON(states: [
+            data: try Self.makeITFJSON(states: [
                 RawStateSpec(
                     currentGen: 1, currentPipeline: 1, publishedGen: 1, ackedGen: 1, audioActive: 1, observedGen: 1,
                     retired: [:], alive: [1], freed: [], audioRunning: true, isReleased: false, action: "init"
@@ -1294,7 +1297,7 @@ struct LivePipelineSwapITFReplayTests {
     }
 
     @Test("Rejects malformed ITF payloads, missing variables, invalid bigints, and unknown actions")
-    func decoderRejectsMalformedITFPayloads() {
+    func decoderRejectsMalformedITFPayloads() throws {
         let badFormat = Data(##"{"#meta":{"format":"OTHER"},"states":[]}"##.utf8)
         let badFormatError = #expect(throws: ITFReplayError.self) {
             _ = try ITFTrace.decode(data: badFormat, name: "bad-format.itf.json")
@@ -1321,7 +1324,7 @@ struct LivePipelineSwapITFReplayTests {
             _ = try ITFTrace.decode(data: badBigInt, name: "bad-bigint.itf.json")
         }
 
-        let unknownActionData = Self.makeITFJSON(states: [
+        let unknownActionData = try Self.makeITFJSON(states: [
             RawStateSpec(
                 currentGen: 1, currentPipeline: 1, publishedGen: 1, ackedGen: 1, audioActive: 1, observedGen: 1,
                 retired: [:], alive: [1], freed: [], audioRunning: true, isReleased: false, action: "init"
