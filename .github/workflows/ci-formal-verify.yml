@@ -34,9 +34,7 @@ jobs:
         uses: github/gh-actions-lock@verify/v0.5.1
 
       - name: Setup mise tools
-        uses: jdx/mise-action@v5.6.2
-        with:
-          minimum_release_age: "3d"
+        uses: $/.github/actions/setup-mise
 
       - name: Verify mise.lock
         run: mise lock --check

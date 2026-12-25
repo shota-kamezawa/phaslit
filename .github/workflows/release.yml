@@ -43,6 +43,11 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Setup mise (python)
+        uses: $/.github/actions/setup-mise
+        with:
+          install_args: python
+
       - name: Verify branch, version, and tag uniqueness
         id: verify-version
         env:
@@ -106,6 +111,11 @@ jobs:
           sparse-checkout: scripts
           persist-credentials: false
 
+      - name: Setup mise (python)
+        uses: $/.github/actions/setup-mise
+        with:
+          install_args: python
+
       - name: Download release artifacts
         uses: actions/download-artifact@v8.0.2
         with:
@@ -140,6 +150,11 @@ jobs:
         with:
           sparse-checkout: scripts
           persist-credentials: false
+
+      - name: Setup mise (python)
+        uses: $/.github/actions/setup-mise
+        with:
+          install_args: python
 
       - name: Download release artifacts
         uses: actions/download-artifact@v8.0.2

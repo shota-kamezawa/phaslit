@@ -13,7 +13,7 @@ import unittest
 from dataclasses import dataclass
 from io import StringIO
 from pathlib import Path
-from typing import TYPE_CHECKING, TextIO, TypeVar
+from typing import TYPE_CHECKING, TextIO
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -49,8 +49,6 @@ Environment:
   GITHUB_ACTIONS       When set to "true", also emits ::notice / ::error annotations.
   GITHUB_STEP_SUMMARY  When set, appends a Markdown coverage summary table to the file.
 """
-
-T = TypeVar("T")
 
 
 class CoverageError(Exception):
@@ -312,7 +310,7 @@ def _acquire_monitoring_tool_id() -> int | None:
     return None
 
 
-def _run_with_sys_monitoring(
+def _run_with_sys_monitoring[T](
     tool_id: int,
     target_files: set[str],
     fn: Callable[[], T],
@@ -344,7 +342,7 @@ def _run_with_sys_monitoring(
     return result, hits
 
 
-def _run_with_trace(
+def _run_with_trace[T](
     target_files: set[str],
     fn: Callable[[], T],
 ) -> tuple[T, dict[str, set[int]]]:
@@ -365,7 +363,7 @@ def _run_with_trace(
     return result, hits
 
 
-def run_with_line_tracing(
+def run_with_line_tracing[T](
     target_files: set[str],
     fn: Callable[[], T],
     *,

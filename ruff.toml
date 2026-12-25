@@ -1,4 +1,4 @@
-target-version = "py311"
+target-version = "py315"
 line-length = 120
 indent-width = 4
 # Markdown は dprint の管轄のため除外（Python と ruff.toml 自己検証のみ対象）
