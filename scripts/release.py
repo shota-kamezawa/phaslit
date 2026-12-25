@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import platform
 import plistlib
@@ -23,12 +24,18 @@ POSITIVE_INT_PATTERN = re.compile(r"^[1-9][0-9]*$")
 SHA256_HEX_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 CHECKSUM_LINE_PATTERN = re.compile(r"^([0-9a-f]{64})\s+\*?(.+)$")
 
+REQUIRED_CI_CHECKS: tuple[str, ...] = (
+    "Lint & Security",
+    "Build & Test",
+    "Formal Verify",
+)
+
 USAGE_TEXT = """\
 Usage: python3 scripts/release.py <subcommand> [args...]
 
 Subcommands:
   verify-version <X.Y.Z> [info-plist-path]  Validate SemVer and Info.plist consistency.
-  preflight                                 Verify branch, version, and local tag uniqueness (CI).
+  preflight                                 Verify branch, version, local tag uniqueness, and required CI checks (CI).
   package                                   Build .zip archive and .sha256 checksum (CI).
   verify-checksum [--dist-dir <dir>]        Verify downloaded archive against .sha256 and expected digest (CI).
   publish [--dist-dir <dir>]                Create GitHub Release and tag after duplicate checks (CI).
@@ -204,6 +211,97 @@ def _require_env(env: Mapping[str, str], key: str) -> str:
     return value
 
 
+def parse_check_runs_pages(payload: str) -> list[dict[str, object]]:
+    try:
+        parsed = json.loads(payload)
+    except json.JSONDecodeError as exc:
+        raise ReleaseError(f"Failed to parse GitHub check-runs JSON response: {exc}") from exc
+
+    if isinstance(parsed, list):
+        pages = parsed
+    elif isinstance(parsed, dict):
+        pages = [parsed]
+    else:
+        raise ReleaseError("Unexpected GitHub check-runs JSON root structure (expected list or object).")
+
+    collected: list[dict[str, object]] = []
+    for page_index, page in enumerate(pages):
+        if not isinstance(page, dict):
+            raise ReleaseError(f"Invalid check-runs page at index {page_index} (expected object).")
+        runs = page.get("check_runs")
+        if not isinstance(runs, list):
+            raise ReleaseError(f"Invalid check-runs page at index {page_index}: missing list 'check_runs'.")
+        for run_index, run in enumerate(runs):
+            if not isinstance(run, dict):
+                raise ReleaseError(
+                    f"Invalid check-run entry at page {page_index}, index {run_index} (expected object)."
+                )
+            collected.append(run)
+    return collected
+
+
+def evaluate_required_ci_checks(
+    check_runs: Sequence[Mapping[str, object]],
+    required_checks: Sequence[str] = REQUIRED_CI_CHECKS,
+) -> dict[str, int]:
+    required_set = set(required_checks)
+    latest_by_name: dict[str, tuple[int, Mapping[str, object]]] = {}
+
+    for run in check_runs:
+        name = run.get("name")
+        if not isinstance(name, str) or name not in required_set:
+            continue
+        run_id = run.get("id")
+        if not isinstance(run_id, int) or isinstance(run_id, bool):
+            raise ReleaseError(f"Invalid check-run id for '{name}': {run_id!r}")
+        previous = latest_by_name.get(name)
+        if previous is None or run_id > previous[0]:
+            latest_by_name[name] = (run_id, run)
+
+    verified_ids: dict[str, int] = {}
+    failures: list[str] = []
+    for check_name in required_checks:
+        entry = latest_by_name.get(check_name)
+        if entry is None:
+            failures.append(f"{check_name}: missing")
+            continue
+        run_id, run = entry
+        status = run.get("status")
+        conclusion = run.get("conclusion")
+        if status != "completed" or conclusion != "success":
+            failures.append(f"{check_name}: status={status}, conclusion={conclusion} (id={run_id})")
+            continue
+        verified_ids[check_name] = run_id
+
+    if failures:
+        raise ReleaseError(f"Required CI checks are not all completed and successful: {'; '.join(failures)}")
+    return verified_ids
+
+
+def verify_required_ci_checks(
+    *,
+    target_repo: str,
+    target_sha: str,
+    runner: Callable[..., subprocess.CompletedProcess[str]],
+    required_checks: Sequence[str] = REQUIRED_CI_CHECKS,
+) -> dict[str, int]:
+    endpoint = f"repos/{target_repo}/commits/{target_sha}/check-runs?per_page=100"
+    api_res = runner(
+        ["gh", "api", "--paginate", "--slurp", endpoint],
+        capture_output=True,
+        text=True,
+    )
+    if api_res.returncode != 0:
+        detail = (api_res.stderr or api_res.stdout or "").strip()
+        suffix = f": {detail}" if detail else ""
+        raise ReleaseError(
+            f"Failed to fetch check-runs for {target_repo}@{target_sha} (exit code {api_res.returncode}){suffix}"
+        )
+
+    check_runs = parse_check_runs_pages(api_res.stdout)
+    return evaluate_required_ci_checks(check_runs, required_checks)
+
+
 def cmd_verify_version(args: Sequence[str], root_dir: Path) -> int:
     if len(args) < 1 or len(args) > 2:
         print(
@@ -248,6 +346,19 @@ def cmd_preflight(
     )
     if tag_check.returncode == 0:
         raise ReleaseError(f"Tag {tag} already exists.")
+
+    if dry_run == "true":
+        print("SKIP: required CI checks skipped for dry_run=true")
+    else:
+        target_repo = _require_env(env, "TARGET_REPO")
+        target_sha = _require_env(env, "TARGET_SHA")
+        verified_checks = verify_required_ci_checks(
+            target_repo=target_repo,
+            target_sha=target_sha,
+            runner=runner,
+        )
+        summary = ", ".join(f"{name}=#{run_id}" for name, run_id in verified_checks.items())
+        print(f"OK: required CI checks passed for {target_repo}@{target_sha} ({summary})")
 
     write_github_output(
         {"tag": tag, "build_number": verified.build_number},
