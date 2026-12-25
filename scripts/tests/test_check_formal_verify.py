@@ -369,9 +369,23 @@ class ExecutionTests(unittest.TestCase):
 
 
 class RepositoryContractTests(unittest.TestCase):
+    def test_missing_suites_config_fails_when_suites_not_provided(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _, apalache_dir = _create_fake_layout(root)
+            err = io.StringIO()
+            with redirect_stderr(err):
+                code = check_formal_verify.main(
+                    ["--quint", "/bin/quint", "--apalache-dir", str(apalache_dir)],
+                    root_dir=root,
+                    which=_fake_which({"java": "/bin/java"}),
+                )
+        self.assertEqual(code, 1)
+        self.assertIn("Formal suites config not found", err.getvalue())
+
     def test_verify_suites_cover_same_specs_as_check_formal(self) -> None:
-        formal_specs = {suite.rel_path for suite in check_formal.SPEC_SUITES}
-        verify_specs = {suite.rel_path for suite in check_formal_verify.VERIFY_SUITES}
+        formal_specs = {suite.rel_path for suite in check_formal.load_spec_suites(REPO_ROOT)}
+        verify_specs = {suite.rel_path for suite in check_formal_verify.load_verify_suites(REPO_ROOT)}
         self.assertEqual(verify_specs, formal_specs)
 
     def test_default_apalache_version_matches_mise_toml(self) -> None:
@@ -382,7 +396,8 @@ class RepositoryContractTests(unittest.TestCase):
         self.assertEqual(check_formal_verify.DEFAULT_APALACHE_VERSION, apalache_spec["version"])
 
     def test_repo_registry_is_valid(self) -> None:
-        errors = check_formal_verify.validate_spec_registry(REPO_ROOT, check_formal_verify.VERIFY_SUITES)
+        verify_suites = check_formal_verify.load_verify_suites(REPO_ROOT)
+        errors = check_formal_verify.validate_spec_registry(REPO_ROOT, verify_suites)
         self.assertEqual(errors, [])
 
 

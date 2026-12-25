@@ -1,15 +1,21 @@
 from __future__ import annotations
 
 import io
+import os
 import subprocess
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 from _loader import load_script_module
 
 compliance = load_script_module("check_compliance", "check-compliance.py")
+
+
+def _sanitized_git_env() -> dict[str, str]:
+    return {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
 
 
 def _git(repo: Path, *args: str) -> None:
@@ -18,6 +24,7 @@ def _git(repo: Path, *args: str) -> None:
         check=True,
         capture_output=True,
         text=True,
+        env=_sanitized_git_env(),
     )
 
 
@@ -77,6 +84,11 @@ class PatternAndExtensionTests(unittest.TestCase):
 
 
 class RepositoryComplianceIntegrationTests(unittest.TestCase):
+    def setUp(self) -> None:
+        patcher = mock.patch.dict(os.environ, _sanitized_git_env(), clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_non_git_directory_fails(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             err = io.StringIO()
@@ -160,6 +172,32 @@ class RepositoryComplianceIntegrationTests(unittest.TestCase):
         with redirect_stdout(out), redirect_stderr(err):
             code = compliance.main([], root_dir=repo_root)
         self.assertEqual(code, 0, msg=err.getvalue())
+
+
+class GitEnvironmentIsolationTests(unittest.TestCase):
+    def test_integration_suite_isolates_inherited_git_env_vars(self) -> None:
+        repo_root = Path(__file__).resolve().parent.parent.parent
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.dict(
+                os.environ,
+                {
+                    "GIT_DIR": str(repo_root / ".git"),
+                    "GIT_INDEX_FILE": str(repo_root / ".git" / "index"),
+                    "GIT_WORK_TREE": str(repo_root),
+                },
+            ),
+        ):
+            suite_case = RepositoryComplianceIntegrationTests("test_non_git_directory_fails")
+            suite_case.setUp()
+            try:
+                err = io.StringIO()
+                with redirect_stderr(err):
+                    code = compliance.main([], root_dir=Path(tmp))
+                self.assertEqual(code, 1)
+                self.assertIn("not inside a git repository", err.getvalue())
+            finally:
+                suite_case.doCleanups()
 
 
 if __name__ == "__main__":

@@ -43,12 +43,8 @@ pre-commit:
           - name: check:formal
             glob:
               - "specs/quint/**"
-              - "Sources/Audio/PhaslitLiveCapture/LivePipelineSwapSlot.swift"
-              - "Sources/Audio/PhaslitLiveCapture/CoreAudioPassthroughBackend.swift"
-              - "Sources/Audio/PhaslitLiveCapture/ProcessTapAudioEngine.swift"
-              - "Sources/Core/CPhaslitAtomics/phaslit_atomics.c"
-              - "Sources/Application/PhaslitApplication/AudioInputMode.swift"
               - "scripts/check-formal.py"
+              - "scripts/lib/formal_suites.py"
             run: mise run check:formal
           - name: lint:actions
             glob: ".github/**"

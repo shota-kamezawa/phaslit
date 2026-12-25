@@ -34,9 +34,9 @@ mise x -- lefthook install
 - **リアルタイム音声スレッド静的検証**: `mise run check:realtime` は Release ビルド済み `PhaslitApp` の逆アセンブル（`otool -tV` / `swift demangle`）を解析し、4 つの音声スレッドエントリポイントおよび主要 DSP 処理関数の直接呼び出し経路にメモリ確保・Swift ARC・ObjC メッセージ送信・ロック・I/O や未許可外部シンボルが含まれていないことを検証します（既存バイナリを指定する場合は `--binary <path>`、ビルドを省略する場合は `--no-build`、解決ルートと許可外部境界の一覧は `--verbose`）。macOS CI（`build-and-test`）でも自動実行します。
 - **動的ゼロアロケーション検証**: 主要な音声スレッド定常経路（`StereoSTFTPipeline`・`passthroughIOProc`・`SpatialIsolationAudioUnit.internalRenderBlock`・`inputMonitorIOProc`）の実行時ヒープ確保回数が 0 回であることを、`Tests/` 配下のテスト専用 `malloc_logger` 計測ターゲット（`CPhaslitAllocationTracker` / `PhaslitAllocationTracker`）で `mise run test` / `mise run coverage` 実行時に自動検証します（本番 `Sources/` には非公開 API やテスト用フックを含めず、サニタイザがアロケータを置換する `mise run test:asan` / `mise run test:tsan` では自動スキップ）。
 - **単体テスト（`mise run test`）**: Xcode 未インストール（Command Line Tools のみ）＋ Swift 6.4 系環境では Swift Build のツールチェーン選択が非決定的に揺れ、素の `swift test` が `plugin for module 'TestingMacros' not found` で断続的に失敗することがあります。テスト実行時は解決パスを明示する `mise run test` を使用してください。
-- **カバレッジ計測・閾値検証**: `mise run coverage` で `Sources/` 配下の全体・ターゲット別・ファイル別カバレッジを、`mise run coverage:scripts` で `scripts/*.py` のラインカバレッジを集計出力し、最低ラインカバレッジ閾値を検証します（計測のみ行う場合は `--no-threshold`、Swift の `--filter` / `--skip` や Python の `-p` / `-k` 指定時は閾値検証を自動スキップ、Python の未カバー行表示は `--show-missing`）。
+- **カバレッジ計測・閾値検証**: `mise run coverage` で `Sources/` 配下の全体・ターゲット別・ファイル別カバレッジを、`mise run coverage:scripts` で `scripts/` 配下の Python スクリプト（`scripts/*.py`・`scripts/lib/*.py`）のラインカバレッジを集計出力し、最低ラインカバレッジ閾値を検証します（計測のみ行う場合は `--no-threshold`、Swift の `--filter` / `--skip` や Python の `-p` / `-k` 指定時は閾値検証を自動スキップ、Python の未カバー行表示は `--show-missing`）。
 - **サニタイザ検証**: `mise run test:asan`（ASan + C 向け UBSan、`ASAN_OPTIONS=halt_on_error=1`）と `mise run test:tsan`（TSan、`TSAN_OPTIONS=halt_on_error=1`）の 2 軸で全 8 テストターゲットを実行します。通常ビルドと成果物を分離するため `.build/sanitizers/{asan,tsan}` をスクラッチパスに使用し、`--filter` 等の引数はそのまま透過できます（macOS の Swift Build では `--sanitize=undefined` 単独がリンク失敗するため、UBSan ランタイムを同梱する ASan と組み合わせて実行）。
-- **形式プロトコル検証**: `mise run check:formal` は `specs/quint/` 配下の全 Quint 仕様に対して `quint typecheck`・`quint test`・`quint run` を実行します（`--backend=typescript` でオフライン完結・固定シード再現）。対象実装ファイル（`LivePipelineSwapSlot.swift`・`phaslit_atomics.c` 等）や `.qnt` 仕様の変更時は `pre-commit` でも自動実行されます。
+- **形式プロトコル検証**: `mise run check:formal` は `specs/quint/` 配下の全 Quint 仕様に対して `quint typecheck`・`quint test`・`quint run` を実行します（`--backend=typescript` でオフライン完結・固定シード再現）。`.qnt` 仕様・`specs/quint/suites.toml` や `scripts/check-formal.py`・`scripts/lib/formal_suites.py` の変更時は `pre-commit` でも自動実行されます。
 - **網羅的モデル検査（TLC）**: `mise run check:formal-verify`（`scripts/check-formal-verify.py`）は `quint verify --backend=tlc` により全登録仕様の状態空間を網羅探索します。必要な JDK（Temurin 25）と Apalache はタスク固有ツールとして `mise.toml` / `mise.lock` に固定されており、通常の `mise install` には含まれず実行時のみオンデマンド導入されます（一時 `QUINT_HOME` / 作業ディレクトリで隔離実行するため `~/.quint` や `_apalache-out/` を残しません）。PR・`main` push 時の CI（[`.github/workflows/ci-formal-verify.yml`](../.github/workflows/ci-formal-verify.yml)、および手動実行）で常時検証します。ローカルでは日常検証では実行せず、通常の変更確認は軽量の `mise run check:formal` を使用し、`check:formal-verify` は新規仕様追加・状態遷移の大幅変更時のスポット確認として扱います。
 - **ITF トレース自動再生（モデルベーステスト）**: `mise run test:formal-traces`（`scripts/verify-formal-traces.py`）は Quint が `--out-itf` で生成した ITF JSON トレース（`quint test` および `quint run --mbt`）を共有テストサポート（`PhaslitITFTestSupport`）経由で Swift Testing から読み込み、実実装（`LivePipelineSwapBox`・`AudioInputCoordinator`）へ自動再生して状態遷移・不変条件の一致を検証します。通常の `mise run test`（`quint` 未導入環境を含む）は環境変数 `PHASLIT_QUINT_ITF_DIR` 未指定のため外部トレース再生テストを自動スキップし、オフライン単体実行の完結性を維持します。生成・再生を分離する場合は `--traces-dir <dir>` と `--generate-only` / `--replay-only` を併用できます（運用基準は後述の「形式プロトコル検証（Quint）の運用」を参照）。
 - **自動フォーマット・リント修正**: 検査（`mise run lint:swift` / `mise run lint:python` / `mise run lint:dprint`）で指摘が出た場合は、`mise run format:swift`（Swift）、`mise run format:python`（Python / [`ruff.toml`](../ruff.toml) による安全な自動修正・整形）、`mise run format:dprint`（[`dprint.json`](../dprint.json) 対象の Swift・Python 以外）、または `mise run format`（一括）で整形します。
@@ -73,14 +73,14 @@ mise x -- lefthook install
   - **対象外**: 単一スレッドで完結する純粋計算（DSP 数値処理・UI レイアウト等）。過剰適用を避け、通常の単体テスト・ベンチマーク・サニタイザで検証します。
 - **設計先行（Spec-First）フロー**:
   - 新規並行プロトコルや既存プロトコルの状態遷移・不変条件を変更する改修では、実装前に `specs/quint/` の仕様を追加・更新し、`mise run check:formal` で前提と安全不変条件を検証してから実装に着手します。
-  - 新規仕様または対応実装ファイルを追加した際は、`scripts/check-formal.py` の `SPEC_SUITES`（`source_files`）、`scripts/check-formal-verify.py` の `VERIFY_SUITES`、および `lefthook.yml` の `check:formal` `glob` を合わせて更新してください（存在・整合は `check:formal`・`check:formal-verify` および `test:scripts` で機械検証）。
+  - 新規仕様または対応実装ファイルを追加した際は、`specs/quint/suites.toml`（`source_files`・`cases`・必要に応じて `trace`）を合わせて更新してください（スキーマ・ファイル存在・未登録仕様は `check:formal`・`check:formal-verify` および `test:scripts` で機械検証）。
 - **バグ修正時フロー**:
   - すでに Quint でモデル化されている領域で並行バグが発生した場合は、先に Quint 仕様・アクションテスト・再現シナリオを追加してバグの再現および反例検知を確認してから、仕様と実装を修正します。
 - **各モデルの最低品質基準（バグ注入必須）**:
   - 正常モデルに対する安全不変条件の通過とアクションテスト通過だけでなく、意図的バグ注入（ミューテーション）または仮説反証ケース（`expect_violation` 指定）による反例検知を必須とします（`scripts/check-formal.py` で機械検証）。
 - **仕様・実装ドリフトの自動検証（ITF トレース再生）**:
   - `LivePipelineSwapBox`・`AudioInputCoordinator` は `mise run test:formal-traces` により、Quint が生成する ITF JSON トレース（固定シード・`--backend=typescript`）を共有デコーダ（`PhaslitITFTestSupport`）で読み込み、実実装へ再生して状態と不変条件を照合します。各 Swift テスト側には軽量なインライン ITF フィクスチャと意図的乖離検知テストを含め、通常の `mise run test` でもデコーダ・照合ロジックを常時検証します。
-  - macOS CI（`build-and-test`）でも同一ビルドを再利用して `mise run test:formal-traces` を実行します。対象モデルを追加する際は `scripts/verify-formal-traces.py` の `TRACE_TARGETS` と対応する Swift リプレイテストを追加してください。
+  - macOS CI（`build-and-test`）でも同一ビルドを再利用して `mise run test:formal-traces` を実行します。対象モデルを追加する際は `specs/quint/suites.toml` の `[suites.trace]` と対応する Swift リプレイテストを追加してください。
 
 ## `.app` バンドルの生成と起動
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import importlib.util
 import sys
 from pathlib import Path
@@ -11,6 +12,14 @@ if TYPE_CHECKING:
     from types import ModuleType
 
 SCRIPTS_DIR = Path(__file__).resolve().parent.parent
+_SCRIPTS_DIR_STR = str(SCRIPTS_DIR)
+if _SCRIPTS_DIR_STR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR_STR)
+
+
+def load_lib_module(module_name: str) -> ModuleType:
+    """Import a shared helper module under scripts/lib/ via the canonical namespace."""
+    return importlib.import_module(f"lib.{module_name}")
 
 
 def load_script_module(module_name: str, filename: str) -> ModuleType:

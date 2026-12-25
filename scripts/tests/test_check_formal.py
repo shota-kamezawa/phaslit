@@ -381,6 +381,14 @@ class RunnerExecutionTests(unittest.TestCase):
                 self.assertEqual(code, 1)
                 self.assertIn(expected_msg, err.getvalue())
 
+    def test_missing_suites_config_fails_when_suites_not_provided(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            err = io.StringIO()
+            with redirect_stderr(err):
+                code = check_formal.main(["--quint", "/fake/quint"], root_dir=Path(tmp))
+        self.assertEqual(code, 1)
+        self.assertIn("Formal suites config not found", err.getvalue())
+
     def test_real_repository_passes(self) -> None:
         out = io.StringIO()
         err = io.StringIO()

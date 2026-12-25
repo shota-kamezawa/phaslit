@@ -188,7 +188,15 @@ def is_partial_test_run(options: ScriptCoverageOptions) -> bool:
 def discover_script_files(scripts_dir: Path) -> list[Path]:
     if not scripts_dir.is_dir():
         return []
-    return sorted(p for p in scripts_dir.glob("*.py") if p.is_file())
+    discovered: list[Path] = []
+    for path in scripts_dir.rglob("*.py"):
+        if not path.is_file():
+            continue
+        rel_parts = path.relative_to(scripts_dir).parts
+        if "tests" in rel_parts or "__pycache__" in rel_parts:
+            continue
+        discovered.append(path)
+    return sorted(discovered, key=lambda p: p.relative_to(scripts_dir).as_posix())
 
 
 def _is_main_guard(node: ast.If) -> bool:
@@ -435,7 +443,10 @@ def build_coverage_report(
     total_covered = 0
     total_count = 0
 
-    for script_path in sorted(script_files, key=lambda p: p.name):
+    for script_path in sorted(
+        script_files,
+        key=lambda p: os.path.relpath(os.path.realpath(p), root_real).replace(os.sep, "/"),
+    ):
         script_real = os.path.realpath(script_path)
         source = script_path.read_text(encoding="utf-8")
         exec_lines = frozenset(collect_executable_lines(source, script_real))
@@ -604,7 +615,7 @@ def format_github_notice(
     total_covered: int,
     total_count: int,
 ) -> str:
-    file_parts = [f"{Path(f.rel_path).name}: {f.percentage:.1f}%" for f in files]
+    file_parts = [f"{f.rel_path.removeprefix('scripts/')}: {f.percentage:.1f}%" for f in files]
     notice_msg = f"Total: {fmt_metric_md(total_covered, total_count)} lines | " + " | ".join(file_parts)
     return f"::notice title=Python Script Coverage::{notice_msg}"
 

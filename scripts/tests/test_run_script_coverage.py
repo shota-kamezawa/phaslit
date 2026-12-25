@@ -29,8 +29,9 @@ class ThresholdConfigIntegrityTests(unittest.TestCase):
                 self.assertLessEqual(threshold, 100.0)
 
     def test_override_keys_match_existing_scripts(self) -> None:
-        existing_names = {p.name for p in scov.discover_script_files(SCRIPTS_DIR)}
-        existing_rel = {f"scripts/{name}" for name in existing_names}
+        existing_paths = scov.discover_script_files(SCRIPTS_DIR)
+        existing_names = {p.name for p in existing_paths}
+        existing_rel = {f"scripts/{p.relative_to(SCRIPTS_DIR).as_posix()}" for p in existing_paths}
         for key in scov.MIN_FILE_LINE_COVERAGE_OVERRIDES:
             self.assertTrue(
                 key in existing_names or key in existing_rel,
@@ -144,6 +145,25 @@ class LineCollectionTests(unittest.TestCase):
 
     def test_discover_script_files_missing_dir(self) -> None:
         self.assertEqual(scov.discover_script_files(Path("/nonexistent/scripts/dir")), [])
+
+    def test_discover_script_files_includes_lib_and_excludes_tests_and_pycache(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            scripts_dir = Path(tmp) / "scripts"
+            for rel in (
+                "zeta.py",
+                "alpha.py",
+                "lib/shared.py",
+                "lib/__pycache__/shared.cpython-315.py",
+                "tests/test_alpha.py",
+                "__pycache__/alpha.cpython-315.py",
+            ):
+                target = scripts_dir / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text("VALUE = 1\n", encoding="utf-8")
+            (scripts_dir / "nested.py").mkdir()
+
+            found = [p.relative_to(scripts_dir).as_posix() for p in scov.discover_script_files(scripts_dir)]
+            self.assertEqual(found, ["alpha.py", "lib/shared.py", "zeta.py"])
 
 
 class LineTracingTests(unittest.TestCase):
