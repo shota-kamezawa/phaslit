@@ -598,7 +598,7 @@ private final class LifecycleEventRecorder: @unchecked Sendable {
     }
 }
 
-private final class MockCoordinatorLiveSession: AudioPassthroughSession, @unchecked Sendable {
+final class MockCoordinatorLiveSession: AudioPassthroughSession, @unchecked Sendable {
     let outputDevice: AudioOutputDevice
     let latencyMetrics: LiveCaptureLatencyMetrics?
     private let onTeardownEvent: (@Sendable () -> Void)?
@@ -675,7 +675,7 @@ private final class MockCoordinatorLiveSession: AudioPassthroughSession, @unchec
     }
 }
 
-private final class MockCoordinatorLiveBackend: AudioPassthroughBackend, @unchecked Sendable {
+final class MockCoordinatorLiveBackend: AudioPassthroughBackend, @unchecked Sendable {
     private let lock = NSLock()
     private var _dspConfiguration: DSPConfiguration = .standard
     private var _isPitchTransposeEnabled = false

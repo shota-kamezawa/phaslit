@@ -8,6 +8,7 @@ import PhaslitFilePlayback
 final class MockFilePlaybackBackend: AudioFilePlaybackBackend, @unchecked Sendable {
     private let lock = NSLock()
     private var currentState: AudioFilePlaybackState = .idle
+    private var playbackGraphActive = false
     private var position: TimeInterval = 0
     private var rate: Float = AudioFilePlaybackSpeed.defaultRate
     private var transposeEnabled = false
@@ -56,6 +57,13 @@ final class MockFilePlaybackBackend: AudioFilePlaybackBackend, @unchecked Sendab
         lock.lock()
         defer { lock.unlock() }
         return currentState
+    }
+
+    /// Whether an in-memory playback graph is currently retained (matches `AVAudioFilePlaybackBackend`).
+    var hasActivePlaybackGraph: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return playbackGraphActive
     }
 
     var currentTime: TimeInterval {
@@ -126,13 +134,37 @@ final class MockFilePlaybackBackend: AudioFilePlaybackBackend, @unchecked Sendab
     }
 
     func updateDSPConfiguration(_ configuration: DSPConfiguration) throws {
+        guard configuration.supportsPerfectReconstruction else {
+            throw AudioFilePlaybackError.engineSetupFailed(
+                description:
+                    "Invalid DSP configuration (fftSize: \(configuration.fftSize), hopSize: \(configuration.hopSize))"
+            )
+        }
         lock.lock()
         if let error = nextUpdateDSPConfigurationError {
             nextUpdateDSPConfigurationError = nil
+            var stateToEmit: AudioFilePlaybackState?
+            if currentState.isPlaying, let file = currentState.loadedFile {
+                playbackGraphActive = false
+                let stopped = AudioFilePlaybackState.stopped(file: file)
+                currentState = stopped
+                stateToEmit = stopped
+            }
+            let handler = handler
             lock.unlock()
+            if let stateToEmit {
+                handler?(.stateChanged(stateToEmit))
+            }
             throw error
         }
+        guard configuration != currentDSPConfiguration else {
+            lock.unlock()
+            return
+        }
         currentDSPConfiguration = configuration
+        if !currentState.isPlaying {
+            playbackGraphActive = false
+        }
         lock.unlock()
     }
 
@@ -181,6 +213,7 @@ final class MockFilePlaybackBackend: AudioFilePlaybackBackend, @unchecked Sendab
         )
         position = 0
         activeLoopRange = nil
+        playbackGraphActive = false
         currentState = .stopped(file: metadata)
         let handler = handler
         lock.unlock()
@@ -193,13 +226,27 @@ final class MockFilePlaybackBackend: AudioFilePlaybackBackend, @unchecked Sendab
         playCount += 1
         if let error = nextPlayError {
             nextPlayError = nil
+            playbackGraphActive = false
+            var stateToEmit: AudioFilePlaybackState?
+            if let file = currentState.loadedFile {
+                let stopped = AudioFilePlaybackState.stopped(file: file)
+                if currentState != stopped {
+                    currentState = stopped
+                    stateToEmit = stopped
+                }
+            }
+            let handler = handler
             lock.unlock()
+            if let stateToEmit {
+                handler?(.stateChanged(stateToEmit))
+            }
             throw error
         }
         guard let file = currentState.loadedFile else {
             lock.unlock()
             throw AudioFilePlaybackError.noFileLoaded
         }
+        playbackGraphActive = true
         currentState = .playing(file: file, outputDevice: nil)
         let handler = handler
         let lifecycle = onLifecycleEvent
@@ -293,6 +340,7 @@ final class MockFilePlaybackBackend: AudioFilePlaybackBackend, @unchecked Sendab
     func releasePlaybackResources() {
         lock.lock()
         releaseCount += 1
+        playbackGraphActive = false
         let lifecycle = onLifecycleEvent
         guard let file = currentState.loadedFile else {
             lock.unlock()
@@ -317,6 +365,7 @@ final class MockFilePlaybackBackend: AudioFilePlaybackBackend, @unchecked Sendab
     func unloadFile() {
         lock.lock()
         unloadCount += 1
+        playbackGraphActive = false
         position = 0
         activeLoopRange = nil
         let changed = currentState != .idle
