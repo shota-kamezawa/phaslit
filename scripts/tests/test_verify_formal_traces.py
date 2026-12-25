@@ -356,8 +356,10 @@ class RunnerFlowTests(unittest.TestCase):
                 )
             self.assertEqual(code, 0, msg=err.getvalue())
             self.assertIn("mode: generate-only", out.getvalue())
-            generated = list((traces_dir / "LivePipelineSwapBox").glob("*.itf.json"))
-            self.assertGreaterEqual(len(generated), 6)
+            self.assertIn("targets: 2", out.getvalue())
+            for target_name in ("LivePipelineSwapBox", "AudioInputCoordinator"):
+                generated = list((traces_dir / target_name).glob("*.itf.json"))
+                self.assertGreaterEqual(len(generated), 6, msg=f"Missing generated traces for {target_name}")
 
 
 if __name__ == "__main__":

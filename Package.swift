@@ -81,6 +81,10 @@ let package = Package(
             dependencies: ["CPhaslitAllocationTracker"],
             path: "Tests/PhaslitAllocationTracker"
         ),
+        .target(
+            name: "PhaslitITFTestSupport",
+            path: "Tests/PhaslitITFTestSupport"
+        ),
         .testTarget(
             name: "PhaslitDSPTests",
             dependencies: ["PhaslitDSP", "PhaslitAllocationTracker"]
@@ -97,6 +101,7 @@ let package = Package(
                 "PhaslitDSP",
                 "CPhaslitAtomics",
                 "PhaslitAllocationTracker",
+                "PhaslitITFTestSupport",
             ]
         ),
         .testTarget(
@@ -126,6 +131,7 @@ let package = Package(
                 "PhaslitFilePlayback",
                 "PhaslitInputMonitor",
                 "PhaslitDSP",
+                "PhaslitITFTestSupport",
             ]
         ),
         .testTarget(

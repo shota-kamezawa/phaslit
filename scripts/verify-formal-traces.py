@@ -74,6 +74,20 @@ TRACE_TARGETS: tuple[TraceSpecTarget, ...] = (
         ),
         swift_test_filter="LivePipelineSwapITFReplayTests",
     ),
+    TraceSpecTarget(
+        name="AudioInputCoordinator",
+        spec_rel_path="specs/quint/AudioInputCoordinator.qnt",
+        main_module="AudioInputCoordinator",
+        invariants=(
+            "NoSimultaneousIO",
+            "ReleaseBeforeAcquire",
+            "ModeMatchesActiveIO",
+            "FileStateConsistency",
+            "NoResourcesAfterShutdown",
+            "DSPConfigConsistent",
+        ),
+        swift_test_filter="AudioInputCoordinatorITFReplayTests",
+    ),
 )
 
 
