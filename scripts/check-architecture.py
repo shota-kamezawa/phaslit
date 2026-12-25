@@ -122,6 +122,10 @@ TEST_SUPPORT_TARGET_SPECS: dict[str, TestSupportTargetSpec] = {
         path="Tests/PhaslitAllocationTracker",
         allowed_deps=frozenset({"CPhaslitAllocationTracker"}),
     ),
+    "PhaslitITFTestSupport": TestSupportTargetSpec(
+        path="Tests/PhaslitITFTestSupport",
+        allowed_deps=frozenset(),
+    ),
 }
 
 

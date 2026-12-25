@@ -190,6 +190,12 @@ class CheckTargetDependenciesTests(unittest.TestCase):
                 "Tests/PhaslitAllocationTracker",
                 ("CPhaslitAllocationTracker",),
             ),
+            arch.ParsedTarget(
+                "PhaslitITFTestSupport",
+                "target",
+                "Tests/PhaslitITFTestSupport",
+                (),
+            ),
         ]
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -219,14 +225,24 @@ class CheckTargetDependenciesTests(unittest.TestCase):
                 "Tests/PhaslitAllocationTracker",  # missing directory
                 (),
             ),
+            arch.ParsedTarget(
+                "PhaslitDSP",
+                "target",
+                "Sources/Core/PhaslitDSP",
+                ("PhaslitITFTestSupport",),  # production -> test-only
+            ),
         ]
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "Sources/Core/CPhaslitAtomics").mkdir(parents=True, exist_ok=True)
+            (root / "Sources/Core/PhaslitDSP").mkdir(parents=True, exist_ok=True)
             violations, count = arch.check_target_dependencies(tmp, targets)
         joined = "\n".join(violations)
-        self.assertEqual(count, 1)
+        self.assertEqual(count, 2)
         self.assertIn("Production target must not depend on test-only target", joined)
+        self.assertIn(
+            "`PhaslitDSP` -> `PhaslitITFTestSupport`: Production target must not depend on test-only target", joined
+        )
         self.assertIn("must have kind `.target`", joined)
         self.assertIn("Test-only target `CPhaslitAllocationTracker` path does not match convention", joined)
         self.assertIn("Directory for test-only target `CPhaslitAllocationTracker` does not exist", joined)
