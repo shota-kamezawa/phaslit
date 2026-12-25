@@ -238,7 +238,11 @@ package struct InputMonitorRoutingResult: Equatable, Sendable {
     /// Pre-gain peak / RMS / clipping measurement for the selected input channel(s).
     package let levelSnapshot: InputMonitorLevelSnapshot
 
-    package static let empty = InputMonitorRoutingResult(routedFrames: 0, levelSnapshot: .silent)
+    /// Computed rather than stored (`static let`) so real-time IOProc callers never emit a
+    /// `swift_once` lazy-initialization guard.
+    package static var empty: InputMonitorRoutingResult {
+        InputMonitorRoutingResult(routedFrames: 0, levelSnapshot: .silent)
+    }
 
     package init(routedFrames: Int, levelSnapshot: InputMonitorLevelSnapshot) {
         self.routedFrames = max(0, routedFrames)

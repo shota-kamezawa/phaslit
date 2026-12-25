@@ -298,14 +298,19 @@ package struct InputMonitorLevelSnapshot: Equatable, Sendable {
     package static let defaultFloorDecibels: Float = -96.0
 
     /// Silent / unmeasured snapshot.
-    package static let silent = InputMonitorLevelSnapshot(
-        leftPeak: 0,
-        rightPeak: 0,
-        leftRMS: 0,
-        rightRMS: 0,
-        isClipping: false,
-        frameCount: 0
-    )
+    ///
+    /// Computed rather than stored (`static let`) so real-time IOProc callers never emit a
+    /// `swift_once` lazy-initialization guard.
+    package static var silent: InputMonitorLevelSnapshot {
+        InputMonitorLevelSnapshot(
+            leftPeak: 0,
+            rightPeak: 0,
+            leftRMS: 0,
+            rightRMS: 0,
+            isClipping: false,
+            frameCount: 0
+        )
+    }
 
     /// Peak linear amplitude of the left (or mono) input channel over the measured buffer.
     package let leftPeak: Float
