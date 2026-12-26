@@ -73,7 +73,7 @@ void phaslit_atomic_param_store(
 }
 
 bool phaslit_atomic_param_try_load(
-    PhaslitAtomicParamBlock *block,
+    const PhaslitAtomicParamBlock *block,
     uint32_t *w0,
     uint32_t *w1,
     uint32_t *w2,
@@ -150,7 +150,7 @@ void phaslit_triple_buffer_set_active(PhaslitTripleBufferState *tb, bool active)
     atomic_store_explicit(&tb->active, active, memory_order_release);
 }
 
-bool phaslit_triple_buffer_is_active(PhaslitTripleBufferState *tb) {
+bool phaslit_triple_buffer_is_active(const PhaslitTripleBufferState *tb) {
     return atomic_load_explicit(&tb->active, memory_order_acquire);
 }
 
