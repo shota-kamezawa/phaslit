@@ -60,7 +60,7 @@ description: >-
    git rev-parse -q --verify refs/tags/vX.Y.Z || echo "tag not found (OK)"
    gh release view vX.Y.Z 2>/dev/null || echo "release not found (OK)"
    ```
-   本番リリースを実行する前に、必須チェック（`Lint & Security` / `Build & Test` / `Formal Verify`）の最新実行（最大 ID）がすべて `completed` かつ `success` であることを確認する。
+   本番リリースを実行する前に、[`.github/arbitre.yaml`](../../../.github/arbitre.yaml) の `required-checks` に定義された必須チェックの最新実行（最大 ID）がすべて `completed` かつ `success` であることを確認する。
 2. ユーザーの最終承認を得てから、[`docs/release.md`](../../../docs/release.md) の入口コマンドでワークフローを実行する:
    ```bash
    gh workflow run release.yml --ref main -f version=X.Y.Z

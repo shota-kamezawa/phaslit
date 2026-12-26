@@ -426,6 +426,7 @@ class LefthookContractTests(unittest.TestCase):
             '"lefthook.yml"',
             '"dprint.json"',
             '"ruff.toml"',
+            '".github/arbitre.yaml"',
             '".github/actions/**"',
             '".github/workflows/*.yml"',
         ):

@@ -24,11 +24,8 @@ POSITIVE_INT_PATTERN = re.compile(r"^[1-9][0-9]*$")
 SHA256_HEX_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 CHECKSUM_LINE_PATTERN = re.compile(r"^([0-9a-f]{64})\s+\*?(.+)$")
 
-REQUIRED_CI_CHECKS: tuple[str, ...] = (
-    "Lint & Security",
-    "Build & Test",
-    "Formal Verify",
-)
+ARBITRE_CONFIG_REL_PATH = Path(".github") / "arbitre.yaml"
+_MAPPING_ENTRY_PATTERN = re.compile(r"^([A-Za-z0-9_-]+):(.*)$")
 
 USAGE_TEXT = """\
 Usage: python3 scripts/release.py <subcommand> [args...]
@@ -240,11 +237,220 @@ def parse_check_runs_pages(payload: str) -> list[dict[str, object]]:
     return collected
 
 
+def _strip_inline_comment_unquoted(raw: str) -> str:
+    if raw.startswith("#"):
+        return ""
+    for idx, ch in enumerate(raw):
+        if ch == "#" and raw[idx - 1].isspace():
+            return raw[:idx].strip()
+    return raw.strip()
+
+
+def _parse_yaml_mapping_entry(text: str, *, line_no: int, source: Path) -> tuple[str, str]:
+    match = _MAPPING_ENTRY_PATTERN.match(text)
+    if not match:
+        raise ReleaseError(f"Unsupported YAML entry in {source}:{line_no}: expected 'key: value' mapping.")
+    key, raw_rest = match.group(1), match.group(2)
+    if raw_rest and not raw_rest[0].isspace():
+        raise ReleaseError(f"Unsupported YAML entry in {source}:{line_no}: missing space after '{key}:'.")
+    return key, raw_rest.strip()
+
+
+def _parse_yaml_scalar(raw: str, *, line_no: int, source: Path) -> str:
+    text = raw.strip()
+    if not text:
+        raise ReleaseError(f"Empty value in {source}:{line_no}.")
+    if text[0] in ("|", ">", "[", "{", "&", "*"):
+        raise ReleaseError(f"Unsupported YAML syntax in {source}:{line_no}: {text!r}")
+
+    if text[0] == "'":
+        chars: list[str] = []
+        idx = 1
+        while idx < len(text):
+            ch = text[idx]
+            if ch == "'":
+                if idx + 1 < len(text) and text[idx + 1] == "'":
+                    chars.append("'")
+                    idx += 2
+                    continue
+                trailing = text[idx + 1 :].strip()
+                if trailing and not trailing.startswith("#"):
+                    raise ReleaseError(f"Unexpected trailing text after quoted value in {source}:{line_no}.")
+                value = "".join(chars)
+                if not value.strip():
+                    raise ReleaseError(f"Empty or whitespace-only check name in {source}:{line_no}.")
+                return value
+            chars.append(ch)
+            idx += 1
+        raise ReleaseError(f"Unterminated single-quoted value in {source}:{line_no}.")
+
+    if text[0] == '"':
+        chars = []
+        idx = 1
+        while idx < len(text):
+            ch = text[idx]
+            if ch == "\\":
+                if idx + 1 >= len(text):
+                    raise ReleaseError(f"Unterminated escape sequence in {source}:{line_no}.")
+                escaped = text[idx + 1]
+                if escaped not in ('"', "\\"):
+                    raise ReleaseError(f"Unsupported escape sequence '\\{escaped}' in {source}:{line_no}.")
+                chars.append(escaped)
+                idx += 2
+                continue
+            if ch == '"':
+                trailing = text[idx + 1 :].strip()
+                if trailing and not trailing.startswith("#"):
+                    raise ReleaseError(f"Unexpected trailing text after quoted value in {source}:{line_no}.")
+                value = "".join(chars)
+                if not value.strip():
+                    raise ReleaseError(f"Empty or whitespace-only check name in {source}:{line_no}.")
+                return value
+            chars.append(ch)
+            idx += 1
+        raise ReleaseError(f"Unterminated double-quoted value in {source}:{line_no}.")
+
+    value = _strip_inline_comment_unquoted(text)
+    if not value:
+        raise ReleaseError(f"Empty or comment-only check name in {source}:{line_no}.")
+    return value
+
+
+def parse_required_ci_checks(content: str, *, source: Path) -> tuple[str, ...]:
+    checks: list[str] = []
+    seen: set[str] = set()
+    section_found = False
+    in_section = False
+    item_indent: int | None = None
+    prop_indent: int | None = None
+    in_item = False
+    current_name: str | None = None
+    current_start_line = 0
+
+    def finalize_item() -> None:
+        nonlocal in_item, current_name
+        if not in_item:
+            return
+        if current_name is None:
+            raise ReleaseError(f"Missing 'name' in required-checks entry starting at {source}:{current_start_line}.")
+        if current_name in seen:
+            raise ReleaseError(f"Duplicate check name '{current_name}' in {source}:{current_start_line}.")
+        seen.add(current_name)
+        checks.append(current_name)
+        in_item = False
+        current_name = None
+
+    def check_section_header(stripped: str, line_no: int) -> bool:
+        nonlocal section_found
+        match = _MAPPING_ENTRY_PATTERN.match(stripped)
+        if not match or match.group(1) != "required-checks":
+            return False
+        raw_rest = match.group(2)
+        if raw_rest and not raw_rest[0].isspace():
+            return False
+        if section_found:
+            raise ReleaseError(f"Duplicate 'required-checks' section in {source}:{line_no}.")
+        if _strip_inline_comment_unquoted(raw_rest.strip()):
+            raise ReleaseError(f"'required-checks' in {source}:{line_no} must be a block sequence.")
+        section_found = True
+        return True
+
+    for line_no, line in enumerate(content.splitlines(), start=1):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        leading = line[: len(line) - len(line.lstrip())]
+        indent = len(leading)
+
+        if not in_section:
+            if indent == 0 and check_section_header(stripped, line_no):
+                in_section = True
+            continue
+
+        if "\t" in leading:
+            raise ReleaseError(f"Tab indentation is not supported in {source}:{line_no}.")
+
+        is_seq_item = stripped == "-" or stripped.startswith("- ")
+        if indent == 0 and not is_seq_item:
+            finalize_item()
+            in_section = False
+            check_section_header(stripped, line_no)
+            continue
+
+        if item_indent is None:
+            if not is_seq_item:
+                raise ReleaseError(f"Expected sequence item under 'required-checks' in {source}:{line_no}.")
+            item_indent = indent
+
+        if indent < item_indent:
+            raise ReleaseError(f"Invalid indentation under 'required-checks' in {source}:{line_no}.")
+
+        if indent == item_indent:
+            if not is_seq_item:
+                raise ReleaseError(f"Expected sequence item under 'required-checks' in {source}:{line_no}.")
+            finalize_item()
+            in_item = True
+            current_start_line = line_no
+            prop_indent = None
+            after_dash = line[item_indent + 1 :]
+            after_dash_stripped = after_dash.strip()
+            if not after_dash_stripped or after_dash_stripped.startswith("#"):
+                continue
+            prop_indent = item_indent + 1 + (len(after_dash) - len(after_dash.lstrip(" ")))
+            key, rest = _parse_yaml_mapping_entry(after_dash_stripped, line_no=line_no, source=source)
+            if key == "name":
+                current_name = _parse_yaml_scalar(rest, line_no=line_no, source=source)
+            continue
+
+        if prop_indent is None:
+            prop_indent = indent
+        if indent < prop_indent:
+            raise ReleaseError(f"Invalid indentation in required-checks entry at {source}:{line_no}.")
+        if indent == prop_indent:
+            key, rest = _parse_yaml_mapping_entry(stripped, line_no=line_no, source=source)
+            if key == "name":
+                if current_name is not None:
+                    raise ReleaseError(f"Duplicate 'name' key in required-checks entry at {source}:{line_no}.")
+                current_name = _parse_yaml_scalar(rest, line_no=line_no, source=source)
+
+    finalize_item()
+    if not section_found:
+        raise ReleaseError(f"Missing 'required-checks' section in {source}.")
+    if not checks:
+        raise ReleaseError(f"'required-checks' section is empty in {source}.")
+    return tuple(checks)
+
+
+def load_required_ci_checks(root_dir: Path) -> tuple[str, ...]:
+    config_path = root_dir / ARBITRE_CONFIG_REL_PATH
+    if not config_path.is_file():
+        raise ReleaseError(f"arbitre configuration not found: {config_path}")
+    try:
+        content = config_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ReleaseError(f"Failed to read arbitre configuration ({config_path}): {exc}") from exc
+    return parse_required_ci_checks(content, source=config_path)
+
+
+def _validate_required_checks(required_checks: Sequence[str]) -> tuple[str, ...]:
+    if not required_checks:
+        raise ReleaseError("Required CI checks list must not be empty.")
+    validated: list[str] = []
+    seen: set[str] = set()
+    for check_name in required_checks:
+        if check_name in seen:
+            raise ReleaseError(f"Duplicate required CI check name: '{check_name}'.")
+        seen.add(check_name)
+        validated.append(check_name)
+    return tuple(validated)
+
+
 def evaluate_required_ci_checks(
     check_runs: Sequence[Mapping[str, object]],
-    required_checks: Sequence[str] = REQUIRED_CI_CHECKS,
+    required_checks: Sequence[str],
 ) -> dict[str, int]:
-    required_set = set(required_checks)
+    validated_checks = _validate_required_checks(required_checks)
+    required_set = set(validated_checks)
     latest_by_name: dict[str, tuple[int, Mapping[str, object]]] = {}
 
     for run in check_runs:
@@ -260,7 +466,7 @@ def evaluate_required_ci_checks(
 
     verified_ids: dict[str, int] = {}
     failures: list[str] = []
-    for check_name in required_checks:
+    for check_name in validated_checks:
         entry = latest_by_name.get(check_name)
         if entry is None:
             failures.append(f"{check_name}: missing")
@@ -283,8 +489,9 @@ def verify_required_ci_checks(
     target_repo: str,
     target_sha: str,
     runner: Callable[..., subprocess.CompletedProcess[str]],
-    required_checks: Sequence[str] = REQUIRED_CI_CHECKS,
+    required_checks: Sequence[str],
 ) -> dict[str, int]:
+    validated_checks = _validate_required_checks(required_checks)
     endpoint = f"repos/{target_repo}/commits/{target_sha}/check-runs?per_page=100"
     api_res = runner(
         ["gh", "api", "--paginate", "--slurp", endpoint],
@@ -299,7 +506,7 @@ def verify_required_ci_checks(
         )
 
     check_runs = parse_check_runs_pages(api_res.stdout)
-    return evaluate_required_ci_checks(check_runs, required_checks)
+    return evaluate_required_ci_checks(check_runs, validated_checks)
 
 
 def cmd_verify_version(args: Sequence[str], root_dir: Path) -> int:
@@ -347,8 +554,10 @@ def cmd_preflight(
     if tag_check.returncode == 0:
         raise ReleaseError(f"Tag {tag} already exists.")
 
+    required_checks = load_required_ci_checks(root_dir)
+
     if dry_run == "true":
-        print("SKIP: required CI checks skipped for dry_run=true")
+        print(f"SKIP: required CI checks skipped for dry_run=true (configured: {len(required_checks)})")
     else:
         target_repo = _require_env(env, "TARGET_REPO")
         target_sha = _require_env(env, "TARGET_SHA")
@@ -356,6 +565,7 @@ def cmd_preflight(
             target_repo=target_repo,
             target_sha=target_sha,
             runner=runner,
+            required_checks=required_checks,
         )
         summary = ", ".join(f"{name}=#{run_id}" for name, run_id in verified_checks.items())
         print(f"OK: required CI checks passed for {target_repo}@{target_sha} ({summary})")
