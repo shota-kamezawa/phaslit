@@ -1,5 +1,6 @@
 import CoreAudio
 import Foundation
+import PhaslitConcurrencyTestSupport
 import PhaslitCoreAudioHAL
 import PhaslitDSP
 import Testing
@@ -1574,6 +1575,8 @@ struct ProcessTapAudioEngineTests {
             let allowWorkerStartFinish = DispatchSemaphore(value: 0)
             let stopStarted = DispatchSemaphore(value: 0)
             let stopFinished = DispatchSemaphore(value: 0)
+            let threads = ManagedTestThreadGroup()
+            defer { threads.waitAllOrFail() }
 
             backend.onStartSession = { attempt in
                 if attempt == 2 {
@@ -1591,18 +1594,21 @@ struct ProcessTapAudioEngineTests {
             monitorFactory.monitors[0].emit(.defaultOutputDeviceChanged)
             #expect(workerStartEntered.wait(timeout: .now() + 2.0) == .success)
 
-            Thread.detachNewThread {
-                stopStarted.signal()
-                engine.stop()
-                events.withLock { $0.append("stopReturned") }
-                stopFinished.signal()
-            }
+            threads.spawn(
+                onComplete: { stopFinished.signal() },
+                body: {
+                    stopStarted.signal()
+                    engine.stop()
+                    events.withLock { $0.append("stopReturned") }
+                }
+            )
 
             #expect(stopStarted.wait(timeout: .now() + 2.0) == .success)
             #expect(stopFinished.wait(timeout: .now() + 0.05) == .timedOut)
 
             allowWorkerStartFinish.signal()
             #expect(stopFinished.wait(timeout: .now() + 2.0) == .success)
+            #expect(threads.waitAll())
 
             #expect(engine.state == .stopped)
             #expect(backend.createdSessions.count == 2)
@@ -1635,6 +1641,8 @@ struct ProcessTapAudioEngineTests {
             let startStarted = DispatchSemaphore(value: 0)
             let startFinished = DispatchSemaphore(value: 0)
             let startError = LockedBox<(any Error)?>(nil)
+            let threads = ManagedTestThreadGroup()
+            defer { threads.waitAllOrFail() }
 
             backend.onStartSession = { attempt in
                 if attempt == 2 {
@@ -1654,21 +1662,24 @@ struct ProcessTapAudioEngineTests {
             monitorFactory.monitors[0].emit(.defaultOutputDeviceChanged)
             #expect(workerStartEntered.wait(timeout: .now() + 2.0) == .success)
 
-            Thread.detachNewThread {
-                startStarted.signal()
-                do {
-                    _ = try engine.start(source: .systemAudio)
-                } catch {
-                    startError.value = error
+            threads.spawn(
+                onComplete: { startFinished.signal() },
+                body: {
+                    startStarted.signal()
+                    do {
+                        _ = try engine.start(source: .systemAudio)
+                    } catch {
+                        startError.value = error
+                    }
                 }
-                startFinished.signal()
-            }
+            )
 
             #expect(startStarted.wait(timeout: .now() + 2.0) == .success)
             #expect(startFinished.wait(timeout: .now() + 0.05) == .timedOut)
 
             allowWorkerStartFinish.signal()
             #expect(startFinished.wait(timeout: .now() + 2.0) == .success)
+            #expect(threads.waitAll())
 
             #expect(startError.value == nil)
             #expect(engine.state == .running(source: .systemAudio, outputDevice: headphones))
@@ -1704,6 +1715,8 @@ struct ProcessTapAudioEngineTests {
         let disconnectFinished = DispatchSemaphore(value: 0)
         let stopStarted = DispatchSemaphore(value: 0)
         let stopFinished = DispatchSemaphore(value: 0)
+        let threads = ManagedTestThreadGroup()
+        defer { threads.waitAllOrFail() }
 
         backend.onTeardownAndDetachReusableTap = {
             teardownEntered.signal()
@@ -1717,19 +1730,23 @@ struct ProcessTapAudioEngineTests {
 
         try engine.start(source: .systemAudio)
         backend.outputDevice = speakers
-        Thread.detachNewThread {
-            monitorFactory.monitors[0].emit(.outputDeviceDisconnected(deviceID: 20))
-            disconnectFinished.signal()
-        }
+        threads.spawn(
+            onComplete: { disconnectFinished.signal() },
+            body: {
+                monitorFactory.monitors[0].emit(.outputDeviceDisconnected(deviceID: 20))
+            }
+        )
 
         #expect(teardownEntered.wait(timeout: .now() + 2.0) == .success)
 
-        Thread.detachNewThread {
-            stopStarted.signal()
-            engine.stop()
-            events.withLock { $0.append("stopReturned") }
-            stopFinished.signal()
-        }
+        threads.spawn(
+            onComplete: { stopFinished.signal() },
+            body: {
+                stopStarted.signal()
+                engine.stop()
+                events.withLock { $0.append("stopReturned") }
+            }
+        )
 
         #expect(stopStarted.wait(timeout: .now() + 2.0) == .success)
         #expect(stopFinished.wait(timeout: .now() + 0.05) == .timedOut)
@@ -1737,6 +1754,7 @@ struct ProcessTapAudioEngineTests {
         allowTeardownFinish.signal()
         #expect(stopFinished.wait(timeout: .now() + 2.0) == .success)
         #expect(disconnectFinished.wait(timeout: .now() + 2.0) == .success)
+        #expect(threads.waitAll())
 
         #expect(engine.state == .stopped)
         #expect(backend.createdSessions.count == 1)
@@ -1766,16 +1784,21 @@ struct ProcessTapAudioEngineTests {
 
         let startFinished = DispatchSemaphore(value: 0)
         let startError = LockedBox<(any Error)?>(nil)
-        Thread.detachNewThread {
-            do {
-                _ = try engine.start(source: .systemAudio)
-            } catch {
-                startError.value = error
+        let threads = ManagedTestThreadGroup()
+        defer { threads.waitAllOrFail() }
+        threads.spawn(
+            onComplete: { startFinished.signal() },
+            body: {
+                do {
+                    _ = try engine.start(source: .systemAudio)
+                } catch {
+                    startError.value = error
+                }
             }
-            startFinished.signal()
-        }
+        )
 
         #expect(startFinished.wait(timeout: .now() + 2.0) == .success)
+        #expect(threads.waitAll())
         #expect(startError.value == nil)
         #expect(didTriggerReentrantStop.value)
         #expect(engine.state == .stopped)

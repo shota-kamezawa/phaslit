@@ -58,6 +58,7 @@ class ParseArgsTests(unittest.TestCase):
         self.assertIsNone(opts.traces_dir)
         self.assertFalse(opts.generate_only)
         self.assertFalse(opts.replay_only)
+        self.assertEqual(opts.replay_iterations, verify_traces.DEFAULT_REPLAY_ITERATIONS)
         self.assertFalse(opts.skip_build)
 
     def test_parses_all_options_in_both_forms(self) -> None:
@@ -95,6 +96,7 @@ class ParseArgsTests(unittest.TestCase):
                 "--max-steps=30",
                 "--traces-dir=/path/to/out",
                 "--replay-only",
+                "--replay-iterations=4",
                 "--skip-build",
             ]
         )
@@ -106,11 +108,13 @@ class ParseArgsTests(unittest.TestCase):
         self.assertEqual(opts2.traces_dir, Path("/path/to/out"))
         self.assertFalse(opts2.generate_only)
         self.assertTrue(opts2.replay_only)
+        self.assertEqual(opts2.replay_iterations, 4)
         self.assertTrue(opts2.skip_build)
 
-        opts3 = verify_traces.parse_args(["--skip-build"])
+        opts3 = verify_traces.parse_args(["--skip-build", "--replay-iterations", "3"])
         self.assertFalse(opts3.generate_only)
         self.assertFalse(opts3.replay_only)
+        self.assertEqual(opts3.replay_iterations, 3)
         self.assertTrue(opts3.skip_build)
 
     def test_help_exits_zero(self) -> None:
@@ -134,6 +138,9 @@ class ParseArgsTests(unittest.TestCase):
             ["--replay-only"],
             ["--generate-only", "--replay-only", "--traces-dir", "/path/to/itf"],
             ["--traces-dir", "/path/to/itf", "--generate-only", "--skip-build"],
+            ["--traces-dir", "/path/to/itf", "--generate-only", "--replay-iterations", "2"],
+            ["--replay-iterations", "0"],
+            ["--replay-iterations", "abc"],
             ["--n-traces", "10", "--max-samples", "5"],
         ]
         for argv in invalid_argvs:
@@ -208,7 +215,7 @@ class RunnerFlowTests(unittest.TestCase):
                 )
 
         self.assertEqual(code, 0, msg=err.getvalue())
-        self.assertIn("mode: generate+replay, targets: 1, traces: 4, seed: 0x123", out.getvalue())
+        self.assertIn("mode: generate+replay, targets: 1, traces: 4, iterations: 1, seed: 0x123", out.getvalue())
         self.assertEqual(len(recorded), 3)
         self.assertIn("--backend=typescript", recorded[0][0])
         self.assertIn("--mbt", recorded[1][0])
@@ -382,6 +389,43 @@ class RunnerFlowTests(unittest.TestCase):
                     )
                 self.assertEqual(code, 1)
                 self.assertIn(expected_msg, err.getvalue())
+
+    def test_replay_iterations_generates_once_and_skips_build_on_subsequent_passes(self) -> None:
+        quint_calls: list[list[str]] = []
+        replay_calls: list[list[str]] = []
+
+        def fake_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            if cmd[0] == "/usr/bin/quint":
+                quint_calls.append(cmd)
+                if cmd[1] == "test":
+                    _write_fake_trace_from_cmd(cmd, 1)
+                    return subprocess.CompletedProcess(cmd, 0, stdout="  1 passing (5ms)\n", stderr="")
+                _write_fake_trace_from_cmd(cmd, 2)
+                return subprocess.CompletedProcess(cmd, 0, stdout="[ok] No violation found (10ms).\n", stderr="")
+            replay_calls.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, stdout="ok", stderr="")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _create_spec_file(root)
+            out = io.StringIO()
+            with redirect_stdout(out):
+                code = verify_traces.main(
+                    ["--n-traces", "2", "--replay-iterations", "3"],
+                    root_dir=root,
+                    targets=_make_fake_target(),
+                    environ={"PATH": "/usr/bin"},
+                    runner=fake_runner,
+                    which=lambda _name: "/usr/bin/quint",
+                )
+
+        self.assertEqual(code, 0)
+        self.assertEqual(len(quint_calls), 2)
+        self.assertEqual(len(replay_calls), 3)
+        self.assertNotIn("--skip-build", replay_calls[0])
+        self.assertIn("--skip-build", replay_calls[1])
+        self.assertIn("--skip-build", replay_calls[2])
+        self.assertIn("mode: generate+replay, targets: 1, traces: 3, iterations: 3", out.getvalue())
 
     def test_replay_only_empty_directory_fails(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

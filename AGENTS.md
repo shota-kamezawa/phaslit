@@ -40,6 +40,7 @@
 
 - **形骸化テストの禁止**: アサーション（`#expect` / `#require` / `Issue.record`）を持たない `@Test`、`#expect(true)` / `#expect(false)`（失敗経路は `Issue.record`）、および埋め込み値・差異検証を伴わない `errorDescription?.isEmpty == false` 単独チェックを追加しない。
 - **対象モジュール・実行条件の明示**: `@Test` を含むファイルは対応する本番モジュールを `import` し、`ProcessInfo.processInfo.environment[...]` を参照するテストは `.enabled(if:)` / `.disabled(if:)` で通常テストから分離する。
+- **並行テストのスレッド管理**: テスト内で生の `Thread`・`DispatchQueue.global().async` を直接起動せず、`PhaslitConcurrencyTestSupport` の `ManagedTestThreadGroup` 経由でクロージャ解放と終了同期を行う。
 
 ## 7. 形式検証ガードレール（Quint）
 

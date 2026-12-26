@@ -1,6 +1,7 @@
 import CPhaslitAtomics
 import CoreAudio
 import Foundation
+import PhaslitConcurrencyTestSupport
 import PhaslitCoreAudioHAL
 import PhaslitDSP
 import Testing
@@ -435,10 +436,14 @@ struct LivePipelineSwapTests {
 
         let runner = AudioPollRunner(swapBox: swapBox)
         let done = DispatchSemaphore(value: 0)
-        DispatchQueue.global(qos: .userInteractive).async {
-            runner.run()
-            done.signal()
-        }
+        let threads = ManagedTestThreadGroup()
+        defer { threads.waitAllOrFail() }
+        threads.spawn(
+            onComplete: { done.signal() },
+            body: {
+                runner.run()
+            }
+        )
 
         for iteration in 0..<24 {
             let config: DSPConfiguration = iteration.isMultiple(of: 2) ? .lowLatency : .standard
@@ -451,6 +456,7 @@ struct LivePipelineSwapTests {
 
         runner.requestStop()
         #expect(done.wait(timeout: .now() + 5.0) == .success)
+        #expect(threads.waitAll())
 
         // Once the simulated audio thread has exited, release all remaining pipelines.
         swapBox.releaseAllAfterAudioStopped()
