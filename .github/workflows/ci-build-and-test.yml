@@ -57,7 +57,7 @@ jobs:
         run: mise run --skip-tools coverage
 
       - name: Replay Quint ITF traces against Swift implementation
-        run: mise run --skip-tools test:formal-traces -- --skip-build
+        run: mise run --skip-tools test:formal-traces -- --skip-build --replay-iterations 5
 
       - name: Verify release .app bundle build
         run: mise run --skip-tools build:app release

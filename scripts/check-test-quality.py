@@ -27,16 +27,23 @@ ERROR_DESC_BINDING_PATTERN = re.compile(r"\blet\s+([A-Za-z_]\w*)\s*=\s*[^\n]*\be
 STRONG_ERROR_CHECK_PATTERN = re.compile(
     r"\.contains\s*\(|Set\s*\(|errorDescription\s*(?:==|!=)\s*(?!nil\b)|errorDescription\?\.(?!isEmpty\b)"
 )
+CONCURRENCY_SUPPORT_PREFIX = "Tests/PhaslitConcurrencyTestSupport/"
+RAW_THREAD_LAUNCH_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\bThread\.detachNewThread\s*(?:\(|\{)"),
+    re.compile(r"(?<!\.)\bThread\s*(?:\(|\{)"),
+    re.compile(r"\bDispatchQueue\.global\s*\([^)]*\)\s*\.async(?:After)?\b"),
+)
 
 USAGE_TEXT = """\
 Usage: python3 scripts/check-test-quality.py [paths...]
 
 Static Swift test quality checks for Phaslit under Tests/:
-  1. assertion-free-test        Forbids @Test functions without #expect / #require / Issue.record.
-  2. tautological-expect        Forbids #expect(true) and #expect(false) (use Issue.record instead).
-  3. missing-target-import      Requires importing the corresponding production target in @Test files.
-  4. unconditioned-env-test     Requires .enabled(if:) / .disabled(if:) on env-var-driven @Test functions.
+  1. assertion-free-test         Forbids @Test functions without #expect / #require / Issue.record.
+  2. tautological-expect         Forbids #expect(true) and #expect(false) (use Issue.record instead).
+  3. missing-target-import       Requires importing the corresponding production target in @Test files.
+  4. unconditioned-env-test      Requires .enabled(if:) / .disabled(if:) on env-var-driven @Test functions.
   5. weak-error-description-only Forbids errorDescription?.isEmpty == false without substantive content checks.
+  6. raw-test-thread             Forbids direct Thread / DispatchQueue.global().async launches in tests.
 
 Options:
   -h, --help  Show this help message.
@@ -439,6 +446,31 @@ def check_swift_source(rel_path: str, source: str) -> tuple[list[TestQualityViol
                     message=(
                         f"@Test '{test_fn.name}' only checks that errorDescription is non-empty. "
                         "Also verify embedded values or case differences (.contains / Set / == / !=)."
+                    ),
+                )
+            )
+
+    # Rule 6: forbid direct Thread / DispatchQueue.global().async launches outside the concurrency support target
+    if not rel_path.startswith(CONCURRENCY_SUPPORT_PREFIX):
+        matches: list[tuple[int, str]] = []
+        seen_spans: set[tuple[int, int]] = set()
+        for pattern in RAW_THREAD_LAUNCH_PATTERNS:
+            for match in pattern.finditer(masked):
+                span = match.span()
+                if span in seen_spans:
+                    continue
+                seen_spans.add(span)
+                matches.append((match.start(), match.group(0).strip()))
+        for start, matched_text in sorted(matches, key=lambda item: item[0]):
+            violations.append(
+                TestQualityViolation(
+                    path=rel_path,
+                    line=_line_number(masked, start),
+                    rule="raw-test-thread",
+                    message=(
+                        f"Direct background thread/queue launch ('{matched_text}') is forbidden in tests; "
+                        "use ManagedTestThreadGroup from PhaslitConcurrencyTestSupport "
+                        "to guarantee closure release and thread join."
                     ),
                 )
             )

@@ -340,6 +340,74 @@ struct EdgeTests {
         self.assertIsNone(ctq.expected_production_module("Tests/Other/File.swift"))
         self.assertEqual(ctq.expected_production_module("Tests/PhaslitAppTests/A.swift"), "PhaslitApp")
 
+    def test_detects_raw_test_thread_and_global_async_launches(self) -> None:
+        source = """\
+import Foundation
+import PhaslitDSP
+import Testing
+
+struct ThreadTests {
+    @Test("raw launches")
+    func rawLaunches() {
+        Thread.detachNewThread { }
+        Thread { }.start()
+        let t = Thread(block: {})
+        t.start()
+        DispatchQueue.global().async { }
+        DispatchQueue.global(qos: .userInteractive).asyncAfter(deadline: .now()) { }
+        #expect(true == true)
+    }
+}
+"""
+        violations, _ = ctq.check_swift_source("Tests/PhaslitDSPTests/ThreadTests.swift", source)
+        self.assertEqual(
+            [v.rule for v in violations],
+            [
+                "raw-test-thread",
+                "raw-test-thread",
+                "raw-test-thread",
+                "raw-test-thread",
+                "raw-test-thread",
+            ],
+        )
+        self.assertEqual([v.line for v in violations], [8, 9, 10, 12, 13])
+
+    def test_ignores_safe_thread_references_comments_strings_and_support_target(self) -> None:
+        source = """\
+import Foundation
+import PhaslitDSP
+import Testing
+
+struct SafeThreadTests {
+    @Test("safe usages")
+    func safeUsages() {
+        // Thread.detachNewThread { }
+        let msg = "DispatchQueue.global().async { }"
+        _ = msg
+        _ = Thread.current
+        Thread.sleep(forTimeInterval: 0.001)
+        let queue = DispatchQueue(label: "test.serial")
+        queue.sync {}
+        #expect(Thread.isMainThread == Thread.isMainThread)
+    }
+}
+"""
+        violations, _ = ctq.check_swift_source("Tests/PhaslitDSPTests/SafeThreadTests.swift", source)
+        self.assertEqual(violations, [])
+
+        support_source = """\
+import Foundation
+func spawn() {
+    let t = Thread { }
+    t.start()
+}
+"""
+        support_violations, _ = ctq.check_swift_source(
+            "Tests/PhaslitConcurrencyTestSupport/ManagedTestThreadGroup.swift",
+            support_source,
+        )
+        self.assertEqual(support_violations, [])
+
 
 class MainAndArgsTests(unittest.TestCase):
     def test_help_exits_zero(self) -> None:
