@@ -196,6 +196,12 @@ class CheckTargetDependenciesTests(unittest.TestCase):
                 "Tests/PhaslitITFTestSupport",
                 (),
             ),
+            arch.ParsedTarget(
+                "PhaslitConcurrencyTestSupport",
+                "target",
+                "Tests/PhaslitConcurrencyTestSupport",
+                (),
+            ),
         ]
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -229,7 +235,7 @@ class CheckTargetDependenciesTests(unittest.TestCase):
                 "PhaslitDSP",
                 "target",
                 "Sources/Core/PhaslitDSP",
-                ("PhaslitITFTestSupport",),  # production -> test-only
+                ("PhaslitITFTestSupport", "PhaslitConcurrencyTestSupport"),  # production -> test-only
             ),
         ]
         with tempfile.TemporaryDirectory() as tmp:
@@ -242,6 +248,10 @@ class CheckTargetDependenciesTests(unittest.TestCase):
         self.assertIn("Production target must not depend on test-only target", joined)
         self.assertIn(
             "`PhaslitDSP` -> `PhaslitITFTestSupport`: Production target must not depend on test-only target", joined
+        )
+        self.assertIn(
+            "`PhaslitDSP` -> `PhaslitConcurrencyTestSupport`: Production target must not depend on test-only target",
+            joined,
         )
         self.assertIn("must have kind `.target`", joined)
         self.assertIn("Test-only target `CPhaslitAllocationTracker` path does not match convention", joined)

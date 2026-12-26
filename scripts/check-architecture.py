@@ -126,6 +126,10 @@ TEST_SUPPORT_TARGET_SPECS: dict[str, TestSupportTargetSpec] = {
         path="Tests/PhaslitITFTestSupport",
         allowed_deps=frozenset(),
     ),
+    "PhaslitConcurrencyTestSupport": TestSupportTargetSpec(
+        path="Tests/PhaslitConcurrencyTestSupport",
+        allowed_deps=frozenset(),
+    ),
 }
 
 

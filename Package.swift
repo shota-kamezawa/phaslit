@@ -85,9 +85,17 @@ let package = Package(
             name: "PhaslitITFTestSupport",
             path: "Tests/PhaslitITFTestSupport"
         ),
+        .target(
+            name: "PhaslitConcurrencyTestSupport",
+            path: "Tests/PhaslitConcurrencyTestSupport"
+        ),
+        .testTarget(
+            name: "PhaslitConcurrencyTestSupportTests",
+            dependencies: ["PhaslitConcurrencyTestSupport"]
+        ),
         .testTarget(
             name: "PhaslitDSPTests",
-            dependencies: ["PhaslitDSP", "PhaslitAllocationTracker"]
+            dependencies: ["PhaslitDSP", "PhaslitAllocationTracker", "PhaslitConcurrencyTestSupport"]
         ),
         .testTarget(
             name: "PhaslitCoreAudioHALTests",
@@ -102,6 +110,7 @@ let package = Package(
                 "CPhaslitAtomics",
                 "PhaslitAllocationTracker",
                 "PhaslitITFTestSupport",
+                "PhaslitConcurrencyTestSupport",
             ]
         ),
         .testTarget(
@@ -132,6 +141,7 @@ let package = Package(
                 "PhaslitInputMonitor",
                 "PhaslitDSP",
                 "PhaslitITFTestSupport",
+                "PhaslitConcurrencyTestSupport",
             ]
         ),
         .testTarget(

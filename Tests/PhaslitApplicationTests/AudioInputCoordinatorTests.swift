@@ -1,5 +1,6 @@
 import CoreAudio
 import Foundation
+import PhaslitConcurrencyTestSupport
 import PhaslitCoreAudioHAL
 import PhaslitDSP
 import PhaslitFilePlayback
@@ -423,6 +424,8 @@ struct AudioInputCoordinatorTests {
             let playStarted = DispatchSemaphore(value: 0)
             let playFinished = DispatchSemaphore(value: 0)
             let playError = LockedErrorBox()
+            let threads = ManagedTestThreadGroup()
+            defer { threads.waitAllOrFail() }
 
             liveBackend.onLifecycleEvent = { events.append($0) }
             liveBackend.onProducerActiveChanged = { producerTracker.update(delta: $0) }
@@ -462,21 +465,24 @@ struct AudioInputCoordinatorTests {
             monitorFactory.monitors[0].emit(.defaultOutputDeviceChanged)
             #expect(workerStartEntered.wait(timeout: .now() + 2.0) == .success)
 
-            Thread.detachNewThread {
-                playStarted.signal()
-                do {
-                    try coordinator.playFile()
-                } catch {
-                    playError.set(error)
+            threads.spawn(
+                onComplete: { playFinished.signal() },
+                body: {
+                    playStarted.signal()
+                    do {
+                        try coordinator.playFile()
+                    } catch {
+                        playError.set(error)
+                    }
                 }
-                playFinished.signal()
-            }
+            )
 
             #expect(playStarted.wait(timeout: .now() + 2.0) == .success)
             #expect(playFinished.wait(timeout: .now() + 0.05) == .timedOut)
 
             allowWorkerStartFinish.signal()
             #expect(playFinished.wait(timeout: .now() + 2.0) == .success)
+            #expect(threads.waitAll())
 
             #expect(playError.value == nil)
             #expect(coordinator.mode == .filePlayback)
