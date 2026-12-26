@@ -44,7 +44,7 @@ void phaslit_atomic_param_store(
 );
 
 bool phaslit_atomic_param_try_load(
-    PhaslitAtomicParamBlock *block,
+    const PhaslitAtomicParamBlock *block,
     uint32_t *w0,
     uint32_t *w1,
     uint32_t *w2,
@@ -81,7 +81,7 @@ uint32_t phaslit_triple_buffer_read_index(const PhaslitTripleBufferState *tb);
 
 void phaslit_triple_buffer_set_active(PhaslitTripleBufferState *tb, bool active);
 
-bool phaslit_triple_buffer_is_active(PhaslitTripleBufferState *tb);
+bool phaslit_triple_buffer_is_active(const PhaslitTripleBufferState *tb);
 
 /// Monotonic generation counter used to request a DSP pipeline reset on the real-time thread.
 ///

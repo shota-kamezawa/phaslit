@@ -13,6 +13,9 @@ required-checks:
   - name: Formal Verify
     events:
       - pull_request
+  - name: GenMC Verify
+    events:
+      - pull_request
 
 rules:
   dependabot-cooldown:
