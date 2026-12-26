@@ -1,6 +1,7 @@
 import CPhaslitAtomics
 import CoreAudio
 import Foundation
+import PhaslitConcurrencyTestSupport
 import PhaslitCoreAudioHAL
 import PhaslitDSP
 import PhaslitITFTestSupport
@@ -883,7 +884,7 @@ private enum LiveHandoffMuteITFReplayer {
 
         let mockHAL = LiveHandoffMuteMockHAL()
         let monitorFactory = ReplayMonitorFactory()
-        let threadGroup = DispatchGroup()
+        let threads = ManagedTestThreadGroup()
         let backend = CoreAudioPassthroughBackend(
             dspConfiguration: DSPConfiguration(fftSize: 256, hopSize: 64),
             spectralProcessor: nil,
@@ -916,25 +917,28 @@ private enum LiveHandoffMuteITFReplayer {
 
         defer {
             mockHAL.beginShutdown()
-            let waitResult = threadGroup.wait(timeout: .now() + 5.0)
-            if waitResult == .timedOut {
-                preconditionFailure("LiveHandoffMuteITFReplayer background thread failed to terminate")
-            }
+            threads.waitAllOrFail(
+                timeout: 5.0,
+                message: "LiveHandoffMuteITFReplayer background thread failed to terminate"
+            )
             engine?.stop()
             engine = nil
         }
 
-        func spawnThread(role: ReplayThreadRole, body: @escaping @Sendable () -> Void) {
-            threadGroup.enter()
-            let thread = Thread {
-                mockHAL.setThreadRole(role)
-                defer {
-                    mockHAL.setThreadRole(nil)
-                    threadGroup.leave()
+        func spawnThread(
+            role: ReplayThreadRole,
+            onComplete checkpoint: ReplayCheckpoint,
+            body: @escaping @Sendable () -> Void
+        ) {
+            threads.spawn(
+                name: "LiveHandoffMute.\(role)",
+                onComplete: { checkpoint.signal() },
+                body: {
+                    mockHAL.setThreadRole(role)
+                    defer { mockHAL.setThreadRole(nil) }
+                    body()
                 }
-                body()
-            }
-            thread.start()
+            )
         }
 
         func captureSource(for code: Int) throws -> AudioCaptureSource {
@@ -1041,14 +1045,23 @@ private enum LiveHandoffMuteITFReplayer {
                 let priorWaiting = mockHAL.callerWaiting.currentCount
                 callerCompletedPrior = mockHAL.callerCompleted.currentCount
                 callerRunning = true
-                spawnThread(role: .deferredCaller) {
+                spawnThread(role: .deferredCaller, onComplete: mockHAL.callerCompleted) {
+                    [weak weakActiveEngine = activeEngine] in
+                    guard let scopedEngine = weakActiveEngine else {
+                        mockHAL.setLastCallerError(
+                            ITFReplayError.stateMismatch(
+                                traceName: trace.name, stateIndex: curr.stateIndex, action: action.rawValue,
+                                field: "engine", expected: "alive", actual: "deinitialized before caller start"
+                            )
+                        )
+                        return
+                    }
                     do {
-                        _ = try activeEngine.start(source: source)
+                        _ = try scopedEngine.start(source: source)
                         mockHAL.setLastCallerError(nil)
                     } catch {
                         mockHAL.setLastCallerError(error)
                     }
-                    mockHAL.callerCompleted.signal()
                 }
                 try mockHAL.callerWaiting.wait(
                     since: priorWaiting,
@@ -1066,9 +1079,9 @@ private enum LiveHandoffMuteITFReplayer {
                 let priorWaiting = mockHAL.callerWaiting.currentCount
                 callerCompletedPrior = mockHAL.callerCompleted.currentCount
                 callerRunning = true
-                spawnThread(role: .deferredCaller) {
-                    activeEngine.stop()
-                    mockHAL.callerCompleted.signal()
+                spawnThread(role: .deferredCaller, onComplete: mockHAL.callerCompleted) {
+                    [weak weakActiveEngine = activeEngine] in
+                    weakActiveEngine?.stop()
                 }
                 try mockHAL.callerWaiting.wait(
                     since: priorWaiting,
@@ -1139,6 +1152,12 @@ private enum LiveHandoffMuteITFReplayer {
                 }
 
             case .deinitEngine:
+                guard threads.waitAll(timeout: 5.0) else {
+                    throw ITFReplayError.stateMismatch(
+                        traceName: trace.name, stateIndex: curr.stateIndex, action: action.rawValue,
+                        field: "threads.waitAll", expected: "completed", actual: "timed out"
+                    )
+                }
                 engine = nil
                 if weakEngine != nil {
                     throw ITFReplayError.stateMismatch(
@@ -1173,9 +1192,8 @@ private enum LiveHandoffMuteITFReplayer {
                 let priorStopSeq = mockHAL.disconnectStopDeviceGate.currentArrivalSequence
                 disconnectCompletedPrior = mockHAL.disconnectCompleted.currentCount
                 disconnectRunning = true
-                spawnThread(role: .disconnect) {
+                spawnThread(role: .disconnect, onComplete: mockHAL.disconnectCompleted) {
                     monitor.emit(.outputDeviceDisconnected(deviceID: LiveHandoffMuteMockHAL.outputDeviceID))
-                    mockHAL.disconnectCompleted.signal()
                 }
                 try mockHAL.disconnectStopDeviceGate.waitForArrival(
                     since: priorStopSeq,
@@ -1227,9 +1245,8 @@ private enum LiveHandoffMuteITFReplayer {
                 let priorWaitSeq = mockHAL.workerHandoffWaitGate.currentArrivalSequence
                 workerCompletedPrior = mockHAL.workerCompleted.currentCount
                 workerRunning = true
-                spawnThread(role: .worker) {
+                spawnThread(role: .worker, onComplete: mockHAL.workerCompleted) {
                     _ = mockHAL.performActiveWorkItem()
-                    mockHAL.workerCompleted.signal()
                 }
                 try mockHAL.workerHandoffWaitGate.waitForArrival(
                     since: priorWaitSeq,
@@ -1247,9 +1264,8 @@ private enum LiveHandoffMuteITFReplayer {
                 let priorStartSeq = mockHAL.workerStartSessionGate.currentArrivalSequence
                 workerCompletedPrior = mockHAL.workerCompleted.currentCount
                 workerRunning = true
-                spawnThread(role: .worker) {
+                spawnThread(role: .worker, onComplete: mockHAL.workerCompleted) {
                     _ = mockHAL.performActiveWorkItem()
-                    mockHAL.workerCompleted.signal()
                 }
                 try mockHAL.workerStartSessionGate.waitForArrival(
                     since: priorStartSeq,
