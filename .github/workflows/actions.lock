@@ -11,6 +11,9 @@ workflows:
         - 'actions/checkout@v7.0.1'
         - 'github/gh-actions-lock@verify/v0.5.1'
         - 'jdx/mise-action@v5.6.2'
+    '.github/workflows/ci-genmc-verify.yml':
+        - 'actions/checkout@v7.0.1'
+        - 'github/gh-actions-lock@verify/v0.5.1'
     '.github/workflows/ci-lint-and-security.yml':
         - 'actions/cache@v6.1.0'
         - 'actions/checkout@v7.0.1'

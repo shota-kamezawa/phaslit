@@ -31,3 +31,11 @@ updates:
         update-types:
           - "minor"
           - "patch"
+
+  - package-ecosystem: "docker"
+    directory: "/specs/genmc"
+    schedule:
+      interval: "monthly"
+      timezone: "Asia/Tokyo"
+    cooldown:
+      default-days: 3

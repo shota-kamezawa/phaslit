@@ -655,5 +655,27 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertTrue(uses_local_action, msg="At least one workflow must use $/.github/actions/setup-mise")
 
 
+class GenMCDockerContractTests(unittest.TestCase):
+    def test_genmc_dockerfile_from_instructions_are_pinned_with_tag_and_digest(self) -> None:
+        dockerfile = REPO_ROOT / "specs" / "genmc" / "Dockerfile"
+        self.assertTrue(dockerfile.is_file(), msg="Missing specs/genmc/Dockerfile")
+
+        from_lines = [
+            line.strip()
+            for line in dockerfile.read_text(encoding="utf-8").splitlines()
+            if line.strip().upper().startswith("FROM ")
+        ]
+        self.assertGreater(len(from_lines), 0, msg="specs/genmc/Dockerfile must contain at least one FROM instruction")
+
+        pinned_pattern = re.compile(r"^FROM\s+(?:--platform=\S+\s+)?\S+:\S+@sha256:[0-9a-f]{64}(?:\s+AS\s+\S+)?$")
+        for line in from_lines:
+            with self.subTest(from_line=line):
+                self.assertRegex(
+                    line,
+                    pinned_pattern,
+                    msg=f"Dockerfile FROM instruction must pin both tag and sha256 digest: {line}",
+                )
+
+
 if __name__ == "__main__":
     unittest.main()
