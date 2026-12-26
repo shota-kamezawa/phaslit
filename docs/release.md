@@ -39,7 +39,7 @@ Phaslit のバージョニング規約と、GitHub Actions（[`.github/workflows
    gh workflow run release.yml --ref main -f version=X.Y.Z -f dry_run=true
    ```
 
-本番リリース（`dry_run=false`）時の `release.yml` は、対象コミットに対する `main` ブランチの必須 CI（`Lint & Security` / `Build & Test` / `Formal Verify`）の完了・成功を事前検証したうえで、テスト・リリースビルド・SHA-256 生成・Artifact Attestation 付与がすべて通った場合のみタグと GitHub Release を同時作成する設計となっており、途中失敗時にはタグを作成しません（`dry_run=true` の事前検証実行時は必須 CI チェックをスキップします）。
+本番リリース（`dry_run=false`）時の `release.yml` は、対象コミットに対する `main` ブランチの必須 CI（[`.github/arbitre.yaml`](../.github/arbitre.yaml) の `required-checks` で定義）の完了・成功を事前検証したうえで、テスト・リリースビルド・SHA-256 生成・Artifact Attestation 付与がすべて通った場合のみタグと GitHub Release を同時作成する設計となっており、途中失敗時にはタグを作成しません（`dry_run=true` の事前検証実行時は必須 CI チェックをスキップします）。
 
 ## 配布バイナリ仕様と署名方針
 

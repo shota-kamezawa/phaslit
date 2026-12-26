@@ -10,10 +10,36 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from typing import TYPE_CHECKING
+from unittest.mock import patch
 
 from _loader import load_script_module
 
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
 release = load_script_module("release", "release.py")
+
+DEFAULT_TEST_REQUIRED_CHECKS: tuple[str, ...] = (
+    "Lint & Security",
+    "Build & Test",
+    "Formal Verify",
+    "GenMC Verify",
+)
+
+
+def _write_arbitre_config(
+    root: Path,
+    checks: Sequence[str] = DEFAULT_TEST_REQUIRED_CHECKS,
+) -> Path:
+    config_path = root / ".github" / "arbitre.yaml"
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    lines = ["required-checks:"]
+    for name in checks:
+        escaped = name.replace("\\", "\\\\").replace('"', '\\"')
+        lines.extend([f'  - name: "{escaped}"', "    events:", "      - pull_request"])
+    config_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return config_path
 
 
 def _write_plist(path: Path, version: str, build: str) -> None:
@@ -102,6 +128,7 @@ class PreflightTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             _write_plist(root / "Resources" / "Info.plist", "1.0.0", "7")
+            _write_arbitre_config(root)
             gh_output = root / "github-output.txt"
             commands: list[list[str]] = []
 
@@ -128,7 +155,7 @@ class PreflightTests(unittest.TestCase):
             self.assertEqual(code, 0, msg=err.getvalue())
             self.assertEqual(len(commands), 1)
             self.assertEqual(commands[0][0], "git")
-            self.assertIn("SKIP: required CI checks skipped for dry_run=true", out.getvalue())
+            self.assertIn("SKIP: required CI checks skipped for dry_run=true (configured: 4)", out.getvalue())
             self.assertEqual(
                 gh_output.read_text(encoding="utf-8"),
                 "tag=v1.0.0\nbuild_number=7\n",
@@ -138,6 +165,7 @@ class PreflightTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             _write_plist(root / "Resources" / "Info.plist", "1.0.0", "7")
+            _write_arbitre_config(root)
             commands: list[list[str]] = []
 
             def fake_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
@@ -161,7 +189,39 @@ class PreflightTests(unittest.TestCase):
             self.assertEqual(code, 0, msg=err.getvalue())
             self.assertEqual(len(commands), 1)
             self.assertEqual(commands[0][0], "git")
-            self.assertIn("SKIP: required CI checks skipped for dry_run=true", out.getvalue())
+            self.assertIn("SKIP: required CI checks skipped for dry_run=true (configured: 4)", out.getvalue())
+
+    def test_dry_run_fails_when_arbitre_config_missing_or_invalid(self) -> None:
+        for mode in ("missing", "invalid"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                _write_plist(root / "Resources" / "Info.plist", "1.0.0", "7")
+                gh_output = root / "github-output.txt"
+                if mode == "invalid":
+                    config_path = root / ".github" / "arbitre.yaml"
+                    config_path.parent.mkdir(parents=True, exist_ok=True)
+                    config_path.write_text("profile: pedantic\n", encoding="utf-8")
+
+                def fake_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+                    return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
+
+                err = io.StringIO()
+                with redirect_stdout(io.StringIO()), redirect_stderr(err):
+                    code = release.main(
+                        ["preflight"],
+                        root_dir=root,
+                        environ={
+                            "INPUT_VERSION": "1.0.0",
+                            "DRY_RUN": "true",
+                            "TARGET_REF": "refs/heads/feature",
+                            "GITHUB_OUTPUT": str(gh_output),
+                        },
+                        runner=fake_runner,
+                    )
+
+                self.assertEqual(code, 1)
+                self.assertIn("arbitre.yaml", err.getvalue())
+                self.assertFalse(gh_output.exists())
 
     def test_fails_when_local_tag_already_exists(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -210,6 +270,111 @@ def _make_preflight_runner(
     return fake_runner
 
 
+class LoadRequiredCIChecksTests(unittest.TestCase):
+    def test_parses_supported_yaml_forms(self) -> None:
+        content = """\
+# top-level comment
+profile: pedantic
+required-checks: # section comment
+  - name: Lint & Security # inline comment
+    events:
+      - pull_request
+  - name: 'Build & ''Test''' # escaped single quote
+    events:
+      - pull_request
+  - name: "Formal \\"Verify\\" #1 \\\\"
+    events:
+      - pull_request
+  - events:
+      - pull_request
+    name: GenMC Verify
+  -
+    events:
+      - pull_request
+    name: Extra Check
+rules:
+  timeout-too-long:
+    max: 30
+"""
+        parsed = release.parse_required_ci_checks(content, source=Path(".github/arbitre.yaml"))
+        self.assertEqual(
+            parsed,
+            (
+                "Lint & Security",
+                "Build & 'Test'",
+                'Formal "Verify" #1 \\',
+                "GenMC Verify",
+                "Extra Check",
+            ),
+        )
+
+    def test_rejects_invalid_or_unsupported_yaml_structures(self) -> None:
+        cases = [
+            ("missing_section", "profile: pedantic\n"),
+            (
+                "duplicate_section",
+                "required-checks:\n  - name: A\nrequired-checks:\n  - name: B\n",
+            ),
+            ("inline_empty_list", "required-checks: []\n"),
+            ("empty_section", "required-checks:\nrules:\n  a: 1\n"),
+            ("missing_name_key", "required-checks:\n  - events:\n      - pull_request\n"),
+            (
+                "duplicate_name_in_entry",
+                "required-checks:\n  - name: A\n    name: B\n",
+            ),
+            (
+                "duplicate_check_name",
+                "required-checks:\n  - name: A\n  - name: A\n",
+            ),
+            ("empty_name_value", "required-checks:\n  - name:\n"),
+            ("empty_single_quoted", "required-checks:\n  - name: '   '\n"),
+            ("empty_double_quoted", 'required-checks:\n  - name: "  "\n'),
+            ("comment_only_name", "required-checks:\n  - name: # comment\n"),
+            ("unterminated_single_quote", "required-checks:\n  - name: 'Lint\n"),
+            ("unterminated_double_quote", 'required-checks:\n  - name: "Lint\n'),
+            ("dangling_escape", 'required-checks:\n  - name: "Lint\\\n'),
+            ("unsupported_escape", 'required-checks:\n  - name: "Lint\\nSecurity"\n'),
+            ("trailing_after_single_quote", "required-checks:\n  - name: 'Lint' extra\n"),
+            ("trailing_after_double_quote", 'required-checks:\n  - name: "Lint" extra\n'),
+            ("block_scalar", "required-checks:\n  - name: |\n      Lint\n"),
+            ("flow_sequence", "required-checks:\n  - name: [Lint]\n"),
+            ("alias", "required-checks:\n  - name: *anchor\n"),
+            ("scalar_item", "required-checks:\n  - Lint & Security\n"),
+            ("non_sequence_first_line", "required-checks:\n  name: Lint & Security\n"),
+            ("missing_space_after_colon", "required-checks:\n  - name:Lint\n"),
+            ("tab_indentation", "required-checks:\n\t- name: Lint\n"),
+            ("bad_item_indent", "required-checks:\n    - name: A\n  - name: B\n"),
+            ("non_sequence_at_item_indent", "required-checks:\n  - name: A\n  other: B\n"),
+            ("bad_prop_indent", "required-checks:\n  -\n      events:\n        - pull_request\n    name: A\n"),
+            ("bad_prop_entry", "required-checks:\n  -\n    - nested\n"),
+        ]
+        for label, content in cases:
+            with self.subTest(case=label), self.assertRaises(release.ReleaseError):
+                release.parse_required_ci_checks(content, source=Path(".github/arbitre.yaml"))
+
+    def test_load_required_ci_checks_handles_missing_and_unreadable_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with self.assertRaisesRegex(release.ReleaseError, "not found"):
+                release.load_required_ci_checks(root)
+
+            config_path = root / ".github" / "arbitre.yaml"
+            config_path.parent.mkdir(parents=True, exist_ok=True)
+            config_path.write_bytes(b"\xff\xfe")
+            with self.assertRaisesRegex(release.ReleaseError, "Failed to read arbitre configuration"):
+                release.load_required_ci_checks(root)
+
+    def test_load_required_ci_checks_handles_os_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_arbitre_config(root)
+            with (
+                patch.object(Path, "read_text", side_effect=OSError("permission denied")),
+                self.assertRaisesRegex(release.ReleaseError, "Failed to read arbitre configuration"),
+            ):
+                release.load_required_ci_checks(root)
+
+
 class RequiredCIChecksTests(unittest.TestCase):
     def _base_env(self, gh_output: Path | None = None) -> dict[str, str]:
         env = {
@@ -227,6 +392,7 @@ class RequiredCIChecksTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             _write_plist(root / "Resources" / "Info.plist", "1.2.3", "15")
+            _write_arbitre_config(root)
             gh_output = root / "github-output.txt"
             env = self._base_env(gh_output)
             pages = [
@@ -240,6 +406,7 @@ class RequiredCIChecksTests(unittest.TestCase):
                     "check_runs": [
                         _check_run(12, "Build & Test", "completed", "success"),
                         _check_run(13, "Formal Verify", "completed", "success"),
+                        _check_run(14, "GenMC Verify", "completed", "success"),
                     ]
                 },
             ]
@@ -266,12 +433,14 @@ class RequiredCIChecksTests(unittest.TestCase):
             self.assertIn("Lint & Security=#11", out.getvalue())
             self.assertIn("Build & Test=#12", out.getvalue())
             self.assertIn("Formal Verify=#13", out.getvalue())
+            self.assertIn("GenMC Verify=#14", out.getvalue())
             self.assertEqual(gh_output.read_text(encoding="utf-8"), "tag=v1.2.3\nbuild_number=15\n")
 
     def test_evaluates_rerun_by_latest_id_regardless_of_order(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             _write_plist(root / "Resources" / "Info.plist", "1.2.3", "15")
+            _write_arbitre_config(root)
             env = self._base_env()
             # Newer success (id=200) appears before older failure (id=100).
             pages = [
@@ -281,6 +450,7 @@ class RequiredCIChecksTests(unittest.TestCase):
                         _check_run(100, "Build & Test", "completed", "failure"),
                         _check_run(150, "Lint & Security", "completed", "success"),
                         _check_run(160, "Formal Verify", "completed", "success"),
+                        _check_run(170, "GenMC Verify", "completed", "success"),
                     ]
                 }
             ]
@@ -309,6 +479,7 @@ class RequiredCIChecksTests(unittest.TestCase):
                                 _check_run(200, "Build & Test", latest_status, latest_conclusion),
                                 _check_run(150, "Lint & Security", "completed", "success"),
                                 _check_run(160, "Formal Verify", "completed", "success"),
+                                _check_run(170, "GenMC Verify", "completed", "success"),
                             ]
                         }
                     ]
@@ -331,6 +502,7 @@ class RequiredCIChecksTests(unittest.TestCase):
             with self.subTest(status=status), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 _write_plist(root / "Resources" / "Info.plist", "1.2.3", "15")
+                _write_arbitre_config(root)
                 gh_output = root / "github-output.txt"
                 pages = [
                     {
@@ -338,6 +510,7 @@ class RequiredCIChecksTests(unittest.TestCase):
                             _check_run(11, "Lint & Security", "completed", "success"),
                             _check_run(12, "Build & Test", status, None),
                             _check_run(13, "Formal Verify", "completed", "success"),
+                            _check_run(14, "GenMC Verify", "completed", "success"),
                         ]
                     }
                 ]
@@ -358,12 +531,14 @@ class RequiredCIChecksTests(unittest.TestCase):
             with self.subTest(conclusion=conclusion), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 _write_plist(root / "Resources" / "Info.plist", "1.2.3", "15")
+                _write_arbitre_config(root)
                 pages = [
                     {
                         "check_runs": [
                             _check_run(11, "Lint & Security", "completed", conclusion),
                             _check_run(12, "Build & Test", "completed", "success"),
                             _check_run(13, "Formal Verify", "completed", "success"),
+                            _check_run(14, "GenMC Verify", "completed", "success"),
                         ]
                     }
                 ]
@@ -382,11 +557,13 @@ class RequiredCIChecksTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             _write_plist(root / "Resources" / "Info.plist", "1.2.3", "15")
+            _write_arbitre_config(root)
             missing_one = [
                 {
                     "check_runs": [
                         _check_run(11, "Lint & Security", "completed", "success"),
                         _check_run(12, "Build & Test", "completed", "success"),
+                        _check_run(13, "Formal Verify", "completed", "success"),
                     ]
                 }
             ]
@@ -399,7 +576,7 @@ class RequiredCIChecksTests(unittest.TestCase):
                     runner=_make_preflight_runner(api_stdout=json.dumps(missing_one)),
                 )
             self.assertEqual(code, 1)
-            self.assertIn("Formal Verify: missing", err.getvalue())
+            self.assertIn("GenMC Verify: missing", err.getvalue())
 
             empty_pages = [{"check_runs": []}]
             err2 = io.StringIO()
@@ -411,7 +588,7 @@ class RequiredCIChecksTests(unittest.TestCase):
                     runner=_make_preflight_runner(api_stdout=json.dumps(empty_pages)),
                 )
             self.assertEqual(code2, 1)
-            for name in release.REQUIRED_CI_CHECKS:
+            for name in DEFAULT_TEST_REQUIRED_CHECKS:
                 self.assertIn(f"{name}: missing", err2.getvalue())
 
     def test_fails_when_target_repo_or_sha_missing_in_production(self) -> None:
@@ -419,6 +596,7 @@ class RequiredCIChecksTests(unittest.TestCase):
             with self.subTest(missing_key=missing_key), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 _write_plist(root / "Resources" / "Info.plist", "1.2.3", "15")
+                _write_arbitre_config(root)
                 env = self._base_env()
                 del env[missing_key]
                 err = io.StringIO()
@@ -436,6 +614,7 @@ class RequiredCIChecksTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             _write_plist(root / "Resources" / "Info.plist", "1.2.3", "15")
+            _write_arbitre_config(root)
             err = io.StringIO()
             with redirect_stdout(io.StringIO()), redirect_stderr(err):
                 code = release.main(
@@ -447,6 +626,19 @@ class RequiredCIChecksTests(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertIn("exit code 1", err.getvalue())
             self.assertIn("HTTP 403: Resource not accessible", err.getvalue())
+
+    def test_rejects_empty_or_duplicate_required_checks(self) -> None:
+        for bad_checks in ((), ("Lint & Security", "Lint & Security")):
+            with self.subTest(bad_checks=bad_checks):
+                with self.assertRaises(release.ReleaseError):
+                    release.evaluate_required_ci_checks([], bad_checks)
+                with self.assertRaises(release.ReleaseError):
+                    release.verify_required_ci_checks(
+                        target_repo="shota-kamezawa/phaslit",
+                        target_sha="a" * 40,
+                        runner=_make_preflight_runner(),
+                        required_checks=bad_checks,
+                    )
 
     def test_parse_check_runs_pages_accepts_single_dict_and_rejects_invalid_payloads(self) -> None:
         single = {"check_runs": [_check_run(1, "Lint & Security", "completed", "success")]}
@@ -470,10 +662,11 @@ class RequiredCIChecksTests(unittest.TestCase):
             with self.subTest(bad_id=bad_id):
                 runs = [{"id": bad_id, "name": "Lint & Security", "status": "completed", "conclusion": "success"}]
                 with self.assertRaisesRegex(release.ReleaseError, "Invalid check-run id"):
-                    release.evaluate_required_ci_checks(runs)
+                    release.evaluate_required_ci_checks(runs, ("Lint & Security",))
 
     def test_required_ci_checks_match_ci_workflow_job_names(self) -> None:
-        workflows_dir = Path(__file__).resolve().parent.parent.parent / ".github" / "workflows"
+        repo_root = Path(__file__).resolve().parent.parent.parent
+        workflows_dir = repo_root / ".github" / "workflows"
         job_names: set[str] = set()
         for wf in sorted(workflows_dir.glob("ci-*.yml")):
             in_jobs = False
@@ -489,10 +682,10 @@ class RequiredCIChecksTests(unittest.TestCase):
                     if match:
                         job_names.add(match.group(1))
 
+        configured_checks = release.load_required_ci_checks(repo_root)
         self.assertGreater(len(job_names), 0)
-        for check_name in release.REQUIRED_CI_CHECKS:
-            with self.subTest(check_name=check_name):
-                self.assertIn(check_name, job_names)
+        self.assertEqual(len(configured_checks), len(set(configured_checks)))
+        self.assertEqual(set(configured_checks), job_names)
 
 
 class PackageAndChecksumTests(unittest.TestCase):

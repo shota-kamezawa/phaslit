@@ -74,6 +74,7 @@ pre-commit:
               - "lefthook.yml"
               - "dprint.json"
               - "ruff.toml"
+              - ".github/arbitre.yaml"
               - ".github/actions/**"
               - ".github/workflows/*.yml"
             run: mise run test:scripts
