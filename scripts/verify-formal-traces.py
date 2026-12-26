@@ -27,6 +27,7 @@ DEFAULT_BACKEND = "typescript"
 DEFAULT_SEED = "0x5048534c"
 DEFAULT_N_TRACES = 25
 DEFAULT_MAX_STEPS = 25
+DEFAULT_REPLAY_ITERATIONS = 1
 MIN_DEFAULT_MAX_SAMPLES = 100
 
 PASSING_COUNT_PATTERN = re.compile(r"\b([1-9]\d*)\s+passing\b")
@@ -48,10 +49,11 @@ Options:
   --max-samples N     Maximum simulation attempts per target (default: max(100, n-traces)).
   --max-steps N       Maximum step count per simulation trace (default: 25).
   --traces-dir PATH   Directory for ITF traces (default: temporary directory removed on exit).
-  --generate-only     Only generate ITF traces into --traces-dir (requires --traces-dir).
-  --replay-only       Only replay existing ITF traces from --traces-dir (requires --traces-dir).
-  --skip-build        Skip building Swift test targets and reuse already-built test binaries.
-  -h, --help          Show this help message.
+  --generate-only       Only generate ITF traces into --traces-dir (requires --traces-dir).
+  --replay-only         Only replay existing ITF traces from --traces-dir (requires --traces-dir).
+  --replay-iterations N Number of times to replay generated/existing traces (default: 1).
+  --skip-build          Skip building Swift test targets and reuse already-built test binaries.
+  -h, --help            Show this help message.
 """
 
 
@@ -72,6 +74,7 @@ class TraceVerifyOptions:
     traces_dir: Path | None = None
     generate_only: bool = False
     replay_only: bool = False
+    replay_iterations: int = DEFAULT_REPLAY_ITERATIONS
     skip_build: bool = False
 
     @property
@@ -112,6 +115,8 @@ def parse_args(argv: Sequence[str]) -> TraceVerifyOptions:
     traces_dir: Path | None = None
     generate_only = False
     replay_only = False
+    replay_iterations = DEFAULT_REPLAY_ITERATIONS
+    replay_iterations_specified = False
     skip_build = False
 
     idx = 0
@@ -142,6 +147,10 @@ def parse_args(argv: Sequence[str]) -> TraceVerifyOptions:
         elif arg == "--replay-only":
             replay_only = True
             idx += 1
+        elif arg == "--replay-iterations" or arg.startswith("--replay-iterations="):
+            raw, idx = _consume_value(argv, idx, "--replay-iterations")
+            replay_iterations = _parse_positive_int(raw, "--replay-iterations")
+            replay_iterations_specified = True
         elif arg == "--skip-build":
             skip_build = True
             idx += 1
@@ -157,6 +166,9 @@ def parse_args(argv: Sequence[str]) -> TraceVerifyOptions:
         raise SystemExit(2)
     if generate_only and skip_build:
         print("Error: --generate-only and --skip-build are mutually exclusive.", file=sys.stderr)
+        raise SystemExit(2)
+    if generate_only and replay_iterations_specified:
+        print("Error: --generate-only and --replay-iterations are mutually exclusive.", file=sys.stderr)
         raise SystemExit(2)
     if (generate_only or replay_only) and traces_dir is None:
         print("Error: --generate-only and --replay-only require --traces-dir.", file=sys.stderr)
@@ -177,6 +189,7 @@ def parse_args(argv: Sequence[str]) -> TraceVerifyOptions:
         traces_dir=traces_dir,
         generate_only=generate_only,
         replay_only=replay_only,
+        replay_iterations=replay_iterations,
         skip_build=skip_build,
     )
 
@@ -325,20 +338,24 @@ def _execute_in_dir(
 ) -> int:
     total_traces = 0
     if options.replay_only:
-        for target in targets:
-            replay_dir = resolve_replay_dir(traces_dir, target)
-            total_traces += replay_traces_for_target(
-                resolved_root,
-                target,
-                replay_dir,
-                expect_full_coverage=False,
-                skip_build=options.skip_build,
-                environ=env,
-                runner=runner,
-            )
+        for iteration in range(options.replay_iterations):
+            for target in targets:
+                replay_dir = resolve_replay_dir(traces_dir, target)
+                count = replay_traces_for_target(
+                    resolved_root,
+                    target,
+                    replay_dir,
+                    expect_full_coverage=False,
+                    skip_build=options.skip_build or iteration > 0,
+                    environ=env,
+                    runner=runner,
+                )
+                if iteration == 0:
+                    total_traces += count
     else:
         if quint_bin is None:  # pragma: no cover
             raise TraceVerificationError("Internal error: quint binary was not resolved.")
+        target_dirs: list[tuple[TraceSpecTarget, Path]] = []
         for target in targets:
             target_dir = traces_dir / target.name
             generated_count = generate_traces_for_target(
@@ -349,24 +366,27 @@ def _execute_in_dir(
                 options,
                 runner,
             )
-            if options.generate_only:
-                total_traces += generated_count
-                continue
+            total_traces += generated_count
+            target_dirs.append((target, target_dir))
 
-            total_traces += replay_traces_for_target(
-                resolved_root,
-                target,
-                target_dir,
-                expect_full_coverage=True,
-                skip_build=options.skip_build,
-                environ=env,
-                runner=runner,
-            )
+        if not options.generate_only:
+            for iteration in range(options.replay_iterations):
+                for target, target_dir in target_dirs:
+                    replay_traces_for_target(
+                        resolved_root,
+                        target,
+                        target_dir,
+                        expect_full_coverage=True,
+                        skip_build=options.skip_build or iteration > 0,
+                        environ=env,
+                        runner=runner,
+                    )
 
     mode = "generate-only" if options.generate_only else ("replay-only" if options.replay_only else "generate+replay")
+    iteration_suffix = "" if options.generate_only else f", iterations: {options.replay_iterations}"
     print(
         f"OK: formal trace verification passed (mode: {mode}, targets: {len(targets)}, "
-        f"traces: {total_traces}, seed: {options.seed})"
+        f"traces: {total_traces}{iteration_suffix}, seed: {options.seed})"
     )
     return 0
 

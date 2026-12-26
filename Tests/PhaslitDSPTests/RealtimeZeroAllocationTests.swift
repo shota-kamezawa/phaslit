@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import PhaslitAllocationTracker
+import PhaslitConcurrencyTestSupport
 import PhaslitDSP
 import Testing
 
@@ -189,18 +190,22 @@ struct DSPRealtimeZeroAllocationTests {
         let state = ThreadIsolationWorkerState()
         let started = DispatchSemaphore(value: 0)
         let finished = DispatchSemaphore(value: 0)
+        let threads = ManagedTestThreadGroup()
+        defer { threads.waitAllOrFail() }
 
-        Thread.detachNewThread {
-            started.signal()
-            while !state.isStopRequested() {
-                if let ptr = malloc(128) {
-                    memset(ptr, 1, 128)
-                    free(ptr)
+        threads.spawn(
+            onComplete: { finished.signal() },
+            body: {
+                started.signal()
+                while !state.isStopRequested() {
+                    if let ptr = malloc(128) {
+                        memset(ptr, 1, 128)
+                        free(ptr)
+                    }
+                    state.recordIteration()
                 }
-                state.recordIteration()
             }
-            finished.signal()
-        }
+        )
 
         started.wait()
         // Allow worker thread to accumulate allocations before opening the measured scope.
@@ -226,6 +231,7 @@ struct DSPRealtimeZeroAllocationTests {
         usleep(10_000)
         state.requestStop()
         finished.wait()
+        #expect(threads.waitAll())
 
         #expect(state.iterationCount > 100)
         #expect(metrics.allocations == 0)
