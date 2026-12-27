@@ -10,6 +10,7 @@ Phaslit のローカル開発環境構築、検証スクリプトの使い分け
 
 - ローカル検証コマンド一覧・開発ガードレール: [AGENTS.md](../AGENTS.md)
 - 設計・ターゲット構成・依存規則・不変条件: [docs/architecture.md](architecture.md)
+- UI デザイン仕様・レイアウト不変条件: [docs/design.md](design.md)
 - リリース・バージョニングガイド: [docs/release.md](release.md)
 
 ## 開発環境セットアップ
