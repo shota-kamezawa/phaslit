@@ -470,12 +470,12 @@ private struct PlaybackSeekBarView: View {
                 Capsule()
                     .fill(Color.secondary.opacity(0.22))
                     .frame(width: trackWidth, height: Self.trackHeight)
-                    .offset(x: inset, y: 4)
+                    .offset(x: inset)
 
                 Capsule()
                     .fill(Color.accentColor.opacity(isEnabled ? 0.65 : 0.25))
                     .frame(width: max(progressX, 0), height: Self.trackHeight)
-                    .offset(x: inset, y: 4)
+                    .offset(x: inset)
 
                 if let loopSegment {
                     RoundedRectangle(cornerRadius: 2.5)
@@ -485,7 +485,7 @@ private struct PlaybackSeekBarView: View {
                                 .strokeBorder(loopTint.opacity(isLoopEnabled ? 0.9 : 0.55), lineWidth: 1)
                         }
                         .frame(width: loopSegment.width, height: Self.trackHeight + 3)
-                        .offset(x: inset + loopSegment.x, y: 4)
+                        .offset(x: inset + loopSegment.x)
                 }
 
                 if let pointA {
@@ -495,7 +495,7 @@ private struct PlaybackSeekBarView: View {
                         duration: duration
                     )
                     endpointMarker(label: "A", color: loopTint)
-                        .offset(x: inset + markerX - 6, y: -1)
+                        .offset(x: inset + markerX - 1)
                 }
 
                 if let pointB {
@@ -505,7 +505,7 @@ private struct PlaybackSeekBarView: View {
                         duration: duration
                     )
                     endpointMarker(label: "B", color: loopTint)
-                        .offset(x: inset + markerX - 6, y: -1)
+                        .offset(x: inset + markerX - 1)
                 }
 
                 Circle()
@@ -516,7 +516,7 @@ private struct PlaybackSeekBarView: View {
                     }
                     .shadow(color: .black.opacity(0.18), radius: 1.5, y: 0.5)
                     .frame(width: Self.thumbRadius * 2, height: Self.thumbRadius * 2)
-                    .offset(x: progressX, y: 4)
+                    .offset(x: progressX)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             .contentShape(Rectangle())
@@ -573,15 +573,16 @@ private struct PlaybackSeekBarView: View {
     }
 
     private func endpointMarker(label: String, color: Color) -> some View {
-        VStack(spacing: 1) {
-            Text(label)
-                .font(.system(size: 8, weight: .bold, design: .rounded))
-                .foregroundStyle(color)
-                .frame(width: 12, height: 9)
-            Rectangle()
-                .fill(color)
-                .frame(width: 2, height: Self.trackHeight + 5)
-        }
-        .allowsHitTesting(false)
+        Rectangle()
+            .fill(color)
+            .frame(width: 2, height: Self.trackHeight + 5)
+            .overlay(alignment: .top) {
+                Text(label)
+                    .font(.system(size: 8, weight: .bold, design: .rounded))
+                    .foregroundStyle(color)
+                    .frame(width: 12, height: 9)
+                    .offset(y: -9.5)
+            }
+            .allowsHitTesting(false)
     }
 }

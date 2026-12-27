@@ -111,6 +111,39 @@ struct MainWindowLayoutTests {
         }
     }
 
+    @Test("AdaptiveTwoColumnLayout with fixedTwoColumnHeight decouples column heights from taller sibling")
+    func adaptiveTwoColumnLayoutFixedHeightDecouplesColumns() {
+        let recorder = FrameRecorder()
+
+        let host = GenericViewHost(
+            rootView: AdaptiveTwoColumnLayout(
+                breakpoint: 668,
+                columnSpacing: 12,
+                stackSpacing: 12,
+                leadingWidthRatio: 0.55,
+                fixedTwoColumnHeight: 420
+            ) {
+                FrameReportingBox(id: "leading", idealHeight: 180, recorder: recorder)
+                FrameReportingBox(id: "trailing", idealHeight: 820, recorder: recorder)
+            },
+            size: CGSize(width: 868, height: 420)
+        )
+        defer { host.tearDown() }
+        host.layoutAndPump()
+
+        let leading = recorder.frames["leading"]
+        let trailing = recorder.frames["trailing"]
+        #expect(leading != nil)
+        #expect(trailing != nil)
+        if let leading, let trailing {
+            #expect(abs(leading.minY - trailing.minY) < 1.0)
+            // Leading column must stay at fixedTwoColumnHeight (420) and never stretch to trailing's 820.
+            #expect(abs(leading.height - 420.0) < 1.0)
+            #expect(trailing.height >= 800.0)
+            #expect(leading.maxX + 11.0 <= trailing.minX)
+        }
+    }
+
     @Test("Default window size fits all primary controls without vertical scrolling across modes and tabs")
     func defaultWindowFitsWithoutVerticalScrolling() throws {
         let liveBackend = LayoutTestLiveBackend()
@@ -445,11 +478,364 @@ struct MainWindowLayoutTests {
         #expect(host.elementFrame(for: "inputMonitorFeedbackWarningBanner") == nil)
     }
 
-    private func assertFramesMatch(_ actual: CGRect, _ expected: CGRect, tolerance: CGFloat = 1.0) {
-        #expect(abs(actual.minX - expected.minX) <= tolerance)
-        #expect(abs(actual.minY - expected.minY) <= tolerance)
-        #expect(abs(actual.width - expected.width) <= tolerance)
-        #expect(abs(actual.height - expected.height) <= tolerance)
+    @Test(
+        "Spectrum, dock, header, footer, and panel headers stay invariant across mode, panel, transport, and overlay transitions"
+    )
+    func layoutFramesRemainInvariantAcrossStateTransitions() async throws {
+        let builtInSpeakers = AudioOutputDevice(
+            id: 10,
+            uid: "builtin-speakers",
+            name: "MacBook Pro スピーカー",
+            outputChannelCount: 2,
+            sampleRate: 48_000,
+            transportType: .builtIn,
+            isDefault: true
+        )
+        let usbDAC = AudioOutputDevice(
+            id: 20,
+            uid: "usb-dac",
+            name: "USB DAC",
+            outputChannelCount: 2,
+            sampleRate: 96_000,
+            transportType: .usb,
+            isDefault: false
+        )
+        let builtInMic = AudioInputDevice(
+            id: 100,
+            uid: "builtin-mic",
+            name: "MacBook Pro マイク",
+            inputChannelCount: 1,
+            sampleRate: 48_000,
+            transportType: .builtIn,
+            isDefault: true
+        )
+
+        let liveBackend = LayoutTestLiveBackend()
+        let fileBackend = LayoutTestFileBackend()
+        let monitorBackend = LayoutTestMonitorBackend()
+        let micPermissionChecker = LayoutTestMicPermissionChecker()
+        let monitorEngine = InputMonitorAudioEngine(
+            backend: monitorBackend,
+            permissionChecker: micPermissionChecker,
+            deviceCatalog: LayoutTestInputDeviceCatalog(devices: [builtInMic], defaultDevice: builtInMic),
+            reconfigurationDebounceInterval: 0,
+            reconfigurationRetryDelay: 0
+        )
+        let inputMonitor = InputMonitorViewModel(
+            engine: monitorEngine,
+            deviceObserverFactory: NoOpAudioInputDeviceObserverFactory(),
+            outputDeviceProvider: { builtInSpeakers }
+        )
+        let outputCatalog = LayoutTestOutputDeviceCatalog(
+            devices: [builtInSpeakers, usbDAC],
+            defaultDevice: builtInSpeakers
+        )
+        let viewModel = PhaslitViewModel(
+            engine: ProcessTapAudioEngine(backend: liveBackend),
+            fileEngine: AudioFilePlaybackEngine(backend: fileBackend),
+            parameterStore: SpatialParameterStore(),
+            processFetcher: { [] },
+            observerStarter: { _ in {} },
+            outputDeviceCatalog: outputCatalog,
+            inputMonitor: inputMonitor
+        )
+        viewModel.selectOutputDevice(.device(uid: usbDAC.uid))
+        inputMonitor.refreshInputDevices()
+        let uiState = MainWindowUIState()
+
+        let defaultSize = CGSize(
+            width: MainWindowLayoutMetrics.defaultWidth,
+            height: MainWindowLayoutMetrics.defaultHeight
+        )
+        let host = LayoutContentViewHost(viewModel: viewModel, uiState: uiState, size: defaultSize)
+        defer {
+            viewModel.shutdown()
+            host.tearDown()
+        }
+
+        let trackedElementIDs = [
+            "spectrumSection",
+            "spectrumHeader",
+            "spectrumPlotArea",
+            "sourceDockSection",
+            "headerSection",
+            "headerBrand",
+            "headerInputModePicker",
+            "headerStatusBadge",
+            "headerSettingsButton",
+            "footerSection",
+            "footerBypassButton",
+            "footerOutputAndLatencyCluster",
+            "footerOutputPicker",
+            "footerLatencyPill",
+            "footerPrimaryActionButton",
+            "inspectorTabBar",
+            "inspectorTabSpatialDSP",
+            "inspectorTabInputMonitor",
+        ]
+
+        func captureBaseline() throws -> [String: CGRect] {
+            var frames: [String: CGRect] = [:]
+            for id in trackedElementIDs {
+                let frame = try #require(host.elementFrame(for: id), "Missing frame for \(id)")
+                frames[id] = frame
+            }
+            return frames
+        }
+
+        func assertMatchesBaseline(_ baseline: [String: CGRect], context: String) throws {
+            for id in trackedElementIDs {
+                let actual = try #require(host.elementFrame(for: id), "Missing frame for \(id) during \(context)")
+                let expected = try #require(baseline[id])
+                assertFramesMatch(actual, expected, context: "\(id) (\(context))")
+            }
+        }
+
+        // Baseline: live capture stopped, 2D map, Spatial DSP tab.
+        viewModel.selectInputMode(.liveCapture)
+        viewModel.visualizationMode = .map2D
+        uiState.selectedInspectorTab = .spatialDSP
+        host.layoutAndPump()
+        let baseline = try captureBaseline()
+        #expect(abs((baseline["sourceDockSection"]?.height ?? 0) - DesignTokens.Layout.sourceDockHeight) <= 1.0)
+
+        // Verify both inspector tabs occupy equal full halves of the tab bar (full clickable hit area).
+        let tabBarFrame = try #require(baseline["inspectorTabBar"])
+        let dspTabFrame = try #require(baseline["inspectorTabSpatialDSP"])
+        let monitorTabFrame = try #require(baseline["inspectorTabInputMonitor"])
+        #expect(abs(dspTabFrame.width - monitorTabFrame.width) <= 1.0)
+        // inspectorTabBar has 3 pt horizontal padding on each side and DesignTokens.Spacing.xs (6 pt) gap.
+        let expectedTabWidthSum = tabBarFrame.width - 3 * 2 - DesignTokens.Spacing.xs
+        #expect(abs((dspTabFrame.width + monitorTabFrame.width) - expectedTabWidthSum) <= 1.0)
+
+        // 1. Live capture start -> bypass ON -> transpose & HPF/LPF ON -> stop.
+        viewModel.start()
+        host.layoutAndPump()
+        try assertMatchesBaseline(baseline, context: "live started")
+
+        viewModel.bypass = true
+        host.layoutAndPump()
+        try assertMatchesBaseline(baseline, context: "live bypassed")
+
+        viewModel.bypass = false
+        viewModel.setLivePitchTranspose(semitones: -3)
+        viewModel.hpfEnabled = true
+        viewModel.lpfEnabled = true
+        host.layoutAndPump()
+        try assertMatchesBaseline(baseline, context: "live transpose + HPF/LPF enabled")
+
+        viewModel.stop()
+        host.layoutAndPump()
+        try assertMatchesBaseline(baseline, context: "live stopped")
+
+        // 2. System audio permission denied guidance inside fixed-height live dock -> recovered.
+        liveBackend.setStartError(.permissionDenied(status: nil))
+        viewModel.start()
+        #expect(viewModel.shouldShowPermissionGuidance)
+        host.layoutAndPump()
+        try assertMatchesBaseline(baseline, context: "live permission guidance")
+
+        liveBackend.setStartError(nil)
+        viewModel.retryAfterPermissionGrant()
+        #expect(!viewModel.shouldShowPermissionGuidance)
+        host.layoutAndPump()
+        try assertMatchesBaseline(baseline, context: "live permission recovered")
+        viewModel.stop()
+        host.layoutAndPump()
+        try assertMatchesBaseline(baseline, context: "live stopped after recovery")
+
+        // 3. 2D map <-> 1D curve toggle keeps spectrum card, header, and plot area identical.
+        viewModel.visualizationMode = .curve1D
+        host.layoutAndPump()
+        try assertMatchesBaseline(baseline, context: "1D curve mode")
+
+        viewModel.visualizationMode = .map2D
+        host.layoutAndPump()
+        try assertMatchesBaseline(baseline, context: "2D map mode restored")
+
+        // 4. Inspector tab switch (Spatial DSP <-> Input Monitor) and monitor state/warning toggles.
+        uiState.selectedInspectorTab = .inputMonitor
+        host.layoutAndPump()
+        try assertMatchesBaseline(baseline, context: "input monitor tab")
+        let inputMonitorHeaderBaseline = try #require(host.elementFrame(for: "inputMonitorHeader"))
+
+        await inputMonitor.startMonitoringAsync()
+        #expect(inputMonitor.isRunning)
+        #expect(!inputMonitor.hasFeedbackRisk)
+        host.layoutAndPump()
+        try assertMatchesBaseline(baseline, context: "input monitor running")
+        assertFramesMatch(
+            try #require(host.elementFrame(for: "inputMonitorHeader")),
+            inputMonitorHeaderBaseline,
+            context: "inputMonitorHeader (running)"
+        )
+
+        inputMonitor.setMonitoringEnabled(false)
+        #expect(!inputMonitor.isRunning)
+        viewModel.selectOutputDevice(.device(uid: builtInSpeakers.uid))
+        #expect(inputMonitor.hasFeedbackRisk)
+        host.layoutAndPump()
+        try assertMatchesBaseline(baseline, context: "input monitor feedback warning")
+        assertFramesMatch(
+            try #require(host.elementFrame(for: "inputMonitorHeader")),
+            inputMonitorHeaderBaseline,
+            context: "inputMonitorHeader (feedback warning)"
+        )
+
+        // Microphone permission denied guidance inside Input Monitor tab -> recovered.
+        micPermissionChecker.setStatus(.denied)
+        await inputMonitor.startMonitoringAsync()
+        #expect(inputMonitor.shouldShowPermissionGuidance)
+        host.layoutAndPump()
+        try assertMatchesBaseline(baseline, context: "input monitor permission guidance")
+        assertFramesMatch(
+            try #require(host.elementFrame(for: "inputMonitorHeader")),
+            inputMonitorHeaderBaseline,
+            context: "inputMonitorHeader (permission guidance)"
+        )
+
+        micPermissionChecker.setStatus(.authorized)
+        await inputMonitor.startMonitoringAsync()
+        #expect(!inputMonitor.shouldShowPermissionGuidance)
+        #expect(inputMonitor.isRunning)
+        host.layoutAndPump()
+        try assertMatchesBaseline(baseline, context: "input monitor permission recovered")
+        assertFramesMatch(
+            try #require(host.elementFrame(for: "inputMonitorHeader")),
+            inputMonitorHeaderBaseline,
+            context: "inputMonitorHeader (permission recovered)"
+        )
+        inputMonitor.setMonitoringEnabled(false)
+        #expect(!inputMonitor.isRunning)
+
+        viewModel.selectOutputDevice(.device(uid: usbDAC.uid))
+        #expect(!inputMonitor.hasFeedbackRisk)
+        host.layoutAndPump()
+        try assertMatchesBaseline(baseline, context: "input monitor stopped")
+        assertFramesMatch(
+            try #require(host.elementFrame(for: "inputMonitorHeader")),
+            inputMonitorHeaderBaseline,
+            context: "inputMonitorHeader (stopped)"
+        )
+
+        uiState.selectedInspectorTab = .spatialDSP
+        host.layoutAndPump()
+        try assertMatchesBaseline(baseline, context: "back to spatial DSP tab")
+
+        // 5. Mode switch: live <-> file playback (idle -> loaded -> playing -> paused -> sub-tabs).
+        viewModel.selectInputMode(.filePlayback)
+        host.layoutAndPump()
+        try assertMatchesBaseline(baseline, context: "file playback idle")
+
+        viewModel.loadAudioFile(at: URL(fileURLWithPath: "/tmp/invariant-test.wav"))
+        viewModel.setLoopPointA(at: 4.0)
+        viewModel.setLoopPointB(at: 18.0)
+        host.layoutAndPump()
+        try assertMatchesBaseline(baseline, context: "file playback loaded")
+
+        viewModel.playFile()
+        host.layoutAndPump()
+        try assertMatchesBaseline(baseline, context: "file playback playing")
+
+        viewModel.setPlaybackRate(1.25)
+        viewModel.setFilePitchTranspose(semitones: 2)
+        host.layoutAndPump()
+        try assertMatchesBaseline(baseline, context: "file playback latency increased")
+
+        viewModel.resetPlaybackRate()
+        viewModel.setFilePitchTransposeEnabled(false)
+        host.layoutAndPump()
+        try assertMatchesBaseline(baseline, context: "file playback latency decreased")
+
+        viewModel.pauseFile()
+        host.layoutAndPump()
+        try assertMatchesBaseline(baseline, context: "file playback paused")
+
+        viewModel.filePlaybackUIState.selectedTab = .abLoop
+        host.layoutAndPump()
+        try assertMatchesBaseline(baseline, context: "file playback A-B loop tab")
+
+        viewModel.clearLoopPoints()
+        host.layoutAndPump()
+        try assertMatchesBaseline(baseline, context: "file playback A-B loop cleared")
+
+        viewModel.filePlaybackUIState.selectedTab = .speedAndKey
+        host.layoutAndPump()
+        try assertMatchesBaseline(baseline, context: "file playback speed/key tab")
+
+        // 6. Non-displacing notice and error overlays (individual, simultaneous stack, and dismissal).
+        viewModel.selectInputMode(.liveCapture)
+        liveBackend.setStartError(.noDefaultOutputDevice)
+        viewModel.start()
+        host.layoutAndPump()
+        #expect(host.elementFrame(for: "errorNoticeBanner") != nil)
+        try assertMatchesBaseline(baseline, context: "error overlay only")
+
+        // Trigger a simultaneous status notice + monitor error stack.
+        liveBackend.setStartError(nil)
+        viewModel.dismissError()
+        viewModel.handleOutputDeviceFallback(
+            unavailableDeviceUID: usbDAC.uid,
+            fallbackDevice: builtInSpeakers
+        )
+        monitorBackend.setStartError(.noDefaultInputDevice)
+        await inputMonitor.startMonitoringAsync()
+        #expect(inputMonitor.errorMessage != nil)
+        host.layoutAndPump()
+        #expect(host.elementFrame(for: "statusNoticeBanner") != nil)
+        #expect(host.elementFrame(for: "errorNoticeBanner") != nil)
+        try assertMatchesBaseline(baseline, context: "status notice + error overlay stack")
+
+        monitorBackend.setStartError(nil)
+        viewModel.dismissStatusNotice()
+        viewModel.dismissError()
+        inputMonitor.dismissError()
+        host.layoutAndPump()
+        #expect(host.elementFrame(for: "statusNoticeBanner") == nil)
+        #expect(host.elementFrame(for: "errorNoticeBanner") == nil)
+        try assertMatchesBaseline(baseline, context: "overlays dismissed")
+
+        // 7. Window resize intentionally grows spectrum area while keeping dock height fixed,
+        // and subsequent state transitions stay invariant at the resized dimensions.
+        let expandedSize = CGSize(width: 1_080, height: 780)
+        host.resize(to: expandedSize)
+        host.layoutAndPump()
+        let expandedBaseline = try captureBaseline()
+        let defaultSpectrumHeight = try #require(baseline["spectrumSection"]?.height)
+        let expandedSpectrumHeight = try #require(expandedBaseline["spectrumSection"]?.height)
+        #expect(expandedSpectrumHeight >= defaultSpectrumHeight + 90.0)
+        #expect(abs((expandedBaseline["sourceDockSection"]?.height ?? 0) - DesignTokens.Layout.sourceDockHeight) <= 1.0)
+
+        viewModel.selectInputMode(.filePlayback)
+        uiState.selectedInspectorTab = .inputMonitor
+        host.layoutAndPump()
+        try assertMatchesBaseline(expandedBaseline, context: "expanded window mode + tab switch")
+
+        // Returning to default size restores the exact default baseline.
+        viewModel.selectInputMode(.liveCapture)
+        uiState.selectedInspectorTab = .spatialDSP
+        host.resize(to: defaultSize)
+        host.layoutAndPump()
+        try assertMatchesBaseline(baseline, context: "restored default size")
+    }
+
+    private func assertFramesMatch(
+        _ actual: CGRect,
+        _ expected: CGRect,
+        tolerance: CGFloat = 1.0,
+        context: String = ""
+    ) {
+        let label = context.isEmpty ? "" : " [\(context)]"
+        #expect(
+            abs(actual.minX - expected.minX) <= tolerance, "minX shifted\(label): \(actual.minX) vs \(expected.minX)")
+        #expect(
+            abs(actual.minY - expected.minY) <= tolerance, "minY shifted\(label): \(actual.minY) vs \(expected.minY)")
+        #expect(
+            abs(actual.width - expected.width) <= tolerance,
+            "width shifted\(label): \(actual.width) vs \(expected.width)")
+        #expect(
+            abs(actual.height - expected.height) <= tolerance,
+            "height shifted\(label): \(actual.height) vs \(expected.height)")
     }
 }
 
@@ -684,7 +1070,9 @@ private final class LayoutTestLiveSession: AudioPassthroughSession, @unchecked S
 }
 
 private final class LayoutTestLiveBackend: AudioPassthroughBackend, @unchecked Sendable {
+    private let lock = NSLock()
     private let pitchControlStore = PitchShiftControlStore()
+    private var pendingStartError: AudioCaptureError?
 
     var isPitchTransposeEnabled: Bool {
         !pitchControlStore.isBypassed
@@ -692,6 +1080,12 @@ private final class LayoutTestLiveBackend: AudioPassthroughBackend, @unchecked S
 
     var pitchTranspose: PitchTranspose {
         pitchControlStore.transpose
+    }
+
+    func setStartError(_ error: AudioCaptureError?) {
+        lock.lock()
+        pendingStartError = error
+        lock.unlock()
     }
 
     func setPitchTransposeEnabled(_ enabled: Bool) {
@@ -703,7 +1097,13 @@ private final class LayoutTestLiveBackend: AudioPassthroughBackend, @unchecked S
     }
 
     func startSession(for source: AudioCaptureSource) throws -> any AudioPassthroughSession {
-        LayoutTestLiveSession(pitchControlStore: pitchControlStore)
+        lock.lock()
+        let error = pendingStartError
+        lock.unlock()
+        if let error {
+            throw error
+        }
+        return LayoutTestLiveSession(pitchControlStore: pitchControlStore)
     }
 }
 
@@ -860,9 +1260,26 @@ private struct LayoutTestOutputDeviceCatalog: AudioOutputDeviceCataloging {
     func fetchDefaultOutputDevice() throws -> AudioOutputDevice? { defaultDevice }
 }
 
-private struct LayoutTestMicPermissionChecker: MicrophonePermissionChecking {
-    func checkStatus() -> MicrophonePermissionStatus { .authorized }
-    func requestAccess() async -> MicrophonePermissionStatus { .authorized }
+private final class LayoutTestMicPermissionChecker: MicrophonePermissionChecking, @unchecked Sendable {
+    private let lock = NSLock()
+    private var status: MicrophonePermissionStatus = .authorized
+
+    func setStatus(_ newStatus: MicrophonePermissionStatus) {
+        lock.lock()
+        status = newStatus
+        lock.unlock()
+    }
+
+    func checkStatus() -> MicrophonePermissionStatus {
+        lock.lock()
+        defer { lock.unlock() }
+        return status
+    }
+
+    func requestAccess() async -> MicrophonePermissionStatus {
+        checkStatus()
+    }
+
     var systemSettingsURL: URL? { nil }
 }
 
@@ -880,7 +1297,15 @@ private final class LayoutTestMonitorSession: InputMonitorSession, @unchecked Se
     let actualBufferFrameSize: UInt32
     let isAggregateDevice = false
     let levelSnapshot: InputMonitorLevelSnapshot = .silent
-    let latencyMetrics: InputMonitorLatencyMetrics? = nil
+    let latencyMetrics: InputMonitorLatencyMetrics? = InputMonitorLatencyMetrics(
+        inputDeviceLatencySeconds: 0.003,
+        audioIOBufferLatencySeconds: 128.0 / 48_000.0,
+        outputDeviceLatencySeconds: 0.003,
+        sampleRate: 48_000.0,
+        ioBufferFrameSize: 128,
+        isAggregateDevice: false,
+        isMeasured: true
+    )
 
     init(inputDevice: AudioInputDevice, bufferSize: InputMonitorBufferSize) {
         self.inputDevice = inputDevice
@@ -892,11 +1317,26 @@ private final class LayoutTestMonitorSession: InputMonitorSession, @unchecked Se
 }
 
 private final class LayoutTestMonitorBackend: InputMonitorBackend, @unchecked Sendable {
+    private let lock = NSLock()
+    private var pendingStartError: AudioCaptureError?
+
+    func setStartError(_ error: AudioCaptureError?) {
+        lock.lock()
+        pendingStartError = error
+        lock.unlock()
+    }
+
     func startSession(
         inputDevice: AudioInputDevice,
         bufferSize: InputMonitorBufferSize,
         controlStore: InputMonitorControlStore
     ) throws -> any InputMonitorSession {
-        LayoutTestMonitorSession(inputDevice: inputDevice, bufferSize: bufferSize)
+        lock.lock()
+        let error = pendingStartError
+        lock.unlock()
+        if let error {
+            throw error
+        }
+        return LayoutTestMonitorSession(inputDevice: inputDevice, bufferSize: bufferSize)
     }
 }

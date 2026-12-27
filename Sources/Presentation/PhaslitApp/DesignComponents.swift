@@ -214,14 +214,14 @@ struct StatusBadge: View {
     var body: some View {
         HStack(spacing: DesignTokens.Spacing.xs) {
             statusIndicator
+                .frame(width: 12, height: 12, alignment: .center)
             Text(status.label)
                 .font(.caption.weight(.medium))
                 .foregroundStyle(status == .stopped ? .secondary : .primary)
                 .lineLimit(1)
         }
         .padding(.horizontal, DesignTokens.Spacing.sm)
-        .padding(.vertical, 5)
-        .frame(width: fixedWidth, alignment: .center)
+        .frame(width: fixedWidth, height: 24, alignment: .center)
         .background(
             DesignTokens.Status.badgeBackground(for: status, colorScheme: colorScheme),
             in: Capsule()
@@ -244,6 +244,7 @@ struct StatusBadge: View {
         if status == .reconfiguring {
             ProgressView()
                 .controlSize(.mini)
+                .scaleEffect(0.7)
         } else {
             Image(systemName: DesignTokens.Status.symbolName(for: status))
                 .font(.system(size: 8, weight: .semibold))

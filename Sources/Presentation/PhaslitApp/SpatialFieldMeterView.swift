@@ -49,6 +49,7 @@ struct SpatialFieldMeterView: View {
             .onTapGesture(count: 2) {
                 onResetPan()
             }
+            .reportMainWindowLayoutFrame("spectrumPlotArea")
             .help("ダブルクリックで Pan を中央（0.00）にリセット")
 
             HStack {

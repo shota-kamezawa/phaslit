@@ -220,6 +220,7 @@ struct SpatialSpectrumMapView: View {
                 idealHeight: MainWindowLayoutMetrics.spectrumMapCompactHeight,
                 maxHeight: expandsVertically ? .infinity : minPlotHeight
             )
+            .reportMainWindowLayoutFrame("spectrumPlotArea")
             .help("ドラッグで Pan を調整・ダブルクリックで中央（0.00）にリセット")
 
             HStack {

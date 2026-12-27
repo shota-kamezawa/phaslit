@@ -83,14 +83,19 @@ struct ContentView: View {
             HStack(alignment: .center, spacing: DesignTokens.Spacing.md) {
                 headerBrand
                     .fixedSize(horizontal: true, vertical: false)
+                    .reportMainWindowLayoutFrame("headerBrand")
                 Spacer(minLength: DesignTokens.Spacing.md)
                 inputModePicker
                     .frame(width: 210)
+                    .reportMainWindowLayoutFrame("headerInputModePicker")
                 Spacer(minLength: DesignTokens.Spacing.md)
                 StatusBadge(status: viewModel.operationalStatus)
+                    .reportMainWindowLayoutFrame("headerStatusBadge")
                 settingsButton
+                    .reportMainWindowLayoutFrame("headerSettingsButton")
             }
             .frame(maxWidth: .infinity)
+            .frame(height: DesignTokens.Layout.headerHeight)
 
             VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
                 HStack(alignment: .center, spacing: DesignTokens.Spacing.sm) {
@@ -148,7 +153,7 @@ struct ContentView: View {
 
             ScrollView(.vertical) {
                 AdaptiveTwoColumnLayout(
-                    minTwoColumnHeight: isTwoColumn ? bodyInnerHeight : 0
+                    fixedTwoColumnHeight: isTwoColumn ? bodyInnerHeight : nil
                 ) {
                     leadingColumn(
                         isTwoColumn: isTwoColumn,
@@ -204,8 +209,13 @@ struct ContentView: View {
             )
             .padding(DesignTokens.Spacing.md)
             .background {
-                if notice != nil {
-                    Color.clear.reportMainWindowLayoutFrame("statusNoticeBanner")
+                ZStack {
+                    if notice != nil {
+                        Color.clear.reportMainWindowLayoutFrame("statusNoticeBanner")
+                    }
+                    if error != nil {
+                        Color.clear.reportMainWindowLayoutFrame("errorNoticeBanner")
+                    }
                 }
             }
         }
@@ -256,6 +266,7 @@ struct ContentView: View {
                 .reportMainWindowLayoutFrame("spectrumSection")
 
             sourceOrTransportDock
+                .reportMainWindowLayoutFrame("sourceDockSection")
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
     }
@@ -312,6 +323,7 @@ struct ContentView: View {
             Color.secondary.opacity(0.12),
             in: RoundedRectangle(cornerRadius: DesignTokens.Radius.control + 2)
         )
+        .reportMainWindowLayoutFrame("inspectorTabBar")
     }
 
     private func inspectorTabButton(_ tab: MainInspectorTab) -> some View {
@@ -329,17 +341,19 @@ struct ContentView: View {
                     inputMonitorTabIndicator
                 }
             }
-            .frame(maxWidth: .infinity)
+            .frame(maxWidth: .infinity, minHeight: 16)
             .padding(.vertical, 5)
             .padding(.horizontal, DesignTokens.Spacing.sm)
             .background(
                 isSelected ? Color(nsColor: .controlBackgroundColor) : Color.clear,
                 in: RoundedRectangle(cornerRadius: DesignTokens.Radius.control)
             )
+            .contentShape(RoundedRectangle(cornerRadius: DesignTokens.Radius.control))
             .shadow(color: isSelected ? Color.black.opacity(0.08) : .clear, radius: 1, y: 0.5)
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+        .reportMainWindowLayoutFrame(tab == .spatialDSP ? "inspectorTabSpatialDSP" : "inspectorTabInputMonitor")
     }
 
     @ViewBuilder
@@ -348,6 +362,8 @@ struct ContentView: View {
         if monitor.isReconfiguring {
             ProgressView()
                 .controlSize(.mini)
+                .scaleEffect(0.6)
+                .frame(width: 10, height: 10)
         } else if monitor.isRunning {
             Circle()
                 .fill(monitor.levelDisplay.isClipping ? DesignTokens.Status.error : DesignTokens.Status.active)
@@ -560,6 +576,7 @@ struct ContentView: View {
                     .controlSize(.small)
                     .frame(width: 150)
                 }
+                .reportMainWindowLayoutFrame("spectrumHeader")
 
                 switch viewModel.visualizationMode {
                 case .map2D:
@@ -760,11 +777,13 @@ struct ContentView: View {
     private var footerActionSection: some View {
         HStack(spacing: DesignTokens.Spacing.md) {
             bypassButton
+                .reportMainWindowLayoutFrame("footerBypassButton")
 
             footerOutputAndLatencyCluster
                 .frame(maxWidth: .infinity)
 
             primaryActionButton
+                .reportMainWindowLayoutFrame("footerPrimaryActionButton")
         }
     }
 
@@ -796,6 +815,7 @@ struct ContentView: View {
             .pickerStyle(.menu)
             .controlSize(.small)
             .frame(maxWidth: 260)
+            .reportMainWindowLayoutFrame("footerOutputPicker")
 
             Button {
                 viewModel.refreshOutputDevices()
@@ -807,12 +827,21 @@ struct ContentView: View {
             .help("出力オーディオデバイス一覧を更新")
             .accessibilityLabel("出力オーディオデバイス一覧を更新")
 
-            if let latencyPresentation = viewModel.latencyPresentation {
-                LatencyBadgeView(presentation: latencyPresentation, uiState: viewModel.latencyUIState)
-            } else {
-                standbyLatencyPill
+            Group {
+                if let latencyPresentation = viewModel.latencyPresentation {
+                    LatencyBadgeView(
+                        presentation: latencyPresentation,
+                        uiState: viewModel.latencyUIState,
+                        fixedWidth: DesignTokens.Layout.footerLatencyPillWidth,
+                        fixedHeight: DesignTokens.Layout.footerLatencyPillHeight
+                    )
+                } else {
+                    standbyLatencyPill
+                }
             }
+            .reportMainWindowLayoutFrame("footerLatencyPill")
         }
+        .reportMainWindowLayoutFrame("footerOutputAndLatencyCluster")
     }
 
     private var standbyLatencyPill: some View {
@@ -829,10 +858,16 @@ struct ContentView: View {
             Text(rateText)
                 .font(DesignTokens.Typography.numericCaption.weight(.medium))
                 .lineLimit(1)
+                .minimumScaleFactor(0.85)
         }
         .foregroundStyle(.secondary)
         .padding(.horizontal, DesignTokens.Spacing.xs)
         .padding(.vertical, 2)
+        .frame(
+            width: DesignTokens.Layout.footerLatencyPillWidth,
+            height: DesignTokens.Layout.footerLatencyPillHeight,
+            alignment: .center
+        )
         .background(.quaternary.opacity(0.6), in: Capsule())
         .help(viewModel.fftPresetHelpText)
     }

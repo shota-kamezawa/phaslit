@@ -8,7 +8,7 @@ import SwiftUI
 struct InputMonitorSectionView: View {
     @Bindable var monitor: InputMonitorViewModel
 
-    private static let feedbackWarningSlotHeight: CGFloat = 54
+    private static let feedbackWarningSlotHeight: CGFloat = 56
 
     var body: some View {
         SurfaceCard {
@@ -36,6 +36,7 @@ struct InputMonitorSectionView: View {
         SectionHeader("入力モニター") {
             HStack(spacing: DesignTokens.Spacing.sm) {
                 statusIndicator
+                    .frame(width: 14, height: 14, alignment: .center)
                 Toggle("入力モニター", isOn: monitoringToggleBinding)
                     .labelsHidden()
                     .toggleStyle(.switch)
@@ -44,6 +45,7 @@ struct InputMonitorSectionView: View {
                     .help(monitor.isActive ? "入力モニターを停止" : "ハードウェア入力の低遅延モニターを開始")
             }
         }
+        .reportMainWindowLayoutFrame("inputMonitorHeader")
     }
 
     @ViewBuilder
@@ -51,6 +53,7 @@ struct InputMonitorSectionView: View {
         if monitor.isReconfiguring {
             ProgressView()
                 .controlSize(.mini)
+                .scaleEffect(0.7)
         } else if monitor.isRunning {
             Circle()
                 .fill(monitor.levelDisplay.isClipping ? DesignTokens.Status.error : DesignTokens.Status.active)
@@ -229,6 +232,7 @@ struct InputMonitorSectionView: View {
                     .foregroundStyle(.secondary)
             }
         }
+        .frame(height: 22)
     }
 
     private var feedbackWarningSlot: some View {
@@ -244,7 +248,12 @@ struct InputMonitorSectionView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(DesignTokens.Spacing.sm)
-                .frame(maxWidth: .infinity, minHeight: Self.feedbackWarningSlotHeight, alignment: .topLeading)
+                .frame(
+                    maxWidth: .infinity,
+                    minHeight: Self.feedbackWarningSlotHeight,
+                    maxHeight: Self.feedbackWarningSlotHeight,
+                    alignment: .topLeading
+                )
                 .background(
                     DesignTokens.Status.warning.opacity(0.11),
                     in: RoundedRectangle(cornerRadius: DesignTokens.Radius.plot)
