@@ -157,7 +157,7 @@ flowchart TB
 
 ## 5. ビジュアル・トークン規約（Light / Dark 両対応）
 
-色・余白・角丸・タイポグラフィは各 View へ直接ハードコードせず、`Sources/Presentation/PhaslitApp/` のデザイントークン経由で参照します。
+色・余白・角丸・タイポグラフィは各 View へ直接ハードコードせず、`Sources/Presentation/PhaslitApp/DesignTokens.swift`（`DesignTokens`）経由で参照します。
 
 ### 5.1 サーフェス・境界線トークン
 
@@ -200,6 +200,8 @@ flowchart TB
   - 数値・時刻・周波数・レイテンシー: 必ず `.monospacedDigit()` を指定し、値域の最大桁数に見合う `minWidth` を確保して横揺れを防止します（例: Pan `60 pt`、Gain `60 pt`、時刻 `42 pt`、半音 `54 pt`、速度 `44 pt`）。
 
 ### 5.4 共通 UI コンポーネント
+
+実装先: `Sources/Presentation/PhaslitApp/DesignComponents.swift`
 
 - `SurfaceCard`: 背景・角丸・境界線・内側余白を統一したコンテナ。
 - `SectionHeader`: 見出し・補助注記・右端アクションスロット（固定高）を揃えるヘッダー行。

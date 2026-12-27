@@ -141,6 +141,10 @@ run = "python3 scripts/generate-icons.py"
 description = "README 用スクリーンショットを再生成"
 run = "python3 scripts/generate-screenshots.py"
 
+[tasks."generate:ui-catalog"]
+description = "状態網羅 UI ビジュアルカタログ（14 シーン × Light / Dark PNG + 比較 HTML）を生成"
+run = "python3 scripts/generate-ui-catalog.py"
+
 [tasks.check]
 description = "ローカル静的検証・スクリプトテストを一括実行"
 depends = [

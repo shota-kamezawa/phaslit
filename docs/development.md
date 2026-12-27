@@ -131,6 +131,20 @@ mise run generate:screenshots --output-dir /tmp/phaslit-screenshots
 
 通常の `mise run test` / `mise run coverage` 実行時（`PHASLIT_SCREENSHOT_OUTPUT_DIR` 未指定時）はこのテストがスキップされるため、ユニットテストのカバレッジ計測とは分離されています。
 
+## UI ビジュアルカタログの自動生成
+
+主要 UI 状態（14 シーン × Light / Dark）の Retina（2x）PNG とブラウザで並列比較できる HTML インデックス（`index.html`）を、アプリを起動せずオフスクリーン描画テスト（`UICatalogGeneratorTests`）で決定的に生成できます。
+
+```bash
+# build/ui-catalog/ 配下へ生成（build/ は .gitignore 対象）
+mise run generate:ui-catalog
+
+# 出力先を変更する場合
+mise run generate:ui-catalog --output-dir /tmp/phaslit-ui-catalog
+```
+
+通常の `mise run test` / `mise run coverage` 実行時（`PHASLIT_UI_CATALOG_OUTPUT_DIR` 未指定時）はこのテストがスキップされます。必須シーン一覧や設計上の制約は [docs/design.md](design.md) を参照してください。
+
 ## アプリアイコン派生アセットの自動生成
 
 `Resources/AppIcon.icon` を更新した際は、`mise run generate:icons` で Xcode 同梱の Icon Composer（`ictool`）と `iconutil` を用いて派生アセットを一括再生成できます。
