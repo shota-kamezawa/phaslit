@@ -2,7 +2,7 @@
 
 このファイルは、Phaslit リポジトリでの開発・設計・レビュー時に常時適用される規約・知財・配布方針のガードレールです。新規セッションを含むすべての開発作業で以下を遵守してください。
 
-> 構造探索・設計時は [`docs/architecture.md`](docs/architecture.md)（9 ターゲット構成・依存規則・不変条件）、UI 開発時は [`docs/design.md`](docs/design.md)（情報設計・レイアウト不変条件・デザイン規約）を参照してください。
+> 構造探索・設計時は広範囲のソースを読み込む前に [`docs/architecture.md`](docs/architecture.md)（9 ターゲット構成・依存規則・機能スライス索引・不変条件）を、UI 開発時は [`docs/design.md`](docs/design.md)（情報設計・レイアウト不変条件・デザイン規約）を参照してください。
 
 ## 1. Apple 規約・配布方針
 
