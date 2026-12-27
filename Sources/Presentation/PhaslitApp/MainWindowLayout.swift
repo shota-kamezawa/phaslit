@@ -81,15 +81,17 @@ enum MainWindowLayoutMetrics {
 /// Responsive two-column SwiftUI `Layout` that preserves subview structural identity across width changes.
 ///
 /// When the proposed width meets or exceeds `breakpoint`, the first two subviews are placed side by side
-/// using `leadingWidthRatio` and matched to at least `minTwoColumnHeight` so flexible panels (such as the
-/// 2D spectrum map) naturally expand to fill available vertical space. Below `breakpoint`, all subviews
-/// stack vertically in a single column.
+/// using `leadingWidthRatio`. When `fixedTwoColumnHeight` is provided, both columns are sized independently
+/// to that exact viewport height so height changes inside one column never stretch or shift the other column.
+/// Otherwise both columns match at least `minTwoColumnHeight`. Below `breakpoint`, all subviews stack
+/// vertically in a single column.
 struct AdaptiveTwoColumnLayout: Layout {
     var breakpoint: CGFloat = MainWindowLayoutMetrics.twoColumnContentBreakpoint
     var columnSpacing: CGFloat = MainWindowLayoutMetrics.columnSpacing
     var stackSpacing: CGFloat = MainWindowLayoutMetrics.stackSpacing
     var leadingWidthRatio: CGFloat = MainWindowLayoutMetrics.leadingColumnWidthRatio
     var minTwoColumnHeight: CGFloat = 0
+    var fixedTwoColumnHeight: CGFloat? = nil
 
     func sizeThatFits(
         proposal: ProposedViewSize,
@@ -106,6 +108,9 @@ struct AdaptiveTwoColumnLayout: Layout {
         if subviews.count == 2,
             MainWindowLayoutMetrics.isTwoColumn(contentWidth: availableWidth, breakpoint: breakpoint)
         {
+            if let fixedTwoColumnHeight, fixedTwoColumnHeight.isFinite, fixedTwoColumnHeight > 0 {
+                return CGSize(width: availableWidth, height: fixedTwoColumnHeight)
+            }
             let widths = MainWindowLayoutMetrics.columnWidths(
                 contentWidth: availableWidth,
                 spacing: columnSpacing,
@@ -149,8 +154,14 @@ struct AdaptiveTwoColumnLayout: Layout {
                 spacing: columnSpacing,
                 leadingWidthRatio: leadingWidthRatio
             )
-            let leadingProposal = ProposedViewSize(width: widths.leading, height: bounds.height)
-            let trailingProposal = ProposedViewSize(width: widths.trailing, height: bounds.height)
+            let columnHeight: CGFloat
+            if let fixedTwoColumnHeight, fixedTwoColumnHeight.isFinite, fixedTwoColumnHeight > 0 {
+                columnHeight = fixedTwoColumnHeight
+            } else {
+                columnHeight = bounds.height
+            }
+            let leadingProposal = ProposedViewSize(width: widths.leading, height: columnHeight)
+            let trailingProposal = ProposedViewSize(width: widths.trailing, height: columnHeight)
 
             subviews[0].place(
                 at: CGPoint(x: bounds.minX, y: bounds.minY),

@@ -103,6 +103,7 @@ flowchart TB
 | `statusBadgeWidth` | `104 pt` | 固定幅（状態文言長の変化によるヘッダー横揺れを防止） |
 | `bypassButtonWidth` | `124 pt` | 固定幅（`Bypass` / `Bypass: ON` の幅を統一） |
 | `primaryActionWidth` | `124 pt` | 固定幅（ライブ／ファイル共通の右端プライマリボタン幅） |
+| `footerLatencyPillWidth × footerLatencyPillHeight` | `112 × 20 pt` | 固定寸法（フッターの周波数／レイテンシー表示ピル変化による横揺れを防止） |
 
 > 寸法検算:
 >

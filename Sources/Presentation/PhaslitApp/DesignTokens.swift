@@ -190,6 +190,8 @@ enum DesignTokens {
         static let statusBadgeWidth: CGFloat = 104
         static let bypassButtonWidth: CGFloat = 124
         static let primaryActionWidth: CGFloat = 124
+        static let footerLatencyPillWidth: CGFloat = 112
+        static let footerLatencyPillHeight: CGFloat = 20
         static let overlayMaxWidth: CGFloat = 360
         static let overlayStackSpacing: CGFloat = 8
 

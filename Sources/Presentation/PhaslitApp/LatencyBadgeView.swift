@@ -7,6 +7,8 @@ import SwiftUI
 struct LatencyBadgeView: View {
     let presentation: LatencyBadgePresentation
     @Bindable var uiState: LatencyBadgeUIState
+    var fixedWidth: CGFloat? = nil
+    var fixedHeight: CGFloat? = nil
 
     var body: some View {
         Button {
@@ -18,11 +20,14 @@ struct LatencyBadgeView: View {
                 Text(presentation.compactText)
                     .font(.caption.monospacedDigit().weight(.medium))
                     .lineLimit(1)
+                    .minimumScaleFactor(0.85)
             }
             .foregroundStyle(.secondary)
-            .padding(.horizontal, 6)
+            .padding(.horizontal, DesignTokens.Spacing.xs)
             .padding(.vertical, 2)
+            .frame(width: fixedWidth, height: fixedHeight, alignment: .center)
             .background(.quaternary.opacity(0.6), in: Capsule())
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .help(presentation.tooltipText)

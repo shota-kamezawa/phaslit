@@ -21,6 +21,8 @@ struct DesignSystemTests {
         #expect(DesignTokens.Layout.statusBadgeWidth == 104)
         #expect(DesignTokens.Layout.bypassButtonWidth == 124)
         #expect(DesignTokens.Layout.primaryActionWidth == 124)
+        #expect(DesignTokens.Layout.footerLatencyPillWidth == 112)
+        #expect(DesignTokens.Layout.footerLatencyPillHeight == 20)
 
         // Verify minHeight viewport still leaves >= minSpectrumCardHeight (docs/design.md Section 3.1).
         let minViewportHeight =
@@ -179,8 +181,63 @@ struct DesignSystemTests {
             )
         }
     }
+
+    @Test("StatusBadge maintains identical 104x24 pt bounds across all five operational statuses")
+    func statusBadgeFrameRemainsInvariantAcrossStatuses() throws {
+        let statuses: [OperationalStatus] = [.stopped, .active, .bypassed, .reconfiguring, .paused]
+        let expectedWidth = DesignTokens.Layout.statusBadgeWidth
+        let expectedHeight: CGFloat = 24
+
+        for status in statuses {
+            let recorder = BadgeFrameRecorder()
+            let view = StatusBadge(status: status)
+                .background(
+                    GeometryReader { proxy in
+                        Color.clear.preference(
+                            key: BadgeFramePreferenceKey.self,
+                            value: proxy.size
+                        )
+                    }
+                )
+                .onPreferenceChange(BadgeFramePreferenceKey.self) { size in
+                    recorder.size = size
+                }
+
+            let host = OffscreenRenderHost(
+                rootView: view,
+                appearanceName: .aqua,
+                size: CGSize(width: 160, height: 60)
+            )
+            defer { host.tearDown() }
+            host.pumpRunLoop(for: 0.05)
+
+            let measured = try #require(recorder.size, "Missing size for status \(status)")
+            #expect(
+                abs(measured.width - expectedWidth) <= 1.0,
+                "StatusBadge width shifted for \(status): \(measured.width) vs \(expectedWidth)"
+            )
+            #expect(
+                abs(measured.height - expectedHeight) <= 1.0,
+                "StatusBadge height shifted for \(status): \(measured.height) vs \(expectedHeight)"
+            )
+        }
+    }
 }
 
 private final class HoverStateBox {
     var lastValue: Bool?
+}
+
+private final class BadgeFrameRecorder {
+    var size: CGSize?
+}
+
+private struct BadgeFramePreferenceKey: PreferenceKey {
+    static let defaultValue: CGSize? = nil
+
+    static func reduce(value: inout CGSize?, nextValue: () -> CGSize?) {
+        if let next = nextValue() {
+            value = next
+        }
+    }
 }
