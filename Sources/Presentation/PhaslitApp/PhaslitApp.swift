@@ -13,6 +13,7 @@ struct PhaslitApp: App {
         Window("Phaslit", id: Self.mainWindowID) {
             ContentView(
                 viewModel: appDelegate.viewModel,
+                uiState: appDelegate.mainWindowUIState,
                 onRegisterMainWindowOpener: { opener in
                     appDelegate.registerMainWindowOpener(opener)
                 },
@@ -37,11 +38,21 @@ struct PhaslitApp: App {
             }
         }
 
+        Settings {
+            SettingsView(
+                viewModel: appDelegate.viewModel,
+                uiState: appDelegate.settingsUIState
+            )
+        }
+
         MenuBarExtra {
             MenuBarMenuContentView(
                 viewModel: appDelegate.viewModel,
                 onOpenMainWindow: { openMainWindow in
                     appDelegate.openMainWindow(using: openMainWindow)
+                },
+                onOpenSettings: { openSettings in
+                    appDelegate.openSettingsWindow(using: openSettings)
                 },
                 onQuit: {
                     appDelegate.quitApplication()
@@ -58,6 +69,8 @@ struct PhaslitApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let viewModel: PhaslitViewModel
     let lifecycleController: AppLifecycleController
+    let mainWindowUIState = MainWindowUIState()
+    let settingsUIState = SettingsUIState()
 
     private let workspaceNotificationCenter: NotificationCenter
     private let activateApplication: @MainActor () -> Void
@@ -145,6 +158,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         lifecycleController.openMainWindow()
         pendingMainWindowOpener = nil
+    }
+
+    /// Opens the standard macOS Settings scene and activates the app so it comes to front
+    /// even when the Dock icon is hidden in resident accessory mode.
+    func openSettingsWindow(using opener: @MainActor () -> Void) {
+        activateApplication()
+        opener()
     }
 
     func quitApplication() {

@@ -37,21 +37,13 @@ struct TransposeControlView: View {
         let formattedValue = PhaslitViewModel.formatPitchTranspose(transpose)
 
         VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 6) {
-                Toggle(isOn: enabledBinding) {
-                    Label("トランスポーズ", systemImage: "tuningfork")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(isTransposeEnabled ? .primary : .secondary)
-                        .lineLimit(1)
-                }
-                .toggleStyle(.switch)
-                .controlSize(.mini)
-                .fixedSize(horizontal: true, vertical: false)
-                .disabled(!isEnabled)
-                .help(Self.toggleHelpText(transpose: transpose, isTransposeEnabled: isTransposeEnabled))
-                .accessibilityLabel("トランスポーズの有効／無効")
+            HStack(spacing: DesignTokens.Spacing.xs) {
+                Label("トランスポーズ", systemImage: "tuningfork")
+                    .font(DesignTokens.Typography.caption.weight(.medium))
+                    .foregroundStyle(isTransposeEnabled ? .primary : .secondary)
+                    .lineLimit(1)
 
-                Spacer(minLength: 4)
+                Spacer(minLength: DesignTokens.Spacing.xxs)
 
                 Button {
                     onStep(-PitchTranspose.stepSemitones)
@@ -65,9 +57,9 @@ struct TransposeControlView: View {
                 .help("1 半音下げる（OFF 中は自動で ON）")
 
                 Text(formattedValue)
-                    .font(.caption.monospacedDigit().weight(.medium))
+                    .font(DesignTokens.Typography.numericCaption.weight(.medium))
                     .foregroundStyle(isTransposeEnabled ? Color.accentColor : .secondary)
-                    .frame(minWidth: 52, alignment: .center)
+                    .frame(minWidth: DesignTokens.Typography.NumericMinWidth.semitone, alignment: .center)
 
                 Button {
                     onStep(PitchTranspose.stepSemitones)
@@ -88,6 +80,14 @@ struct TransposeControlView: View {
                 .disabled(!isEnabled || transpose.isDefault)
                 .opacity(isTransposeEnabled ? 1.0 : 0.75)
                 .help("半音数を 0 にリセット（ON/OFF 状態は維持）")
+
+                Toggle("トランスポーズ", isOn: enabledBinding)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+                    .disabled(!isEnabled)
+                    .help(Self.toggleHelpText(transpose: transpose, isTransposeEnabled: isTransposeEnabled))
+                    .accessibilityLabel("トランスポーズの有効／無効")
             }
 
             Slider(

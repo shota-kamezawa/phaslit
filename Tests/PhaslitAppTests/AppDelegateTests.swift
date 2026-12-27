@@ -97,6 +97,15 @@ struct AppDelegateTests {
         // Closing attached window A updates lifecycle state.
         delegate.handleMainWindowClosed(windowA)
         #expect(!delegate.lifecycleController.isMainWindowOpen)
+
+        // Opening settings activates the application and invokes the provided opener.
+        let activateCountBeforeSettings = recorder.delegateActivateCount
+        var settingsOpenCalls = 0
+        delegate.openSettingsWindow {
+            settingsOpenCalls += 1
+        }
+        #expect(settingsOpenCalls == 1)
+        #expect(recorder.delegateActivateCount == activateCountBeforeSettings + 1)
     }
 
     @Test("Delegates NSApplicationDelegate hooks and handles system power-off notification and cleanup")

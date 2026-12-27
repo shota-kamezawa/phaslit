@@ -2,37 +2,47 @@ import Foundation
 import PhaslitDSP
 import SwiftUI
 
-/// Compact visual preview of the stereo spatial soft-mask curve across L (-1.0) to R (+1.0).
+/// Visual preview of the stereo spatial soft-mask curve across L (-1.0) to R (+1.0),
+/// sharing the same dark plot surface and sizing contract as `SpatialSpectrumMapView`.
 ///
 /// Renders purely from the current `SpatialParameters` without touching the audio thread.
 struct SpatialFieldMeterView: View {
     let parameters: SpatialParameters
     let isRunning: Bool
     let onResetPan: () -> Void
+    var minPlotHeight: CGFloat = MainWindowLayoutMetrics.spectrumMapMinHeight
+    var expandsVertically: Bool = false
 
     nonisolated private static let ln2: Double = 0.6931471805599453
     private static let curveSamples = 96
 
     var body: some View {
-        VStack(spacing: 4) {
+        VStack(spacing: DesignTokens.Spacing.xxs) {
             Canvas { context, size in
                 drawField(in: &context, size: size)
             }
-            .frame(height: 44)
-            .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 8))
+            .frame(
+                minHeight: minPlotHeight,
+                idealHeight: MainWindowLayoutMetrics.spectrumMapCompactHeight,
+                maxHeight: expandsVertically ? .infinity : minPlotHeight
+            )
+            .background(
+                DesignTokens.Surface.plot,
+                in: RoundedRectangle(cornerRadius: DesignTokens.Radius.plot)
+            )
             .overlay(
-                RoundedRectangle(cornerRadius: 8)
-                    .strokeBorder(.separator.opacity(0.5), lineWidth: 1)
+                RoundedRectangle(cornerRadius: DesignTokens.Radius.plot)
+                    .strokeBorder(.separator.opacity(0.5), lineWidth: DesignTokens.Radius.borderWidth)
             )
             .overlay(alignment: .topTrailing) {
                 if parameters.bypass {
                     Text("BYPASS")
                         .font(.system(size: 9, weight: .semibold, design: .rounded))
-                        .foregroundStyle(.orange)
-                        .padding(.horizontal, 5)
+                        .foregroundStyle(DesignTokens.Status.bypass)
+                        .padding(.horizontal, 6)
                         .padding(.vertical, 2)
-                        .background(Color.orange.opacity(0.15), in: Capsule())
-                        .padding(5)
+                        .background(DesignTokens.Status.bypass.opacity(0.22), in: Capsule())
+                        .padding(6)
                 }
             }
             .contentShape(Rectangle())
@@ -44,7 +54,11 @@ struct SpatialFieldMeterView: View {
             HStack {
                 Text("L")
                 Spacer()
+                Text("L50")
+                Spacer()
                 Text("C")
+                Spacer()
+                Text("R50")
                 Spacer()
                 Text("R")
             }
@@ -55,9 +69,9 @@ struct SpatialFieldMeterView: View {
     }
 
     private func drawField(in context: inout GraphicsContext, size: CGSize) {
-        let insetX: CGFloat = 6
-        let topPad: CGFloat = 6
-        let bottomPad: CGFloat = 5
+        let insetX: CGFloat = 10
+        let topPad: CGFloat = 12
+        let bottomPad: CGFloat = 10
         let plotWidth = max(1, size.width - insetX * 2)
         let plotHeight = max(1, size.height - topPad - bottomPad)
 
@@ -68,8 +82,8 @@ struct SpatialFieldMeterView: View {
         centerGuide.addLine(to: CGPoint(x: centerX, y: size.height - bottomPad))
         context.stroke(
             centerGuide,
-            with: .color(.secondary.opacity(0.3)),
-            style: StrokeStyle(lineWidth: 1, dash: [2, 2])
+            with: .color(.white.opacity(0.2)),
+            style: StrokeStyle(lineWidth: 1, dash: [3, 3])
         )
 
         let curveColor = activeCurveColor
@@ -98,10 +112,10 @@ struct SpatialFieldMeterView: View {
         fillPath.addLine(to: CGPoint(x: insetX + plotWidth, y: baseY))
         fillPath.closeSubpath()
 
-        context.fill(fillPath, with: .color(curveColor.opacity(parameters.bypass ? 0.1 : 0.22)))
+        context.fill(fillPath, with: .color(curveColor.opacity(parameters.bypass ? 0.14 : 0.24)))
         context.stroke(
             strokePath,
-            with: .color(curveColor.opacity(parameters.bypass ? 0.5 : 0.95)),
+            with: .color(curveColor.opacity(parameters.bypass ? 0.65 : 0.95)),
             style: StrokeStyle(
                 lineWidth: 1.75,
                 lineCap: .round,
@@ -118,23 +132,23 @@ struct SpatialFieldMeterView: View {
         markerPath.addLine(to: CGPoint(x: markerX, y: baseY + 1))
         context.stroke(
             markerPath,
-            with: .color(curveColor.opacity(parameters.bypass ? 0.45 : 0.9)),
+            with: .color(curveColor.opacity(parameters.bypass ? 0.55 : 0.9)),
             lineWidth: 1.5
         )
     }
 
     private var activeCurveColor: Color {
         if parameters.bypass {
-            return .orange
+            return DesignTokens.Status.bypass
         }
         if !isRunning {
-            return .secondary
+            return DesignTokens.Status.stopped
         }
         switch parameters.mode {
         case .isolate:
-            return .accentColor
+            return DesignTokens.Status.maskIsolate
         case .cut:
-            return .pink
+            return DesignTokens.Status.maskCut
         }
     }
 

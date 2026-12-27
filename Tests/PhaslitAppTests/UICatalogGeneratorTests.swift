@@ -113,32 +113,55 @@ struct UICatalogGeneratorTests {
     ) async throws -> Data {
         switch scene {
         case .settingsGeneral:
-            return try renderStaticView(
-                CatalogSettingsGeneralPreview(),
-                size: scene.renderSize,
-                appearance: appearance,
-                windowTitle: "Phaslit 設定 — 一般"
-            )
+            return try renderSettingsScene(tab: .general, size: scene.renderSize, appearance: appearance)
         case .settingsAudio:
-            return try renderStaticView(
-                CatalogSettingsAudioPreview(),
-                size: scene.renderSize,
-                appearance: appearance,
-                windowTitle: "Phaslit 設定 — オーディオ"
-            )
+            return try renderSettingsScene(tab: .audio, size: scene.renderSize, appearance: appearance)
         default:
             return try await renderMainWindowScene(scene, appearance: appearance)
         }
     }
 
-    private func renderStaticView<Content: View>(
-        _ view: Content,
+    private func renderSettingsScene(
+        tab: SettingsTab,
         size: CGSize,
-        appearance: CatalogAppearance,
-        windowTitle: String
+        appearance: CatalogAppearance
     ) throws -> Data {
+        let builtInSpeakers = OffscreenTestFixtures.builtInSpeakers
+        let studioHeadphones = OffscreenTestFixtures.studioHeadphones
+        let outputCatalog = OffscreenMockOutputDeviceCatalog(
+            devices: [builtInSpeakers, studioHeadphones],
+            defaultDevice: builtInSpeakers
+        )
+        let viewModel = PhaslitViewModel(
+            engine: ProcessTapAudioEngine(backend: OffscreenMockLiveBackend()),
+            fileEngine: AudioFilePlaybackEngine(backend: OffscreenMockFileBackend()),
+            parameterStore: SpatialParameterStore(),
+            settingsStore: InMemorySettingsStore(),
+            restorePersistedParameters: false,
+            processFetcher: { OffscreenTestFixtures.sampleProcesses },
+            observerStarter: { _ in {} },
+            permissionChecker: OffscreenMockPermissionChecker(status: .granted),
+            outputDeviceCatalog: outputCatalog
+        )
+        defer { viewModel.shutdown() }
+
+        viewModel.isMenuBarResidentEnabled = true
+        viewModel.hideDockIconWhenWindowClosed = true
+        viewModel.selectOutputDevice(.device(uid: studioHeadphones.uid))
+
+        let rootView: AnyView
+        let windowTitle: String
+        switch tab {
+        case .general:
+            rootView = AnyView(SettingsGeneralTabView(viewModel: viewModel))
+            windowTitle = "Phaslit 設定 — 一般"
+        case .audio:
+            rootView = AnyView(SettingsAudioTabView(viewModel: viewModel))
+            windowTitle = "Phaslit 設定 — オーディオ"
+        }
+
         let host = OffscreenRenderHost(
-            rootView: view,
+            rootView: rootView,
             appearanceName: appearance.nsAppearanceName,
             size: size,
             windowTitle: windowTitle
@@ -199,14 +222,15 @@ struct UICatalogGeneratorTests {
         )
         defer { viewModel.shutdown() }
 
+        let uiState = MainWindowUIState()
         inputMonitor.refreshInputDevices()
-        await configureViewModel(viewModel, for: scene)
+        await configureViewModel(viewModel, uiState: uiState, for: scene)
 
         let rootView: AnyView
         switch scene {
         case .liveNoticeOverlay:
             rootView = AnyView(
-                ContentView(viewModel: viewModel)
+                ContentView(viewModel: viewModel, uiState: uiState)
                     .overlay(alignment: .bottomTrailing) {
                         FloatingNoticeOverlay(
                             statusNotice: "選択していた出力先が利用できなくなったため、「Studio Headphones」へ切り替えました。"
@@ -217,7 +241,7 @@ struct UICatalogGeneratorTests {
             )
         case .liveErrorOverlay:
             rootView = AnyView(
-                ContentView(viewModel: viewModel)
+                ContentView(viewModel: viewModel, uiState: uiState)
                     .overlay(alignment: .bottomTrailing) {
                         FloatingNoticeOverlay(
                             statusNotice: "出力先を「Studio Headphones」へ切り替えました。",
@@ -229,7 +253,7 @@ struct UICatalogGeneratorTests {
                     }
             )
         default:
-            rootView = AnyView(ContentView(viewModel: viewModel))
+            rootView = AnyView(ContentView(viewModel: viewModel, uiState: uiState))
         }
 
         let host = OffscreenRenderHost(
@@ -272,31 +296,33 @@ struct UICatalogGeneratorTests {
         return try host.capturePNG()
     }
 
-    private func configureViewModel(_ viewModel: PhaslitViewModel, for scene: CatalogSceneID) async {
+    private func configureViewModel(
+        _ viewModel: PhaslitViewModel,
+        uiState: MainWindowUIState,
+        for scene: CatalogSceneID
+    ) async {
         viewModel.refreshProcesses()
         viewModel.visualizationMode = .map2D
         viewModel.isMenuBarResidentEnabled = true
         viewModel.hideDockIconWhenWindowClosed = false
-        viewModel.inputMonitor.isExpanded = false
+        uiState.selectedInspectorTab = .spatialDSP
+        viewModel.filePlaybackUIState.selectedTab = .speedAndKey
 
         switch scene {
         case .liveActiveDSP:
             viewModel.selectInputMode(.liveCapture)
             viewModel.selectSource(optionID: viewModel.systemAudioSourceOption.id)
             _ = viewModel.applyPreset(id: "builtin.vocal-isolate")
-            viewModel.isFrequencyFilterExpanded = true
             viewModel.start()
 
         case .liveStoppedDSP:
             viewModel.selectInputMode(.liveCapture)
             viewModel.selectSource(optionID: viewModel.systemAudioSourceOption.id)
-            viewModel.isFrequencyFilterExpanded = true
 
         case .liveBypassDSP:
             viewModel.selectInputMode(.liveCapture)
             viewModel.selectSource(optionID: viewModel.systemAudioSourceOption.id)
             _ = viewModel.applyPreset(id: "builtin.vocal-isolate")
-            viewModel.isFrequencyFilterExpanded = true
             viewModel.start()
             viewModel.bypass = true
 
@@ -305,7 +331,6 @@ struct UICatalogGeneratorTests {
             viewModel.selectSource(optionID: viewModel.systemAudioSourceOption.id)
             _ = viewModel.applyPreset(id: "builtin.vocal-isolate")
             viewModel.visualizationMode = .curve1D
-            viewModel.isFrequencyFilterExpanded = false
             viewModel.start()
 
         case .livePermissionDenied:
@@ -316,22 +341,18 @@ struct UICatalogGeneratorTests {
             viewModel.selectInputMode(.liveCapture)
             viewModel.selectSource(optionID: viewModel.systemAudioSourceOption.id)
             _ = viewModel.applyPreset(id: "builtin.vocal-isolate")
-            viewModel.isFrequencyFilterExpanded = false
             viewModel.start()
 
         case .liveErrorOverlay:
             viewModel.selectInputMode(.liveCapture)
             viewModel.selectSource(optionID: viewModel.systemAudioSourceOption.id)
-            viewModel.isFrequencyFilterExpanded = false
 
         case .fileIdle:
             viewModel.selectInputMode(.filePlayback)
-            viewModel.isFrequencyFilterExpanded = false
 
         case .filePlayingSpeed:
             viewModel.selectInputMode(.filePlayback)
             _ = viewModel.applyPreset(id: "builtin.left-guitar")
-            viewModel.isFrequencyFilterExpanded = false
             viewModel.loadAudioFile(at: URL(fileURLWithPath: "/tmp/Demo_Session_Mix_48kHz.wav"))
             viewModel.playFile()
             viewModel.seekFile(to: 58.0)
@@ -339,11 +360,11 @@ struct UICatalogGeneratorTests {
             viewModel.setLoopPointA(at: 48.0)
             viewModel.setLoopPointB(at: 72.5)
             viewModel.setLoopEnabled(true)
+            viewModel.filePlaybackUIState.selectedTab = .speedAndKey
 
         case .filePausedABLoop:
             viewModel.selectInputMode(.filePlayback)
             _ = viewModel.applyPreset(id: "builtin.left-guitar")
-            viewModel.isFrequencyFilterExpanded = false
             viewModel.loadAudioFile(at: URL(fileURLWithPath: "/tmp/Demo_Session_Mix_48kHz.wav"))
             viewModel.playFile()
             viewModel.seekFile(to: 64.0)
@@ -351,12 +372,12 @@ struct UICatalogGeneratorTests {
             viewModel.setLoopPointB(at: 72.5)
             viewModel.setLoopEnabled(true)
             viewModel.pauseFile()
+            viewModel.filePlaybackUIState.selectedTab = .abLoop
 
         case .inputMonitorTab:
             viewModel.selectInputMode(.liveCapture)
             viewModel.selectSource(optionID: viewModel.systemAudioSourceOption.id)
-            viewModel.isFrequencyFilterExpanded = false
-            viewModel.inputMonitor.isExpanded = true
+            uiState.selectedInspectorTab = .inputMonitor
             await viewModel.inputMonitor.startMonitoringAsync()
             #expect(viewModel.inputMonitor.isRunning)
             viewModel.inputMonitor.pollLevelSnapshot()
@@ -366,97 +387,10 @@ struct UICatalogGeneratorTests {
             viewModel.selectInputMode(.liveCapture)
             viewModel.selectSource(optionID: viewModel.systemAudioSourceOption.id)
             _ = viewModel.applyPreset(id: "builtin.vocal-isolate")
-            viewModel.isFrequencyFilterExpanded = false
             viewModel.start()
 
         case .settingsGeneral, .settingsAudio:
             break
         }
-    }
-}
-
-// MARK: - Settings Catalog Preview Views (Aligned with docs/design.md Section 2.2)
-
-private struct CatalogSettingsGeneralPreview: View {
-    var body: some View {
-        VStack(alignment: .leading, spacing: DesignTokens.Spacing.md) {
-            SectionHeader("一般", subtitle: "メニューバー常駐と Dock 表示")
-            SurfaceCard {
-                VStack(alignment: .leading, spacing: DesignTokens.Spacing.md) {
-                    Toggle("メニューバーに常駐", isOn: .constant(true))
-                        .toggleStyle(.switch)
-                        .controlSize(.mini)
-                    Toggle("閉じたとき Dock を隠す", isOn: .constant(true))
-                        .toggleStyle(.checkbox)
-                        .controlSize(.small)
-                    Text("メニューバー常駐が有効なとき、メインウィンドウを閉じても音声処理とメニューバー操作を維持します。")
-                        .font(DesignTokens.Typography.caption2)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(DesignTokens.Spacing.lg)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-    }
-}
-
-private struct CatalogSettingsAudioPreview: View {
-    var body: some View {
-        VStack(alignment: .leading, spacing: DesignTokens.Spacing.md) {
-            SectionHeader("オーディオ", subtitle: "FFT サイズ・出力先・入力モニターバッファ")
-            SurfaceCard {
-                VStack(alignment: .leading, spacing: DesignTokens.Spacing.md) {
-                    HStack {
-                        Text("FFT サイズ")
-                            .font(DesignTokens.Typography.parameterLabel)
-                        Spacer()
-                        Picker("FFT サイズ", selection: .constant(0)) {
-                            Text("標準 (2048)").tag(0)
-                            Text("低遅延 (1024)").tag(1)
-                        }
-                        .labelsHidden()
-                        .pickerStyle(.segmented)
-                        .frame(width: 220)
-                    }
-
-                    Divider()
-
-                    HStack {
-                        Text("出力先")
-                            .font(DesignTokens.Typography.parameterLabel)
-                        Spacer()
-                        Text("Studio Headphones (48.0 kHz)")
-                            .font(DesignTokens.Typography.numericCaption)
-                            .foregroundStyle(.secondary)
-                    }
-
-                    Divider()
-
-                    HStack {
-                        Text("入力モニターバッファ")
-                            .font(DesignTokens.Typography.parameterLabel)
-                        Spacer()
-                        Picker("入力モニターバッファ", selection: .constant(128)) {
-                            Text("64").tag(64)
-                            Text("128").tag(128)
-                            Text("256").tag(256)
-                            Text("512").tag(512)
-                        }
-                        .labelsHidden()
-                        .pickerStyle(.segmented)
-                        .frame(width: 220)
-                    }
-
-                    Text("48 kHz 時の推定遅延: FFT 2048 = 42.7 ms / 入力モニター 128 frames ≈ 5.3 ms")
-                        .font(DesignTokens.Typography.numericCaption2)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(DesignTokens.Spacing.lg)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 }

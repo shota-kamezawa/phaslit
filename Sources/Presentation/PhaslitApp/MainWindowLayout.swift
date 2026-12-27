@@ -1,27 +1,56 @@
 import CoreGraphics
+import Observation
 import SwiftUI
 
-/// Shared sizing, breakpoint, and column-proportion constants for the main Phaslit window.
+/// Non-persisted tab selection for the trailing inspector pane in the main window.
+enum MainInspectorTab: String, CaseIterable, Hashable, Sendable {
+    case spatialDSP
+    case inputMonitor
+
+    var label: String {
+        switch self {
+        case .spatialDSP:
+            return "空間 DSP"
+        case .inputMonitor:
+            return "入力モニター"
+        }
+    }
+}
+
+/// Observable non-persisted UI state for the main Phaslit window.
+@MainActor
+@Observable
+final class MainWindowUIState {
+    var selectedInspectorTab: MainInspectorTab
+    let noticeOverlayState = FloatingNoticeOverlayUIState()
+
+    init(selectedInspectorTab: MainInspectorTab = .spatialDSP) {
+        self.selectedInspectorTab = selectedInspectorTab
+    }
+}
+
+/// Shared sizing, breakpoint, and column-proportion constants for the main Phaslit window,
+/// aligned 1:1 with `DesignTokens.Layout` (`docs/design.md` Section 3.1).
 enum MainWindowLayoutMetrics {
     /// Default content size tuned to fit comfortably on 13–14 inch laptop displays without scrolling.
-    static let defaultWidth: CGFloat = 860
-    static let defaultHeight: CGFloat = 690
+    static let defaultWidth: CGFloat = DesignTokens.Layout.defaultWidth
+    static let defaultHeight: CGFloat = DesignTokens.Layout.defaultHeight
 
     /// Minimum resizable window content size; below `twoColumnBreakpoint` the body stacks into one column.
-    static let minWidth: CGFloat = 460
-    static let minHeight: CGFloat = 520
+    static let minWidth: CGFloat = DesignTokens.Layout.minWidth
+    static let minHeight: CGFloat = DesignTokens.Layout.minHeight
 
     /// Window width threshold at or above which the main area uses the two-column layout.
-    static let twoColumnBreakpoint: CGFloat = 700
+    static let twoColumnBreakpoint: CGFloat = DesignTokens.Layout.twoColumnBreakpoint
 
-    static let contentHorizontalPadding: CGFloat = 16
-    static let contentVerticalPadding: CGFloat = 10
-    static let columnSpacing: CGFloat = 14
-    static let stackSpacing: CGFloat = 12
-    static let leadingColumnWidthRatio: CGFloat = 0.53
+    static let contentHorizontalPadding: CGFloat = DesignTokens.Layout.contentHorizontalPadding
+    static let contentVerticalPadding: CGFloat = DesignTokens.Layout.contentVerticalPadding
+    static let columnSpacing: CGFloat = DesignTokens.Layout.columnSpacing
+    static let stackSpacing: CGFloat = DesignTokens.Layout.sectionSpacing
+    static let leadingColumnWidthRatio: CGFloat = DesignTokens.Layout.leadingColumnWidthRatio
 
-    static let spectrumMapMinHeight: CGFloat = 168
-    static let spectrumMapCompactHeight: CGFloat = 176
+    static let spectrumMapMinHeight: CGFloat = DesignTokens.Layout.spectrumPlotMinHeight
+    static let spectrumMapCompactHeight: CGFloat = DesignTokens.Layout.spectrumPlotMinHeight
 
     /// Inner content-width threshold corresponding to `twoColumnBreakpoint` after horizontal padding.
     static var twoColumnContentBreakpoint: CGFloat {

@@ -111,7 +111,7 @@ struct MainWindowLayoutTests {
         }
     }
 
-    @Test("Default window size fits all primary controls without vertical scrolling in both input modes")
+    @Test("Default window size fits all primary controls without vertical scrolling across modes and tabs")
     func defaultWindowFitsWithoutVerticalScrolling() throws {
         let liveBackend = LayoutTestLiveBackend()
         let fileBackend = LayoutTestFileBackend()
@@ -122,51 +122,88 @@ struct MainWindowLayoutTests {
             processFetcher: { [] },
             observerStarter: { _ in {} }
         )
+        let uiState = MainWindowUIState()
 
         let defaultSize = CGSize(
             width: MainWindowLayoutMetrics.defaultWidth,
             height: MainWindowLayoutMetrics.defaultHeight
         )
-        let host = LayoutContentViewHost(viewModel: viewModel, size: defaultSize)
+        let host = LayoutContentViewHost(viewModel: viewModel, uiState: uiState, size: defaultSize)
         defer {
             viewModel.shutdown()
             host.tearDown()
         }
 
-        // 1. Live capture mode with active capture, non-zero transpose, makeup gain, expanded frequency filter, and 2D spectrum map.
+        // 1. Live capture mode + Spatial DSP tab (always-expanded frequency filter).
         viewModel.selectInputMode(.liveCapture)
         viewModel.setLivePitchTranspose(semitones: -2)
         viewModel.makeupGainDb = 6.0
         #expect(viewModel.isLivePitchTransposeEnabled)
         viewModel.start()
-        viewModel.isFrequencyFilterExpanded = true
         viewModel.visualizationMode = .map2D
+        uiState.selectedInspectorTab = .spatialDSP
         host.layoutAndPump()
 
-        let liveScroll = try #require(host.findScrollView())
-        let liveDocumentHeight = try #require(liveScroll.documentView).frame.height
-        let liveViewportHeight = liveScroll.contentView.bounds.height
-        #expect(
-            liveDocumentHeight <= liveViewportHeight + 1.0,
-            "Live mode overflowed vertically: doc=\(liveDocumentHeight), viewport=\(liveViewportHeight)"
-        )
+        for scroll in host.allScrollViews() {
+            let docHeight = try #require(scroll.documentView).frame.height
+            let viewportHeight = scroll.contentView.bounds.height
+            #expect(
+                docHeight <= viewportHeight + 1.0,
+                "Live mode (DSP tab) overflowed vertically: doc=\(docHeight), viewport=\(viewportHeight)"
+            )
+        }
 
-        // 2. File playback mode with loaded file, active playback, A-B loop points, and expanded filter.
+        let liveSpectrumFrame = try #require(host.elementFrame(for: "spectrumSection"))
+        let liveHeaderFrame = try #require(host.elementFrame(for: "headerSection"))
+        let liveFooterFrame = try #require(host.elementFrame(for: "footerSection"))
+
+        // 2. Switch to Input Monitor tab -> spectrum, header, and footer frames stay invariant.
+        uiState.selectedInspectorTab = .inputMonitor
+        host.layoutAndPump()
+        for scroll in host.allScrollViews() {
+            let docHeight = try #require(scroll.documentView).frame.height
+            let viewportHeight = scroll.contentView.bounds.height
+            #expect(
+                docHeight <= viewportHeight + 1.0,
+                "Live mode (Input Monitor tab) overflowed vertically: doc=\(docHeight), viewport=\(viewportHeight)"
+            )
+        }
+        assertFramesMatch(try #require(host.elementFrame(for: "spectrumSection")), liveSpectrumFrame)
+        assertFramesMatch(try #require(host.elementFrame(for: "headerSection")), liveHeaderFrame)
+        assertFramesMatch(try #require(host.elementFrame(for: "footerSection")), liveFooterFrame)
+
+        // 3. File playback mode (speed & key tab, then A-B loop tab) -> no scrolling and zero layout shift.
+        uiState.selectedInspectorTab = .spatialDSP
         viewModel.loadAudioFile(at: URL(fileURLWithPath: "/tmp/layout-test.wav"))
         viewModel.setLoopPointA(at: 5.0)
         viewModel.setLoopPointB(at: 20.0)
         viewModel.playFile()
-        viewModel.isFrequencyFilterExpanded = true
-        viewModel.visualizationMode = .map2D
+        viewModel.filePlaybackUIState.selectedTab = .speedAndKey
         host.layoutAndPump()
 
-        let fileScroll = try #require(host.findScrollView())
-        let fileDocumentHeight = try #require(fileScroll.documentView).frame.height
-        let fileViewportHeight = fileScroll.contentView.bounds.height
-        #expect(
-            fileDocumentHeight <= fileViewportHeight + 1.0,
-            "File mode overflowed vertically: doc=\(fileDocumentHeight), viewport=\(fileViewportHeight)"
-        )
+        for scroll in host.allScrollViews() {
+            let docHeight = try #require(scroll.documentView).frame.height
+            let viewportHeight = scroll.contentView.bounds.height
+            #expect(
+                docHeight <= viewportHeight + 1.0,
+                "File mode (speed/key) overflowed vertically: doc=\(docHeight), viewport=\(viewportHeight)"
+            )
+        }
+        assertFramesMatch(try #require(host.elementFrame(for: "spectrumSection")), liveSpectrumFrame)
+        assertFramesMatch(try #require(host.elementFrame(for: "footerSection")), liveFooterFrame)
+
+        viewModel.filePlaybackUIState.selectedTab = .abLoop
+        host.layoutAndPump()
+        assertFramesMatch(try #require(host.elementFrame(for: "spectrumSection")), liveSpectrumFrame)
+        assertFramesMatch(try #require(host.elementFrame(for: "footerSection")), liveFooterFrame)
+
+        // 4. Toggle 1D curve and bypass -> spectrum card frame remains invariant.
+        viewModel.visualizationMode = .curve1D
+        viewModel.bypass = true
+        host.layoutAndPump()
+        assertFramesMatch(try #require(host.elementFrame(for: "spectrumSection")), liveSpectrumFrame)
+        assertFramesMatch(try #require(host.elementFrame(for: "headerSection")), liveHeaderFrame)
+        assertFramesMatch(try #require(host.elementFrame(for: "footerSection")), liveFooterFrame)
     }
 
     @Test("Window resize between two-column and single-column preserves spectrum attachment and avoids clipping")
@@ -182,9 +219,11 @@ struct MainWindowLayoutTests {
             processFetcher: { [] },
             observerStarter: { _ in {} }
         )
+        let uiState = MainWindowUIState()
 
         let host = LayoutContentViewHost(
             viewModel: viewModel,
+            uiState: uiState,
             size: CGSize(
                 width: MainWindowLayoutMetrics.defaultWidth,
                 height: MainWindowLayoutMetrics.defaultHeight
@@ -216,9 +255,8 @@ struct MainWindowLayoutTests {
         #expect(viewModel.isVisualizationAttached)
         #expect(viewModel.isSpectrumRenderingActive)
 
-        // Expand back to wide 2-column window and toggle modes, filter collapse, and visualization mode.
+        // Expand back to wide 2-column window and toggle modes and visualization mode.
         host.resize(to: CGSize(width: 1_040, height: 740))
-        viewModel.isFrequencyFilterExpanded = false
         viewModel.loadAudioFile(at: URL(fileURLWithPath: "/tmp/resize-test.wav"))
         viewModel.playFile()
         host.layoutAndPump()
@@ -236,7 +274,7 @@ struct MainWindowLayoutTests {
         }
         #expect(reattached)
 
-        // Live-mode drop target state toggles cleanly without disrupting layout.
+        // Drop target overlay toggles cleanly without disrupting attachment.
         viewModel.selectInputMode(.liveCapture)
         viewModel.filePlaybackUIState.isDropTargeted = true
         host.layoutAndPump()
@@ -244,8 +282,8 @@ struct MainWindowLayoutTests {
         host.layoutAndPump()
         #expect(viewModel.isVisualizationAttached)
 
-        // Expanding and collapsing the input monitor card preserves visualization attachment across layouts.
-        viewModel.inputMonitor.isExpanded = true
+        // Switching inspector tabs preserves visualization attachment across layouts.
+        uiState.selectedInspectorTab = .inputMonitor
         host.layoutAndPump()
         #expect(viewModel.isVisualizationAttached)
 
@@ -258,7 +296,7 @@ struct MainWindowLayoutTests {
         host.layoutAndPump()
         #expect(viewModel.isVisualizationAttached)
 
-        viewModel.inputMonitor.isExpanded = false
+        uiState.selectedInspectorTab = .spatialDSP
         host.resize(
             to: CGSize(
                 width: MainWindowLayoutMetrics.defaultWidth,
@@ -269,7 +307,9 @@ struct MainWindowLayoutTests {
         #expect(viewModel.isVisualizationAttached)
     }
 
-    @Test("Output device picker, fallback notice banner, and input monitor output/feedback warning lay out cleanly")
+    @Test(
+        "Output device picker, non-displacing fallback notice overlay, and input monitor feedback warning lay out cleanly"
+    )
     func outputDeviceUIAndFeedbackWarningLayout() throws {
         let builtInSpeakers = AudioOutputDevice(
             id: 10,
@@ -325,18 +365,18 @@ struct MainWindowLayoutTests {
             inputMonitor: inputMonitor
         )
         inputMonitor.refreshInputDevices()
+        let uiState = MainWindowUIState()
 
         let defaultSize = CGSize(
             width: MainWindowLayoutMetrics.defaultWidth,
             height: MainWindowLayoutMetrics.defaultHeight
         )
-        let host = LayoutContentViewHost(viewModel: viewModel, size: defaultSize)
+        let host = LayoutContentViewHost(viewModel: viewModel, uiState: uiState, size: defaultSize)
         defer {
             viewModel.shutdown()
             host.tearDown()
         }
 
-        // Default collapsed state with multiple output devices fits without vertical scrolling.
         #expect(viewModel.outputDeviceOptions.count == 2)
         #expect(viewModel.selectedOutputDeviceOptionID == viewModel.systemDefaultOutputDeviceOption.id)
         host.layoutAndPump()
@@ -344,15 +384,18 @@ struct MainWindowLayoutTests {
         #expect(host.elementFrame(for: "statusNoticeBanner") == nil)
         #expect(host.elementFrame(for: "inputMonitorFeedbackWarningBanner") == nil)
 
-        let scroll = try #require(host.findScrollView())
-        let collapsedDocHeight = try #require(scroll.documentView).frame.height
-        let viewportHeight = scroll.contentView.bounds.height
-        #expect(
-            collapsedDocHeight <= viewportHeight + 1.0,
-            "Default layout with output device picker overflowed vertically: doc=\(collapsedDocHeight), viewport=\(viewportHeight)"
-        )
+        let baselineSpectrumFrame = try #require(host.elementFrame(for: "spectrumSection"))
 
-        // Explicit selection, fallback notice banner, and expanded input monitor with feedback-risk warning.
+        for scroll in host.allScrollViews() {
+            let docHeight = try #require(scroll.documentView).frame.height
+            let viewportHeight = scroll.contentView.bounds.height
+            #expect(
+                docHeight <= viewportHeight + 1.0,
+                "Default layout with output device picker overflowed vertically: doc=\(docHeight), viewport=\(viewportHeight)"
+            )
+        }
+
+        // Explicit selection, fallback notice overlay, and input monitor tab with feedback-risk warning.
         viewModel.selectOutputDevice(.device(uid: usbDAC.uid))
         #expect(!inputMonitor.hasFeedbackRisk)
         host.layoutAndPump()
@@ -361,11 +404,14 @@ struct MainWindowLayoutTests {
             unavailableDeviceUID: usbDAC.uid,
             fallbackDevice: builtInSpeakers
         )
-        inputMonitor.isExpanded = true
+        uiState.selectedInspectorTab = .inputMonitor
         #expect(inputMonitor.hasFeedbackRisk)
         #expect(viewModel.statusNotice != nil)
         host.layoutAndPump()
         #expect(viewModel.isVisualizationAttached)
+
+        // Non-displacing notice overlay must not shift the spectrum section.
+        assertFramesMatch(try #require(host.elementFrame(for: "spectrumSection")), baselineSpectrumFrame)
 
         let noticeFrame = try #require(host.elementFrame(for: "statusNoticeBanner"))
         #expect(noticeFrame.width > 100 && noticeFrame.height > 16)
@@ -373,10 +419,7 @@ struct MainWindowLayoutTests {
         let warningFrame = try #require(host.elementFrame(for: "inputMonitorFeedbackWarningBanner"))
         #expect(warningFrame.width > 100 && warningFrame.height > 16)
 
-        let expandedDocHeight = try #require(scroll.documentView).frame.height
-        #expect(expandedDocHeight > collapsedDocHeight)
-
-        // Minimum-width single-column layout stays attached and keeps both banners within bounds.
+        // Minimum-width single-column layout stays attached and keeps both overlays within bounds.
         host.resize(
             to: CGSize(
                 width: MainWindowLayoutMetrics.minWidth,
@@ -400,6 +443,13 @@ struct MainWindowLayoutTests {
         host.layoutAndPump()
         #expect(host.elementFrame(for: "statusNoticeBanner") == nil)
         #expect(host.elementFrame(for: "inputMonitorFeedbackWarningBanner") == nil)
+    }
+
+    private func assertFramesMatch(_ actual: CGRect, _ expected: CGRect, tolerance: CGFloat = 1.0) {
+        #expect(abs(actual.minX - expected.minX) <= tolerance)
+        #expect(abs(actual.minY - expected.minY) <= tolerance)
+        #expect(abs(actual.width - expected.width) <= tolerance)
+        #expect(abs(actual.height - expected.height) <= tolerance)
     }
 }
 
@@ -451,6 +501,7 @@ private final class GenericViewHost<Content: View> {
         )
         window.isReleasedWhenClosed = false
         window.contentView = hostingView
+        window.setContentSize(size)
         window.orderFront(nil)
         window.displayIfNeeded()
 
@@ -477,19 +528,55 @@ private final class GenericViewHost<Content: View> {
 }
 
 @MainActor
+@Observable
+private final class HostSizeBox {
+    var size: CGSize
+
+    init(_ size: CGSize) {
+        self.size = size
+    }
+}
+
+private struct SizedContentViewContainer: View {
+    let viewModel: PhaslitViewModel
+    let uiState: MainWindowUIState
+    let sizeBox: HostSizeBox
+    let onFramesChanged: @MainActor ([String: CGRect]) -> Void
+
+    var body: some View {
+        ContentView(viewModel: viewModel, uiState: uiState)
+            .frame(width: sizeBox.size.width, height: sizeBox.size.height)
+            .onPreferenceChange(MainWindowLayoutElementFramesKey.self) { frames in
+                onFramesChanged(frames)
+            }
+    }
+}
+
+@MainActor
 private final class LayoutContentViewHost {
     private let window: NSWindow
     private let hostingView: NSHostingView<AnyView>
     private let frameRecorder = FrameRecorder()
+    private let sizeBox: HostSizeBox
 
-    init(viewModel: PhaslitViewModel, size: CGSize) {
+    init(
+        viewModel: PhaslitViewModel,
+        uiState: MainWindowUIState = MainWindowUIState(),
+        size: CGSize
+    ) {
         _ = NSApplication.shared
         let recorder = frameRecorder
+        let sizeBox = HostSizeBox(size)
+        self.sizeBox = sizeBox
         let rootView = AnyView(
-            ContentView(viewModel: viewModel)
-                .onPreferenceChange(MainWindowLayoutElementFramesKey.self) { frames in
+            SizedContentViewContainer(
+                viewModel: viewModel,
+                uiState: uiState,
+                sizeBox: sizeBox,
+                onFramesChanged: { frames in
                     recorder.frames = frames
                 }
+            )
         )
         let hostingView = NSHostingView(rootView: rootView)
         hostingView.frame = NSRect(origin: .zero, size: size)
@@ -502,6 +589,7 @@ private final class LayoutContentViewHost {
         )
         window.isReleasedWhenClosed = false
         window.contentView = hostingView
+        window.setContentSize(size)
         window.orderFront(nil)
         window.displayIfNeeded()
 
@@ -510,6 +598,7 @@ private final class LayoutContentViewHost {
     }
 
     func resize(to size: CGSize) {
+        sizeBox.size = size
         window.setContentSize(size)
         hostingView.frame = NSRect(origin: .zero, size: size)
         hostingView.needsLayout = true
@@ -537,8 +626,10 @@ private final class LayoutContentViewHost {
         return condition()
     }
 
-    func findScrollView() -> NSScrollView? {
-        Self.firstScrollView(in: hostingView)
+    func allScrollViews() -> [NSScrollView] {
+        var result: [NSScrollView] = []
+        Self.collectScrollViews(in: hostingView, into: &result)
+        return result
     }
 
     func elementFrame(for id: String) -> CGRect? {
@@ -551,16 +642,13 @@ private final class LayoutContentViewHost {
         window.close()
     }
 
-    private static func firstScrollView(in view: NSView) -> NSScrollView? {
+    private static func collectScrollViews(in view: NSView, into result: inout [NSScrollView]) {
         if let scrollView = view as? NSScrollView {
-            return scrollView
+            result.append(scrollView)
         }
         for subview in view.subviews {
-            if let found = firstScrollView(in: subview) {
-                return found
-            }
+            collectScrollViews(in: subview, into: &result)
         }
-        return nil
     }
 }
 
