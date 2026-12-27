@@ -348,6 +348,7 @@ struct ContentView: View {
                 isSelected ? Color(nsColor: .controlBackgroundColor) : Color.clear,
                 in: RoundedRectangle(cornerRadius: DesignTokens.Radius.control)
             )
+            .contentShape(RoundedRectangle(cornerRadius: DesignTokens.Radius.control))
             .shadow(color: isSelected ? Color.black.opacity(0.08) : .clear, radius: 1, y: 0.5)
         }
         .buttonStyle(.plain)
