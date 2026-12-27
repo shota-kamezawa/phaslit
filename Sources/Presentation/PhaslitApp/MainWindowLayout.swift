@@ -22,10 +22,14 @@ enum MainInspectorTab: String, CaseIterable, Hashable, Sendable {
 @Observable
 final class MainWindowUIState {
     var selectedInspectorTab: MainInspectorTab
-    let noticeOverlayState = FloatingNoticeOverlayUIState()
+    let noticeOverlayState: FloatingNoticeOverlayUIState
 
-    init(selectedInspectorTab: MainInspectorTab = .spatialDSP) {
+    init(
+        selectedInspectorTab: MainInspectorTab = .spatialDSP,
+        noticeOverlayState: FloatingNoticeOverlayUIState = FloatingNoticeOverlayUIState()
+    ) {
         self.selectedInspectorTab = selectedInspectorTab
+        self.noticeOverlayState = noticeOverlayState
     }
 }
 

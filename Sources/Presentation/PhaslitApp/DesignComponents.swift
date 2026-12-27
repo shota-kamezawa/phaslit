@@ -255,15 +255,194 @@ struct StatusBadge: View {
 
 // MARK: - FloatingNoticeOverlay
 
-/// Observable UI state controlling the error detail popover in `FloatingNoticeOverlay`,
-/// matching the repository's `@Observable` UI state pattern for deterministic testing.
+/// Priority level for VoiceOver announcements emitted by `FloatingNoticeOverlay`.
+enum FloatingNoticeAnnouncementPriority: Equatable, Sendable {
+    case `default`
+    case high
+}
+
+/// Thread-safe one-shot main-run-loop timer that invalidates automatically on deinit.
+private final class OneShotMainRunLoopTimer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var timer: Timer?
+
+    deinit {
+        cancel()
+    }
+
+    var isActive: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return timer != nil
+    }
+
+    func schedule(after delay: TimeInterval, handler: @escaping @MainActor () -> Void) {
+        cancel()
+        guard delay.isFinite, delay > 0 else {
+            return
+        }
+        let next = Timer(timeInterval: delay, repeats: false) { [weak self] firedTimer in
+            self?.clearReference(matching: firedTimer)
+            MainActor.assumeIsolated {
+                handler()
+            }
+        }
+        lock.lock()
+        timer = next
+        lock.unlock()
+        RunLoop.main.add(next, forMode: .common)
+    }
+
+    func cancel() {
+        lock.lock()
+        let current = timer
+        timer = nil
+        lock.unlock()
+        current?.invalidate()
+    }
+
+    private func clearReference(matching firedTimer: Timer) {
+        lock.lock()
+        if timer === firedTimer {
+            timer = nil
+        }
+        lock.unlock()
+    }
+}
+
+/// Observable UI state controlling `FloatingNoticeOverlay` popover visibility,
+/// 4.0-second auto-dismiss scheduling (paused during hover or VoiceOver focus),
+/// and VoiceOver announcements (`docs/design.md` Section 4).
 @MainActor
 @Observable
 final class FloatingNoticeOverlayUIState {
-    var isErrorDetailPresented: Bool
+    typealias AnnouncementPoster = @MainActor (String, FloatingNoticeAnnouncementPriority) -> Void
 
-    init(isErrorDetailPresented: Bool = false) {
+    static let defaultAutoDismissDuration: TimeInterval = 4.0
+
+    var isErrorDetailPresented: Bool
+    private(set) var isNoticeHovered: Bool = false
+    private(set) var isNoticeAccessibilityFocused: Bool = false
+
+    let autoDismissDuration: TimeInterval
+
+    @ObservationIgnored private let announcementPoster: AnnouncementPoster
+    @ObservationIgnored private let autoDismissTimer = OneShotMainRunLoopTimer()
+    @ObservationIgnored private var currentStatusNotice: String?
+    @ObservationIgnored private var currentErrorMessage: String?
+    @ObservationIgnored private var onAutoDismissNotice: (@MainActor () -> Void)?
+
+    var isAutoDismissPaused: Bool {
+        isNoticeHovered || isNoticeAccessibilityFocused
+    }
+
+    var isAutoDismissScheduled: Bool {
+        autoDismissTimer.isActive
+    }
+
+    init(
+        isErrorDetailPresented: Bool = false,
+        autoDismissDuration: TimeInterval = FloatingNoticeOverlayUIState.defaultAutoDismissDuration,
+        announcementPoster: @escaping AnnouncementPoster = FloatingNoticeOverlayUIState.defaultAnnouncementPoster
+    ) {
         self.isErrorDetailPresented = isErrorDetailPresented
+        self.autoDismissDuration = autoDismissDuration
+        self.announcementPoster = announcementPoster
+    }
+
+    static func defaultAnnouncementPoster(
+        _ message: String,
+        priority: FloatingNoticeAnnouncementPriority
+    ) {
+        var attributed = AttributedString(message)
+        attributed.accessibilitySpeechAnnouncementPriority = priority == .high ? .high : .default
+        AccessibilityNotification.Announcement(attributed).post()
+    }
+
+    func syncStatusNotice(
+        _ statusNotice: String?,
+        onAutoDismiss: @escaping @MainActor () -> Void
+    ) {
+        let normalized = Self.normalize(statusNotice)
+        onAutoDismissNotice = onAutoDismiss
+
+        guard normalized != currentStatusNotice else {
+            if normalized != nil, !isAutoDismissPaused, !autoDismissTimer.isActive {
+                scheduleAutoDismiss()
+            }
+            return
+        }
+
+        currentStatusNotice = normalized
+        autoDismissTimer.cancel()
+
+        if let normalized {
+            announcementPoster(normalized, .default)
+            if !isAutoDismissPaused {
+                scheduleAutoDismiss()
+            }
+        } else {
+            isNoticeHovered = false
+            isNoticeAccessibilityFocused = false
+        }
+    }
+
+    func syncErrorMessage(_ errorMessage: String?) {
+        let normalized = Self.normalize(errorMessage)
+        guard normalized != currentErrorMessage else {
+            return
+        }
+
+        currentErrorMessage = normalized
+        if let normalized {
+            announcementPoster(normalized, .high)
+        } else {
+            isErrorDetailPresented = false
+        }
+    }
+
+    func setNoticeHovered(_ hovering: Bool) {
+        guard isNoticeHovered != hovering else {
+            return
+        }
+        isNoticeHovered = hovering
+        updateTimerForPauseState()
+    }
+
+    func setNoticeAccessibilityFocused(_ focused: Bool) {
+        guard isNoticeAccessibilityFocused != focused else {
+            return
+        }
+        isNoticeAccessibilityFocused = focused
+        updateTimerForPauseState()
+    }
+
+    func cancelAutoDismiss() {
+        autoDismissTimer.cancel()
+    }
+
+    private func updateTimerForPauseState() {
+        if isAutoDismissPaused {
+            autoDismissTimer.cancel()
+        } else if currentStatusNotice != nil {
+            scheduleAutoDismiss()
+        }
+    }
+
+    private func scheduleAutoDismiss() {
+        autoDismissTimer.schedule(after: autoDismissDuration) { [weak self] in
+            guard let self, !self.isAutoDismissPaused, self.currentStatusNotice != nil else {
+                return
+            }
+            self.onAutoDismissNotice?()
+        }
+    }
+
+    private static func normalize(_ value: String?) -> String? {
+        guard let value, !value.isEmpty else {
+            return nil
+        }
+        return value
     }
 }
 
@@ -271,15 +450,17 @@ final class FloatingNoticeOverlayUIState {
 /// one persistent error notice with a popover for full error details and recovery text.
 struct FloatingNoticeOverlay: View {
     @Environment(\.colorScheme) private var colorScheme
+    @AccessibilityFocusState private var isStatusNoticeAccessibilityFocused: Bool
 
     let statusNotice: String?
     let errorMessage: String?
     let errorRecoverySuggestion: String?
     let maxWidth: CGFloat
     let isErrorDetailPresented: Binding<Bool>
-    let onDismissNotice: () -> Void
-    let onDismissError: () -> Void
+    let onDismissNotice: @MainActor () -> Void
+    let onDismissError: @MainActor () -> Void
     let onNoticeHoverChanged: ((Bool) -> Void)?
+    private let uiState: FloatingNoticeOverlayUIState?
 
     init(
         statusNotice: String? = nil,
@@ -287,8 +468,8 @@ struct FloatingNoticeOverlay: View {
         errorRecoverySuggestion: String? = nil,
         maxWidth: CGFloat = DesignTokens.Layout.overlayMaxWidth,
         isErrorDetailPresented: Binding<Bool> = .constant(false),
-        onDismissNotice: @escaping () -> Void = {},
-        onDismissError: @escaping () -> Void = {},
+        onDismissNotice: @escaping @MainActor () -> Void = {},
+        onDismissError: @escaping @MainActor () -> Void = {},
         onNoticeHoverChanged: ((Bool) -> Void)? = nil
     ) {
         self.statusNotice = statusNotice
@@ -299,6 +480,7 @@ struct FloatingNoticeOverlay: View {
         self.onDismissNotice = onDismissNotice
         self.onDismissError = onDismissError
         self.onNoticeHoverChanged = onNoticeHoverChanged
+        self.uiState = nil
     }
 
     init(
@@ -307,23 +489,22 @@ struct FloatingNoticeOverlay: View {
         errorRecoverySuggestion: String? = nil,
         maxWidth: CGFloat = DesignTokens.Layout.overlayMaxWidth,
         uiState: FloatingNoticeOverlayUIState,
-        onDismissNotice: @escaping () -> Void = {},
-        onDismissError: @escaping () -> Void = {},
+        onDismissNotice: @escaping @MainActor () -> Void = {},
+        onDismissError: @escaping @MainActor () -> Void = {},
         onNoticeHoverChanged: ((Bool) -> Void)? = nil
     ) {
-        self.init(
-            statusNotice: statusNotice,
-            errorMessage: errorMessage,
-            errorRecoverySuggestion: errorRecoverySuggestion,
-            maxWidth: maxWidth,
-            isErrorDetailPresented: Binding(
-                get: { uiState.isErrorDetailPresented },
-                set: { uiState.isErrorDetailPresented = $0 }
-            ),
-            onDismissNotice: onDismissNotice,
-            onDismissError: onDismissError,
-            onNoticeHoverChanged: onNoticeHoverChanged
+        self.statusNotice = statusNotice
+        self.errorMessage = errorMessage
+        self.errorRecoverySuggestion = errorRecoverySuggestion
+        self.maxWidth = maxWidth
+        self.isErrorDetailPresented = Binding(
+            get: { uiState.isErrorDetailPresented },
+            set: { uiState.isErrorDetailPresented = $0 }
         )
+        self.onDismissNotice = onDismissNotice
+        self.onDismissError = onDismissError
+        self.onNoticeHoverChanged = onNoticeHoverChanged
+        self.uiState = uiState
     }
 
     /// Indicates whether at least one overlay item is currently visible.
@@ -346,16 +527,41 @@ struct FloatingNoticeOverlay: View {
     }
 
     var body: some View {
-        if hasVisibleItem {
-            VStack(alignment: .trailing, spacing: DesignTokens.Layout.overlayStackSpacing) {
-                if let notice = normalizedStatusNotice {
-                    statusNoticeToast(message: notice)
+        ZStack(alignment: .bottomTrailing) {
+            Color.clear
+                .frame(width: 0, height: 0)
+                .accessibilityHidden(true)
+
+            if hasVisibleItem {
+                VStack(alignment: .trailing, spacing: DesignTokens.Layout.overlayStackSpacing) {
+                    if let notice = normalizedStatusNotice {
+                        statusNoticeToast(message: notice)
+                            .reportMainWindowLayoutFrame("statusNoticeBanner")
+                    }
+                    if let error = normalizedErrorMessage {
+                        errorToast(message: error, recoverySuggestion: errorRecoverySuggestion)
+                            .reportMainWindowLayoutFrame("errorNoticeBanner")
+                    }
                 }
-                if let error = normalizedErrorMessage {
-                    errorToast(message: error, recoverySuggestion: errorRecoverySuggestion)
-                }
+                .frame(maxWidth: maxWidth, alignment: .trailing)
             }
-            .frame(maxWidth: maxWidth, alignment: .trailing)
+        }
+        .allowsHitTesting(hasVisibleItem)
+        .onAppear {
+            uiState?.syncStatusNotice(normalizedStatusNotice, onAutoDismiss: onDismissNotice)
+            uiState?.syncErrorMessage(normalizedErrorMessage)
+        }
+        .onChange(of: normalizedStatusNotice) { _, nextNotice in
+            uiState?.syncStatusNotice(nextNotice, onAutoDismiss: onDismissNotice)
+        }
+        .onChange(of: normalizedErrorMessage) { _, nextError in
+            uiState?.syncErrorMessage(nextError)
+            if nextError == nil {
+                isErrorDetailPresented.wrappedValue = false
+            }
+        }
+        .onDisappear {
+            uiState?.cancelAutoDismiss()
         }
     }
 
@@ -394,8 +600,17 @@ struct FloatingNoticeOverlay: View {
                     lineWidth: DesignTokens.Radius.borderWidth
                 )
         }
+        .accessibilityFocused($isStatusNoticeAccessibilityFocused)
+        .onChange(of: isStatusNoticeAccessibilityFocused) { _, focused in
+            uiState?.setNoticeAccessibilityFocused(focused)
+        }
         .onHover { isHovering in
+            uiState?.setNoticeHovered(isHovering)
             onNoticeHoverChanged?(isHovering)
+        }
+        .onDisappear {
+            uiState?.setNoticeHovered(false)
+            uiState?.setNoticeAccessibilityFocused(false)
         }
         .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.35 : 0.12), radius: 8, y: 3)
     }

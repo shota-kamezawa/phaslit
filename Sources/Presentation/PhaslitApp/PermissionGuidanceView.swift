@@ -52,6 +52,7 @@ struct PermissionGuidanceView: View {
                 .buttonStyle(.borderedProminent)
                 .tint(DesignTokens.Status.warning)
                 .controlSize(.small)
+                .accessibilityLabel("システム設定のシステムオーディオ録音権限を開く")
 
                 Button {
                     onRetry()
@@ -60,6 +61,7 @@ struct PermissionGuidanceView: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+                .accessibilityLabel("システムオーディオ録音権限を再試行")
             }
             .padding(.leading, 22)
         }
@@ -73,5 +75,6 @@ struct PermissionGuidanceView: View {
             RoundedRectangle(cornerRadius: DesignTokens.Radius.card)
                 .strokeBorder(DesignTokens.Status.warning.opacity(0.35), lineWidth: DesignTokens.Radius.borderWidth)
         )
+        .reportMainWindowLayoutFrame("livePermissionGuidance")
     }
 }

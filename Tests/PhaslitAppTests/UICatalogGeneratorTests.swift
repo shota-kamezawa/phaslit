@@ -191,8 +191,13 @@ struct UICatalogGeneratorTests {
             defaultDevice: builtInSpeakers
         )
 
+        let monitorStartError: (any Error)? =
+            scene == .liveErrorOverlay ? InputMonitorError.noDefaultInputDevice : nil
         let monitorEngine = InputMonitorAudioEngine(
-            backend: OffscreenMockMonitorBackend(outputDevice: builtInSpeakers),
+            backend: OffscreenMockMonitorBackend(
+                outputDevice: builtInSpeakers,
+                startError: monitorStartError
+            ),
             permissionChecker: OffscreenMockMicPermissionChecker(status: .authorized),
             deviceCatalog: OffscreenMockInputDeviceCatalog(
                 devices: [OffscreenTestFixtures.builtInMic, OffscreenTestFixtures.usbInterfaceInput],
@@ -222,39 +227,13 @@ struct UICatalogGeneratorTests {
         )
         defer { viewModel.shutdown() }
 
-        let uiState = MainWindowUIState()
+        let uiState = MainWindowUIState(
+            noticeOverlayState: FloatingNoticeOverlayUIState(announcementPoster: { _, _ in })
+        )
         inputMonitor.refreshInputDevices()
         await configureViewModel(viewModel, uiState: uiState, for: scene)
 
-        let rootView: AnyView
-        switch scene {
-        case .liveNoticeOverlay:
-            rootView = AnyView(
-                ContentView(viewModel: viewModel, uiState: uiState)
-                    .overlay(alignment: .bottomTrailing) {
-                        FloatingNoticeOverlay(
-                            statusNotice: "選択していた出力先が利用できなくなったため、「Studio Headphones」へ切り替えました。"
-                        )
-                        .padding(.trailing, DesignTokens.Spacing.md)
-                        .padding(.bottom, DesignTokens.Layout.footerHeight + DesignTokens.Spacing.md)
-                    }
-            )
-        case .liveErrorOverlay:
-            rootView = AnyView(
-                ContentView(viewModel: viewModel, uiState: uiState)
-                    .overlay(alignment: .bottomTrailing) {
-                        FloatingNoticeOverlay(
-                            statusNotice: "出力先を「Studio Headphones」へ切り替えました。",
-                            errorMessage: "オーディオセッションの開始に失敗しました。",
-                            errorRecoverySuggestion: "出力デバイスの接続状態を確認して再試行してください。"
-                        )
-                        .padding(.trailing, DesignTokens.Spacing.md)
-                        .padding(.bottom, DesignTokens.Layout.footerHeight + DesignTokens.Spacing.md)
-                    }
-            )
-        default:
-            rootView = AnyView(ContentView(viewModel: viewModel, uiState: uiState))
-        }
+        let rootView = ContentView(viewModel: viewModel, uiState: uiState)
 
         let host = OffscreenRenderHost(
             rootView: rootView,
@@ -342,10 +321,23 @@ struct UICatalogGeneratorTests {
             viewModel.selectSource(optionID: viewModel.systemAudioSourceOption.id)
             _ = viewModel.applyPreset(id: "builtin.vocal-isolate")
             viewModel.start()
+            viewModel.selectOutputDevice(.device(uid: OffscreenTestFixtures.studioHeadphones.uid))
+            viewModel.handleOutputDeviceFallback(
+                unavailableDeviceUID: OffscreenTestFixtures.studioHeadphones.uid,
+                fallbackDevice: OffscreenTestFixtures.builtInSpeakers
+            )
 
         case .liveErrorOverlay:
             viewModel.selectInputMode(.liveCapture)
             viewModel.selectSource(optionID: viewModel.systemAudioSourceOption.id)
+            viewModel.selectOutputDevice(.device(uid: OffscreenTestFixtures.studioHeadphones.uid))
+            viewModel.handleOutputDeviceFallback(
+                unavailableDeviceUID: OffscreenTestFixtures.studioHeadphones.uid,
+                fallbackDevice: OffscreenTestFixtures.builtInSpeakers
+            )
+            await viewModel.inputMonitor.startMonitoringAsync()
+            #expect(viewModel.statusNotice != nil)
+            #expect(viewModel.inputMonitor.errorMessage != nil)
 
         case .fileIdle:
             viewModel.selectInputMode(.filePlayback)

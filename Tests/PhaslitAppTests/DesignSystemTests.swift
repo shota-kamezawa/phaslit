@@ -108,6 +108,147 @@ struct DesignSystemTests {
         #expect(hoverCallbackInvoked.lastValue == true)
         withUIState.onNoticeHoverChanged?(false)
         #expect(hoverCallbackInvoked.lastValue == false)
+        // Verify hover and VoiceOver pause controls + VoiceOver announcement priorities.
+        #expect(FloatingNoticeOverlayUIState.defaultAutoDismissDuration == 4.0)
+    }
+
+    @Test(
+        "FloatingNoticeOverlayUIState auto-dismisses status notices, pauses on hover or VoiceOver focus, and announces priorities"
+    )
+    func floatingNoticeOverlayAutoDismissAndAnnouncements() {
+        var announcements: [(message: String, priority: FloatingNoticeAnnouncementPriority)] = []
+        var autoDismissCount = 0
+
+        let uiState = FloatingNoticeOverlayUIState(
+            autoDismissDuration: 0.05,
+            announcementPoster: { message, priority in
+                announcements.append((message: message, priority: priority))
+            }
+        )
+
+        func pumpMainRunLoop(for duration: TimeInterval) {
+            let deadline = Date().addingTimeInterval(duration)
+            while Date() < deadline {
+                RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005))
+            }
+        }
+
+        func waitForMainRunLoop(timeout: TimeInterval, until condition: () -> Bool) -> Bool {
+            let deadline = Date().addingTimeInterval(timeout)
+            while !condition() && Date() < deadline {
+                RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005))
+            }
+            return condition()
+        }
+
+        // 1. Showing a status notice announces with default priority and auto-dismisses after duration.
+        uiState.syncStatusNotice("Output switched to USB DAC") {
+            autoDismissCount += 1
+        }
+        #expect(uiState.isAutoDismissScheduled)
+        #expect(announcements.count == 1)
+        #expect(announcements[0].message == "Output switched to USB DAC")
+        #expect(announcements[0].priority == .default)
+
+        // Duplicate sync with the same message must not emit a duplicate announcement.
+        uiState.syncStatusNotice("Output switched to USB DAC") {
+            autoDismissCount += 1
+        }
+        #expect(announcements.count == 1)
+
+        #expect(waitForMainRunLoop(timeout: 2.0) { autoDismissCount == 1 })
+        uiState.syncStatusNotice(nil) {}
+
+        // 2. Pointer hover pauses auto-dismiss until hover ends.
+        uiState.syncStatusNotice("Fallback to Built-in Speakers") {
+            autoDismissCount += 1
+        }
+        #expect(announcements.count == 2)
+        uiState.setNoticeHovered(true)
+        #expect(uiState.isAutoDismissPaused)
+        #expect(!uiState.isAutoDismissScheduled)
+        pumpMainRunLoop(for: 0.10)
+        #expect(autoDismissCount == 1)
+
+        // VoiceOver focus also keeps auto-dismiss paused even after hover ends.
+        uiState.setNoticeAccessibilityFocused(true)
+        uiState.setNoticeHovered(false)
+        #expect(uiState.isAutoDismissPaused)
+        #expect(!uiState.isAutoDismissScheduled)
+        pumpMainRunLoop(for: 0.10)
+        #expect(autoDismissCount == 1)
+
+        // Leaving VoiceOver focus resumes auto-dismiss.
+        uiState.setNoticeAccessibilityFocused(false)
+        #expect(!uiState.isAutoDismissPaused)
+        #expect(uiState.isAutoDismissScheduled)
+        #expect(waitForMainRunLoop(timeout: 2.0) { autoDismissCount == 2 })
+        uiState.syncStatusNotice(nil) {}
+
+        // 3. Errors announce with high priority, never auto-dismiss, and close detail popover when cleared.
+        uiState.syncErrorMessage("Audio session failed")
+        #expect(announcements.count == 3)
+        #expect(announcements[2].message == "Audio session failed")
+        #expect(announcements[2].priority == .high)
+        uiState.isErrorDetailPresented = true
+        pumpMainRunLoop(for: 0.10)
+        #expect(uiState.isErrorDetailPresented)
+        #expect(autoDismissCount == 2)
+
+        uiState.syncErrorMessage(nil)
+        #expect(!uiState.isErrorDetailPresented)
+        #expect(announcements.count == 3)
+
+        // 4. Closing while hovered clears pause state and re-allows announcing the same notice.
+        uiState.syncStatusNotice("Fallback repeated") {
+            autoDismissCount += 1
+        }
+        #expect(announcements.count == 4)
+        uiState.setNoticeHovered(true)
+        #expect(uiState.isNoticeHovered)
+        uiState.syncStatusNotice(nil) {}
+        #expect(!uiState.isNoticeHovered)
+        #expect(!uiState.isNoticeAccessibilityFocused)
+        uiState.syncStatusNotice("Fallback repeated") {
+            autoDismissCount += 1
+        }
+        #expect(announcements.count == 5)
+        #expect(announcements[4].priority == .default)
+        #expect(uiState.isAutoDismissScheduled)
+        #expect(waitForMainRunLoop(timeout: 2.0) { autoDismissCount == 3 })
+
+        // 5. Replacing an active notice cancels the previous timer and announces the replacement.
+        var replacementAnnouncements: [(message: String, priority: FloatingNoticeAnnouncementPriority)] = []
+        var firstNoticeDismissCount = 0
+        var replacementNoticeDismissCount = 0
+        let replacementState = FloatingNoticeOverlayUIState(
+            autoDismissDuration: 0.25,
+            announcementPoster: { message, priority in
+                replacementAnnouncements.append((message: message, priority: priority))
+            }
+        )
+        replacementState.syncStatusNotice("First notice") {
+            firstNoticeDismissCount += 1
+        }
+        #expect(replacementAnnouncements.count == 1)
+        #expect(replacementState.isAutoDismissScheduled)
+        replacementState.syncStatusNotice("Replacement notice") {
+            replacementNoticeDismissCount += 1
+        }
+        #expect(replacementAnnouncements.count == 2)
+        #expect(replacementAnnouncements[1].message == "Replacement notice")
+        #expect(replacementAnnouncements[1].priority == .default)
+        #expect(replacementState.isAutoDismissScheduled)
+        #expect(waitForMainRunLoop(timeout: 2.0) { replacementNoticeDismissCount == 1 })
+        #expect(firstNoticeDismissCount == 0)
+        replacementState.syncStatusNotice(nil) {}
+
+        // 6. Re-triggering the same error after clearing emits a new high-priority announcement.
+        uiState.syncErrorMessage("Audio session failed")
+        #expect(announcements.count == 6)
+        #expect(announcements[5].message == "Audio session failed")
+        #expect(announcements[5].priority == .high)
+        uiState.syncErrorMessage(nil)
     }
 
     @Test("Shared design primitive components render cleanly offscreen in Light and Dark appearances")
