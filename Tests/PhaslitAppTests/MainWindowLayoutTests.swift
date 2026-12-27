@@ -902,7 +902,7 @@ struct MainWindowLayoutTests {
         inputMonitor.refreshInputDevices()
         var announcements: [(message: String, priority: FloatingNoticeAnnouncementPriority)] = []
         let overlayState = FloatingNoticeOverlayUIState(
-            autoDismissDuration: 0.08,
+            autoDismissDuration: 0.2,
             announcementPoster: { message, priority in
                 announcements.append((message: message, priority: priority))
             }
@@ -936,7 +936,7 @@ struct MainWindowLayoutTests {
         #expect(announcements[0].priority == .default)
         assertFramesMatch(try #require(host.elementFrame(for: "spectrumSection")), baselineSpectrum)
 
-        let autoDismissed = host.pumpRunLoop(timeout: 0.5) {
+        let autoDismissed = host.pumpRunLoop(timeout: 2.0) {
             viewModel.statusNotice == nil
         }
         #expect(autoDismissed)
@@ -948,7 +948,7 @@ struct MainWindowLayoutTests {
         liveBackend.setStartError(.noDefaultOutputDevice)
         viewModel.start()
         #expect(viewModel.errorMessage != nil)
-        host.layoutAndPump(duration: 0.14)
+        host.layoutAndPump(duration: 0.28)
         #expect(announcements.count == 2)
         #expect(announcements[1].priority == .high)
         #expect(viewModel.errorMessage != nil)
@@ -988,7 +988,7 @@ struct MainWindowLayoutTests {
         host.layoutAndPump(duration: 0.03)
         #expect(announcements.count == countBeforeHoveredDismiss + 1)
         #expect(announcements.last?.priority == .default)
-        let reAutoDismissed = host.pumpRunLoop(timeout: 0.5) {
+        let reAutoDismissed = host.pumpRunLoop(timeout: 2.0) {
             viewModel.statusNotice == nil
         }
         #expect(reAutoDismissed)

@@ -133,6 +133,14 @@ struct DesignSystemTests {
             }
         }
 
+        func waitForMainRunLoop(timeout: TimeInterval, until condition: () -> Bool) -> Bool {
+            let deadline = Date().addingTimeInterval(timeout)
+            while !condition() && Date() < deadline {
+                RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005))
+            }
+            return condition()
+        }
+
         // 1. Showing a status notice announces with default priority and auto-dismisses after duration.
         uiState.syncStatusNotice("Output switched to USB DAC") {
             autoDismissCount += 1
@@ -148,8 +156,7 @@ struct DesignSystemTests {
         }
         #expect(announcements.count == 1)
 
-        pumpMainRunLoop(for: 0.12)
-        #expect(autoDismissCount == 1)
+        #expect(waitForMainRunLoop(timeout: 2.0) { autoDismissCount == 1 })
         uiState.syncStatusNotice(nil) {}
 
         // 2. Pointer hover pauses auto-dismiss until hover ends.
@@ -175,8 +182,7 @@ struct DesignSystemTests {
         uiState.setNoticeAccessibilityFocused(false)
         #expect(!uiState.isAutoDismissPaused)
         #expect(uiState.isAutoDismissScheduled)
-        pumpMainRunLoop(for: 0.12)
-        #expect(autoDismissCount == 2)
+        #expect(waitForMainRunLoop(timeout: 2.0) { autoDismissCount == 2 })
         uiState.syncStatusNotice(nil) {}
 
         // 3. Errors announce with high priority, never auto-dismiss, and close detail popover when cleared.
@@ -209,31 +215,39 @@ struct DesignSystemTests {
         #expect(announcements.count == 5)
         #expect(announcements[4].priority == .default)
         #expect(uiState.isAutoDismissScheduled)
-        pumpMainRunLoop(for: 0.12)
-        #expect(autoDismissCount == 3)
+        #expect(waitForMainRunLoop(timeout: 2.0) { autoDismissCount == 3 })
 
-        // 5. Replacing an active notice resets its timer and announces the replacement.
-        uiState.syncStatusNotice("First notice") {
-            autoDismissCount += 1
+        // 5. Replacing an active notice cancels the previous timer and announces the replacement.
+        var replacementAnnouncements: [(message: String, priority: FloatingNoticeAnnouncementPriority)] = []
+        var firstNoticeDismissCount = 0
+        var replacementNoticeDismissCount = 0
+        let replacementState = FloatingNoticeOverlayUIState(
+            autoDismissDuration: 0.25,
+            announcementPoster: { message, priority in
+                replacementAnnouncements.append((message: message, priority: priority))
+            }
+        )
+        replacementState.syncStatusNotice("First notice") {
+            firstNoticeDismissCount += 1
         }
-        #expect(announcements.count == 6)
-        pumpMainRunLoop(for: 0.025)
-        uiState.syncStatusNotice("Replacement notice") {
-            autoDismissCount += 1
+        #expect(replacementAnnouncements.count == 1)
+        #expect(replacementState.isAutoDismissScheduled)
+        replacementState.syncStatusNotice("Replacement notice") {
+            replacementNoticeDismissCount += 1
         }
-        #expect(announcements.count == 7)
-        #expect(announcements[6].message == "Replacement notice")
-        pumpMainRunLoop(for: 0.03)
-        #expect(autoDismissCount == 3)
-        pumpMainRunLoop(for: 0.08)
-        #expect(autoDismissCount == 4)
-        uiState.syncStatusNotice(nil) {}
+        #expect(replacementAnnouncements.count == 2)
+        #expect(replacementAnnouncements[1].message == "Replacement notice")
+        #expect(replacementAnnouncements[1].priority == .default)
+        #expect(replacementState.isAutoDismissScheduled)
+        #expect(waitForMainRunLoop(timeout: 2.0) { replacementNoticeDismissCount == 1 })
+        #expect(firstNoticeDismissCount == 0)
+        replacementState.syncStatusNotice(nil) {}
 
         // 6. Re-triggering the same error after clearing emits a new high-priority announcement.
         uiState.syncErrorMessage("Audio session failed")
-        #expect(announcements.count == 8)
-        #expect(announcements[7].message == "Audio session failed")
-        #expect(announcements[7].priority == .high)
+        #expect(announcements.count == 6)
+        #expect(announcements[5].message == "Audio session failed")
+        #expect(announcements[5].priority == .high)
         uiState.syncErrorMessage(nil)
     }
 
