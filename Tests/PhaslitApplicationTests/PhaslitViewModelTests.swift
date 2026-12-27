@@ -1619,6 +1619,21 @@ struct PhaslitViewModelTests {
         viewModel.jumpToLoopPointA()
         #expect(abs((fileBackend.seekTargets.last ?? 0) - 10.5) < 1e-6)
 
+        // returnToStart() seeks to point A when A-B loop is enabled and preserves play/pause state.
+        viewModel.playFile()
+        viewModel.seekFile(to: 20.0)
+        viewModel.returnToStart()
+        #expect(abs((fileBackend.seekTargets.last ?? 0) - 10.5) < 1e-6)
+        #expect(viewModel.filePlaybackState.isPlaying)
+
+        // With A-B loop disabled, returnToStart() seeks to 0 while preserving paused state.
+        viewModel.toggleLoopEnabled()
+        viewModel.pauseFile()
+        viewModel.seekFile(to: 18.0)
+        viewModel.returnToStart()
+        #expect(abs((fileBackend.seekTargets.last ?? 0) - 0.0) < 1e-6)
+        #expect(viewModel.filePlaybackState.isPaused)
+
         // Clearing removes endpoints and disables backend loop.
         viewModel.clearLoopPoints()
         #expect(viewModel.loopPointA == nil)

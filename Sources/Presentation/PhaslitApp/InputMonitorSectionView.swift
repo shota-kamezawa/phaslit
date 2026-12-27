@@ -1,149 +1,94 @@
 import PhaslitApplication
 import SwiftUI
 
-/// Collapsible card for low-latency hardware input monitoring in the main Phaslit window.
+/// Dedicated inspector tab content for low-latency hardware input monitoring.
+///
+/// Always displays full controls inside the `入力モニター` inspector tab (no collapse toggle);
+/// low-frequency buffer size selection lives in `SettingsView` (`⌘,`).
 struct InputMonitorSectionView: View {
     @Bindable var monitor: InputMonitorViewModel
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            headerRow
+    private static let feedbackWarningSlotHeight: CGFloat = 54
 
-            if monitor.isExpanded {
-                expandedContent
+    var body: some View {
+        SurfaceCard {
+            VStack(alignment: .leading, spacing: DesignTokens.Spacing.md) {
+                headerRow
+
+                if monitor.shouldShowPermissionGuidance {
+                    permissionGuidanceView
+                } else {
+                    deviceSelectionRow
+                    channelRoutingRow
+                    Divider()
+                    gainAndLevelSection
+                    Divider()
+                    latencySummaryRow
+                    feedbackWarningSlot
+                }
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, monitor.isExpanded ? 10 : 6)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
     }
 
-    // MARK: - Header Row (1-Line Compact When Collapsed)
+    // MARK: - Header Row
 
     private var headerRow: some View {
-        HStack(alignment: .center, spacing: 8) {
-            Button {
-                monitor.isExpanded.toggle()
-            } label: {
-                HStack(alignment: .center, spacing: 6) {
-                    Image(systemName: monitor.isExpanded ? "chevron.down" : "chevron.right")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 10)
-                    Text("入力モニター")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                    statusDot
-                }
-                .contentShape(Rectangle())
+        SectionHeader("入力モニター") {
+            HStack(spacing: DesignTokens.Spacing.sm) {
+                statusIndicator
+                Toggle("入力モニター", isOn: monitoringToggleBinding)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+                    .disabled(monitor.isRequestingPermission)
+                    .help(monitor.isActive ? "入力モニターを停止" : "ハードウェア入力の低遅延モニターを開始")
             }
-            .buttonStyle(.plain)
-            .help(monitor.isExpanded ? "入力モニターを折りたたむ" : "入力モニターを展開")
-
-            Spacer(minLength: 4)
-
-            if !monitor.isExpanded {
-                collapsedTelemetryCluster
-            }
-
-            Toggle("入力モニター", isOn: monitoringToggleBinding)
-                .labelsHidden()
-                .toggleStyle(.switch)
-                .controlSize(.mini)
-                .disabled(monitor.isRequestingPermission)
-                .help(monitor.isActive ? "入力モニターを停止" : "ハードウェア入力の低遅延モニターを開始")
         }
     }
 
     @ViewBuilder
-    private var statusDot: some View {
+    private var statusIndicator: some View {
         if monitor.isReconfiguring {
             ProgressView()
                 .controlSize(.mini)
         } else if monitor.isRunning {
             Circle()
-                .fill(monitor.levelDisplay.isClipping ? Color.red : Color.green)
-                .frame(width: 7, height: 7)
-        } else if monitor.shouldShowPermissionGuidance {
+                .fill(monitor.levelDisplay.isClipping ? DesignTokens.Status.error : DesignTokens.Status.active)
+                .frame(width: 8, height: 8)
+        } else if monitor.shouldShowPermissionGuidance || monitor.hasFeedbackRisk {
             Image(systemName: "exclamationmark.triangle.fill")
-                .font(.caption2)
-                .foregroundStyle(.orange)
+                .font(DesignTokens.Typography.caption2)
+                .foregroundStyle(DesignTokens.Status.warning)
         }
     }
 
-    @ViewBuilder
-    private var collapsedTelemetryCluster: some View {
-        if monitor.isReconfiguring {
-            Text("再接続中…")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-        } else if monitor.isRunning {
-            InputMonitorCompactLevelBar(levelDisplay: monitor.levelDisplay)
-            if let presentation = monitor.latencyPresentation {
-                LatencyBadgeView(presentation: presentation, uiState: monitor.latencyUIState)
-            }
-        } else if monitor.hasFeedbackRisk {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.caption2)
-                .foregroundStyle(.orange)
-                .help("内蔵マイクと内蔵出力の組み合わせはハウリングの恐れがあります")
-        }
-    }
+    // MARK: - Microphone Permission Guidance
 
-    // MARK: - Expanded Controls
-
-    @ViewBuilder
-    private var expandedContent: some View {
-        if monitor.shouldShowPermissionGuidance {
-            permissionGuidanceBanner
-        }
-
-        if monitor.hasFeedbackRisk {
-            feedbackWarningBanner
-        }
-
-        if let notice = monitor.statusNotice {
-            statusNoticeBanner(message: notice)
-        }
-
-        if !monitor.shouldShowPermissionGuidance, let errorMessage = monitor.errorMessage {
-            errorBanner(message: errorMessage, recoverySuggestion: monitor.errorRecoverySuggestion)
-        }
-
-        deviceSelectionRow
-        channelRoutingRow
-        gainAndLevelSection
-        bufferSizeAndLatencySection
-    }
-
-    private var permissionGuidanceBanner: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .top, spacing: 6) {
+    private var permissionGuidanceView: some View {
+        VStack(alignment: .leading, spacing: DesignTokens.Spacing.sm) {
+            HStack(alignment: .top, spacing: DesignTokens.Spacing.sm) {
                 Image(systemName: "lock.shield.fill")
-                    .foregroundStyle(.orange)
-                    .font(.caption)
-                VStack(alignment: .leading, spacing: 2) {
+                    .foregroundStyle(DesignTokens.Status.warning)
+                    .font(.subheadline)
+                VStack(alignment: .leading, spacing: DesignTokens.Spacing.xxs) {
                     Text("マイク（オーディオ入力）権限が必要です")
-                        .font(.caption.weight(.semibold))
+                        .font(DesignTokens.Typography.sectionHeader)
                     Text("「システム設定」＞「プライバシーとセキュリティ」＞「マイク」で Phaslit を許可し、再試行してください。")
-                        .font(.caption2)
+                        .font(DesignTokens.Typography.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
 
-            HStack(spacing: 6) {
+            HStack(spacing: DesignTokens.Spacing.sm) {
                 Button {
                     monitor.openMicrophoneSettings()
                 } label: {
                     Label("システム設定を開く", systemImage: "gearshape")
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(.orange)
-                .controlSize(.mini)
+                .tint(DesignTokens.Status.warning)
+                .controlSize(.small)
 
                 Button {
                     monitor.retryAfterPermissionGrant()
@@ -151,105 +96,35 @@ struct InputMonitorSectionView: View {
                     Label("再試行", systemImage: "arrow.clockwise")
                 }
                 .buttonStyle(.bordered)
-                .controlSize(.mini)
+                .controlSize(.small)
             }
-            .padding(.leading, 18)
+            .padding(.leading, 22)
         }
-        .padding(8)
+        .padding(DesignTokens.Spacing.md)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.orange.opacity(0.11), in: RoundedRectangle(cornerRadius: 8))
+        .background(
+            DesignTokens.Status.warning.opacity(0.11),
+            in: RoundedRectangle(cornerRadius: DesignTokens.Radius.plot)
+        )
         .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(Color.orange.opacity(0.35), lineWidth: 1)
+            RoundedRectangle(cornerRadius: DesignTokens.Radius.plot)
+                .strokeBorder(DesignTokens.Status.warning.opacity(0.35), lineWidth: DesignTokens.Radius.borderWidth)
         )
     }
 
-    private var feedbackWarningBanner: some View {
-        HStack(alignment: .top, spacing: 6) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(.orange)
-                .font(.caption)
-            Text("内蔵マイクと内蔵出力の組み合わせはハウリングの恐れがあります。ヘッドホンの使用や音量調整を推奨します。")
-                .font(.caption2)
-                .foregroundStyle(.primary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(8)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
-        .reportMainWindowLayoutFrame("inputMonitorFeedbackWarningBanner")
-    }
-
-    private func statusNoticeBanner(message: String) -> some View {
-        HStack(alignment: .top, spacing: 6) {
-            Image(systemName: "info.circle.fill")
-                .foregroundStyle(.blue)
-                .font(.caption)
-            Text(message)
-                .font(.caption2)
-                .foregroundStyle(.primary)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 4)
-            Button {
-                monitor.dismissStatusNotice()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.secondary)
-            }
-            .buttonStyle(.plain)
-            .help("閉じる")
-        }
-        .padding(8)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.blue.opacity(0.09), in: RoundedRectangle(cornerRadius: 8))
-    }
-
-    private func errorBanner(message: String, recoverySuggestion: String?) -> some View {
-        HStack(alignment: .top, spacing: 6) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(.red)
-                .font(.caption)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(message)
-                    .font(.caption2)
-                    .foregroundStyle(.primary)
-                    .textSelection(.enabled)
-                if let recoverySuggestion, !recoverySuggestion.isEmpty {
-                    Text(recoverySuggestion)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            Spacer(minLength: 4)
-            Button {
-                monitor.dismissError()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.secondary)
-            }
-            .buttonStyle(.plain)
-            .help("閉じる")
-        }
-        .padding(8)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.red.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
-    }
+    // MARK: - Input Device & Routing
 
     private var deviceSelectionRow: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: DesignTokens.Spacing.xxs) {
             HStack {
                 Text("入力デバイス")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
+                    .font(DesignTokens.Typography.parameterLabel)
                 Spacer()
                 Button {
                     monitor.refreshInputDevices()
                 } label: {
                     Label("更新", systemImage: "arrow.clockwise")
-                        .font(.caption2)
+                        .font(DesignTokens.Typography.caption2)
                 }
                 .buttonStyle(.borderless)
                 .help("オーディオ入力デバイス一覧を更新")
@@ -257,7 +132,7 @@ struct InputMonitorSectionView: View {
 
             if monitor.deviceOptions.isEmpty {
                 Text("利用可能な入力デバイスがありません")
-                    .font(.caption)
+                    .font(DesignTokens.Typography.caption)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.vertical, 2)
@@ -277,11 +152,10 @@ struct InputMonitorSectionView: View {
     }
 
     private var channelRoutingRow: some View {
-        HStack(alignment: .center, spacing: 8) {
+        HStack(alignment: .center, spacing: DesignTokens.Spacing.sm) {
             Text("チャンネル")
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
-            Spacer(minLength: 4)
+                .font(DesignTokens.Typography.parameterLabel)
+            Spacer(minLength: DesignTokens.Spacing.xxs)
             Picker("チャンネル", selection: channelRoutingBinding) {
                 ForEach(monitor.channelOptions) { option in
                     Text(option.displayName)
@@ -296,27 +170,29 @@ struct InputMonitorSectionView: View {
         }
     }
 
+    // MARK: - Gain & Level Meter
+
     private var gainAndLevelSection: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 6) {
+        VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
+            HStack(spacing: DesignTokens.Spacing.xs) {
                 Text("モニター音量")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
+                    .font(DesignTokens.Typography.parameterLabel)
                 Spacer()
                 Button {
                     monitor.toggleMuted()
                 } label: {
                     Image(systemName: monitor.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                        .font(.caption)
-                        .foregroundStyle(monitor.isMuted ? Color.orange : .secondary)
+                        .font(DesignTokens.Typography.caption)
+                        .foregroundStyle(monitor.isMuted ? DesignTokens.Status.warning : .secondary)
                 }
                 .buttonStyle(.plain)
                 .help(monitor.isMuted ? "モニターミュートを解除" : "モニター出力をミュート（入力レベル計測は継続）")
+                .accessibilityLabel(monitor.isMuted ? "モニターミュートを解除" : "モニター出力をミュート")
 
                 Text(monitor.isMuted ? "ミュート" : monitor.formattedGain)
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(monitor.isMuted ? Color.orange : .secondary)
-                    .frame(minWidth: 44, alignment: .trailing)
+                    .font(DesignTokens.Typography.numericCaption)
+                    .foregroundStyle(monitor.isMuted ? DesignTokens.Status.warning : .secondary)
+                    .frame(minWidth: 48, alignment: .trailing)
             }
 
             Slider(
@@ -333,54 +209,61 @@ struct InputMonitorSectionView: View {
         }
     }
 
-    private var bufferSizeAndLatencySection: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .center, spacing: 6) {
-                Text("バッファ")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
-                Spacer(minLength: 4)
-                Picker("バッファサイズ", selection: bufferSizeBinding) {
-                    ForEach(InputMonitorViewModel.bufferSizeOptions) { option in
-                        Text(option.label)
-                            .tag(option.id)
-                    }
-                }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-                .controlSize(.small)
-                .frame(width: 176)
-            }
+    // MARK: - Latency & Fixed-Height Feedback Warning Slot
 
-            HStack(alignment: .center, spacing: 6) {
-                Text("入力レイテンシー")
-                    .font(.caption2)
+    private var latencySummaryRow: some View {
+        HStack(alignment: .center, spacing: DesignTokens.Spacing.xs) {
+            Text("入力レイテンシー")
+                .font(DesignTokens.Typography.caption)
+                .foregroundStyle(.secondary)
+            Spacer(minLength: DesignTokens.Spacing.xxs)
+            if monitor.isReconfiguring {
+                Text("再接続中…")
+                    .font(DesignTokens.Typography.caption2)
                     .foregroundStyle(.secondary)
-                Spacer(minLength: 4)
-                if monitor.isReconfiguring {
-                    Text("再接続中…")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                } else if let presentation = monitor.latencyPresentation {
-                    LatencyBadgeView(presentation: presentation, uiState: monitor.latencyUIState)
-                } else {
-                    Text(monitor.inactiveBufferEstimateText)
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
+            } else if let presentation = monitor.latencyPresentation {
+                LatencyBadgeView(presentation: presentation, uiState: monitor.latencyUIState)
+            } else {
+                Text(monitor.inactiveBufferEstimateText)
+                    .font(DesignTokens.Typography.numericCaption2)
+                    .foregroundStyle(.secondary)
             }
+        }
+    }
 
-            if let outputLabel = monitor.effectiveOutputDeviceLabel {
-                HStack(alignment: .center, spacing: 6) {
-                    Text("出力先")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                    Spacer(minLength: 4)
-                    Label(outputLabel, systemImage: "speaker.wave.2")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+    private var feedbackWarningSlot: some View {
+        Group {
+            if monitor.hasFeedbackRisk {
+                HStack(alignment: .top, spacing: DesignTokens.Spacing.xs) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(DesignTokens.Status.warning)
+                        .font(DesignTokens.Typography.caption)
+                    Text("内蔵マイクと内蔵出力の組み合わせはハウリングの恐れがあります。ヘッドホンの使用や音量調整を推奨します。")
+                        .font(DesignTokens.Typography.caption2)
+                        .foregroundStyle(.primary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
+                .padding(DesignTokens.Spacing.sm)
+                .frame(maxWidth: .infinity, minHeight: Self.feedbackWarningSlotHeight, alignment: .topLeading)
+                .background(
+                    DesignTokens.Status.warning.opacity(0.11),
+                    in: RoundedRectangle(cornerRadius: DesignTokens.Radius.plot)
+                )
+                .overlay {
+                    RoundedRectangle(cornerRadius: DesignTokens.Radius.plot)
+                        .strokeBorder(
+                            DesignTokens.Status.warning.opacity(0.35),
+                            lineWidth: DesignTokens.Radius.borderWidth
+                        )
+                }
+                .reportMainWindowLayoutFrame("inputMonitorFeedbackWarningBanner")
+            } else {
+                Color.clear
+                    .frame(
+                        maxWidth: .infinity, minHeight: Self.feedbackWarningSlotHeight,
+                        maxHeight: Self.feedbackWarningSlotHeight
+                    )
+                    .accessibilityHidden(true)
             }
         }
     }
@@ -418,16 +301,9 @@ struct InputMonitorSectionView: View {
             set: { monitor.setGain($0) }
         )
     }
-
-    private var bufferSizeBinding: Binding<UInt32> {
-        Binding(
-            get: { monitor.selectedBufferSizeFrames },
-            set: { monitor.selectBufferSize(frames: $0) }
-        )
-    }
 }
 
-/// Compact inline input level bar shown in the collapsed header while monitoring is active.
+/// Compact inline input level bar reflecting RMS/peak amplitude and warning/clip thresholds.
 internal struct InputMonitorCompactLevelBar: View {
     let levelDisplay: InputMonitorLevelDisplay
 
@@ -442,12 +318,12 @@ internal struct InputMonitorCompactLevelBar: View {
                     .fill(Color.secondary.opacity(0.22))
 
                 Capsule()
-                    .fill(levelDisplay.isClipping ? Color.red : meterFillColor(for: peakFraction))
+                    .fill(levelDisplay.isClipping ? DesignTokens.Status.error : meterFillColor(for: peakFraction))
                     .frame(width: max(0, width * rmsFraction))
 
                 if peakFraction > 0.02 {
                     RoundedRectangle(cornerRadius: 1)
-                        .fill(levelDisplay.isClipping ? Color.red : Color.primary.opacity(0.75))
+                        .fill(levelDisplay.isClipping ? DesignTokens.Status.error : Color.primary.opacity(0.75))
                         .frame(width: 2)
                         .offset(x: min(max(0, width * peakFraction - 1), width - 2))
                 }
@@ -467,12 +343,12 @@ internal struct InputMonitorCompactLevelBar: View {
 
     internal static func meterFillColor(for peakFraction: Double) -> Color {
         if peakFraction >= InputMonitorLevelMeterMath.clipThresholdNormalized {
-            return .red
+            return DesignTokens.Status.error
         }
         if peakFraction >= InputMonitorLevelMeterMath.warningThresholdNormalized {
-            return .orange
+            return DesignTokens.Status.warning
         }
-        return .green
+        return DesignTokens.Status.active
     }
 }
 
@@ -486,7 +362,7 @@ private struct InputMonitorLevelMeterView: View {
         let peakFraction = isRunning ? InputMonitorLevelMeterMath.normalizedLevel(linear: levelDisplay.peak) : 0.0
         let isClipping = isRunning && levelDisplay.isClipping
 
-        HStack(spacing: 6) {
+        HStack(spacing: DesignTokens.Spacing.xs) {
             GeometryReader { proxy in
                 let width = max(proxy.size.width, 1)
                 ZStack(alignment: .leading) {
@@ -496,7 +372,13 @@ private struct InputMonitorLevelMeterView: View {
                     RoundedRectangle(cornerRadius: 3)
                         .fill(
                             LinearGradient(
-                                colors: [.green, .green, .yellow, .orange, .red],
+                                colors: [
+                                    DesignTokens.Status.active,
+                                    DesignTokens.Status.active,
+                                    DesignTokens.Status.paused,
+                                    DesignTokens.Status.warning,
+                                    DesignTokens.Status.error,
+                                ],
                                 startPoint: .leading,
                                 endPoint: .trailing
                             )
@@ -508,7 +390,7 @@ private struct InputMonitorLevelMeterView: View {
 
                     if peakFraction > 0.02 {
                         Rectangle()
-                            .fill(isClipping ? Color.red : Color.primary.opacity(0.78))
+                            .fill(isClipping ? DesignTokens.Status.error : Color.primary.opacity(0.78))
                             .frame(width: 2)
                             .offset(x: min(max(0, width * peakFraction - 1), width - 2))
                     }
@@ -517,8 +399,8 @@ private struct InputMonitorLevelMeterView: View {
             .frame(height: 8)
 
             Text(InputMonitorLevelMeterMath.formatPeakDecibels(levelDisplay, isRunning: isRunning))
-                .font(.caption2.monospacedDigit())
-                .foregroundStyle(isClipping ? Color.red : .secondary)
+                .font(DesignTokens.Typography.numericCaption2)
+                .foregroundStyle(isClipping ? DesignTokens.Status.error : .secondary)
                 .frame(minWidth: 46, alignment: .trailing)
 
             Text("CLIP")
@@ -527,7 +409,7 @@ private struct InputMonitorLevelMeterView: View {
                 .padding(.horizontal, 4)
                 .padding(.vertical, 1)
                 .background(
-                    isClipping ? Color.red : Color.secondary.opacity(0.15),
+                    isClipping ? DesignTokens.Status.error : Color.secondary.opacity(0.15),
                     in: RoundedRectangle(cornerRadius: 3)
                 )
         }

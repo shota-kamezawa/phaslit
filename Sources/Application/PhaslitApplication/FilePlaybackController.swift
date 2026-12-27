@@ -159,6 +159,21 @@ final class FilePlaybackController {
         }
     }
 
+    /// Seeks to loop point A when A-B loop is active with point A configured, otherwise to 0:00,
+    /// preserving the current playing or paused/stopped state.
+    func returnToStart() {
+        guard loadedAudioFile != nil else {
+            return
+        }
+        let targetTime: TimeInterval
+        if loopState.isEnabled, let pointA = loopState.pointA {
+            targetTime = pointA
+        } else {
+            targetTime = 0
+        }
+        seekFile(to: targetTime)
+    }
+
     func beginSeeking() {
         guard loadedAudioFile != nil else {
             return
@@ -550,6 +565,10 @@ extension PhaslitViewModel {
 
     package func toggleFilePlayback() {
         filePlayback.toggleFilePlayback()
+    }
+
+    package func returnToStart() {
+        filePlayback.returnToStart()
     }
 
     package func beginSeeking() {

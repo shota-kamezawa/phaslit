@@ -54,7 +54,8 @@ enum PlaybackSeekBarGeometry {
     }
 }
 
-/// File playback input section: loaded file info, file picker, A-B visualized seek bar, speed, and A-B loop controls.
+/// File playback transport dock: loaded file info, file picker, A-B visualized seek bar with
+/// return-to-start button, and equal-height sub-tabs (`速度・キー` / `A-B ループ`).
 struct FilePlaybackSectionView: View {
     @Bindable var viewModel: PhaslitViewModel
     @Bindable var uiState: FilePlaybackUIState
@@ -65,65 +66,49 @@ struct FilePlaybackSectionView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(alignment: .center, spacing: 8) {
-                fileInfo
-                Spacer(minLength: 8)
-                Button {
-                    uiState.isImporterPresented = true
-                } label: {
-                    Label("ファイルを選択…", systemImage: "folder")
-                        .font(.caption)
+        SurfaceCard(
+            horizontalPadding: DesignTokens.Spacing.md,
+            verticalPadding: DesignTokens.Spacing.sm
+        ) {
+            VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
+                HStack(alignment: .center, spacing: DesignTokens.Spacing.sm) {
+                    fileInfo
+                    Spacer(minLength: DesignTokens.Spacing.sm)
+                    Button {
+                        uiState.isImporterPresented = true
+                    } label: {
+                        Label("ファイルを選択…", systemImage: "folder")
+                            .font(DesignTokens.Typography.caption)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
                 }
-                .buttonStyle(.bordered)
+                .frame(height: 30)
+
+                seekRow
+
+                Picker("ファイル操作タブ", selection: $uiState.selectedTab) {
+                    ForEach(FilePlaybackDockTab.allCases, id: \.self) { tab in
+                        Text(tab.label).tag(tab)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
                 .controlSize(.small)
-            }
 
-            seekRow
-
-            Divider()
-
-            speedControlSection
-
-            Divider()
-
-            TransposeControlView(
-                transpose: viewModel.filePitchTranspose,
-                isTransposeEnabled: viewModel.isFilePitchTransposeEnabled,
-                onToggleEnabled: { viewModel.setFilePitchTransposeEnabled($0) },
-                onChange: { viewModel.setFilePitchTranspose($0) },
-                onStep: { viewModel.stepFilePitchTranspose(by: $0) },
-                onReset: { viewModel.resetFilePitchTranspose() }
-            )
-
-            Divider()
-
-            loopControlSection
-
-            if viewModel.activeOutputDeviceName != nil || viewModel.latencyPresentation != nil {
-                HStack(spacing: 8) {
-                    if let outputDeviceName = viewModel.activeOutputDeviceName {
-                        Label(outputDeviceSummary(name: outputDeviceName), systemImage: "speaker.wave.2")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                    Spacer(minLength: 4)
-                    if let latencyPresentation = viewModel.latencyPresentation {
-                        LatencyBadgeView(presentation: latencyPresentation, uiState: viewModel.latencyUIState)
+                Group {
+                    switch uiState.selectedTab {
+                    case .speedAndKey:
+                        speedAndTransposeTabContent
+                    case .abLoop:
+                        loopControlSection
                     }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
-        .overlay {
-            RoundedRectangle(cornerRadius: 10)
-                .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
-                .opacity(uiState.isDropTargeted ? 1 : 0)
-        }
+        .frame(height: DesignTokens.Layout.sourceDockHeight)
         .fileImporter(
             isPresented: $uiState.isImporterPresented,
             allowedContentTypes: [.audio],
@@ -140,35 +125,49 @@ struct FilePlaybackSectionView: View {
     @ViewBuilder
     private var fileInfo: some View {
         if let fileName = viewModel.loadedFileName, let summary = viewModel.loadedFileSummary {
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 1) {
                 Label(fileName, systemImage: "music.note")
-                    .font(.subheadline.weight(.medium))
+                    .font(DesignTokens.Typography.parameterLabel)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Text(summary)
-                    .font(.caption)
+                    .font(DesignTokens.Typography.caption2)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
         } else {
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 1) {
                 Text("音声ファイルをドロップ、または選択")
-                    .font(.subheadline.weight(.medium))
+                    .font(DesignTokens.Typography.parameterLabel)
+                    .lineLimit(1)
                 Text("WAV / MP3 / M4A / AIFF / FLAC 等")
-                    .font(.caption)
+                    .font(DesignTokens.Typography.caption2)
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
         }
     }
 
-    // MARK: - Seek Bar
+    // MARK: - Seek Bar & Return to Start
 
     private var seekRow: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: DesignTokens.Spacing.xs) {
+            Button {
+                viewModel.returnToStart()
+            } label: {
+                Image(systemName: "backward.end.fill")
+                    .font(DesignTokens.Typography.caption)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+            .disabled(!viewModel.hasLoadedAudioFile)
+            .help("先頭へ戻る（A-B ループ有効時は A 点へ移動）")
+            .accessibilityLabel("先頭へ戻る")
+
             Text(PhaslitViewModel.formatPlaybackTime(viewModel.playbackCurrentTime))
-                .font(.caption.monospacedDigit())
+                .font(DesignTokens.Typography.numericCaption)
                 .foregroundStyle(.secondary)
-                .frame(minWidth: 40, alignment: .trailing)
+                .frame(minWidth: DesignTokens.Typography.NumericMinWidth.time, alignment: .trailing)
 
             PlaybackSeekBarView(
                 currentTime: viewModel.playbackCurrentTime,
@@ -185,21 +184,38 @@ struct FilePlaybackSectionView: View {
             )
 
             Text(PhaslitViewModel.formatPlaybackTime(viewModel.playbackDuration))
-                .font(.caption.monospacedDigit())
+                .font(DesignTokens.Typography.numericCaption)
                 .foregroundStyle(.secondary)
-                .frame(minWidth: 40, alignment: .leading)
+                .frame(minWidth: DesignTokens.Typography.NumericMinWidth.time, alignment: .leading)
         }
     }
 
-    // MARK: - Playback Speed Controls
+    // MARK: - Sub-Tab 1: Speed & Transpose
+
+    private var speedAndTransposeTabContent: some View {
+        VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
+            speedControlSection
+
+            Divider()
+
+            TransposeControlView(
+                transpose: viewModel.filePitchTranspose,
+                isTransposeEnabled: viewModel.isFilePitchTransposeEnabled,
+                onToggleEnabled: { viewModel.setFilePitchTransposeEnabled($0) },
+                onChange: { viewModel.setFilePitchTranspose($0) },
+                onStep: { viewModel.stepFilePitchTranspose(by: $0) },
+                onReset: { viewModel.resetFilePitchTranspose() }
+            )
+        }
+    }
 
     private var speedControlSection: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 6) {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: DesignTokens.Spacing.xs) {
                 Label("再生速度", systemImage: "gauge.with.needle")
-                    .font(.caption.weight(.medium))
+                    .font(DesignTokens.Typography.caption.weight(.medium))
                     .foregroundStyle(.secondary)
-                Spacer()
+                Spacer(minLength: DesignTokens.Spacing.xxs)
                 Button {
                     viewModel.stepPlaybackRate(by: -PhaslitViewModel.playbackSpeedStep)
                 } label: {
@@ -212,8 +228,8 @@ struct FilePlaybackSectionView: View {
                 .help("再生速度を 0.05x 下げる（⌘-）")
 
                 Text(viewModel.formattedPlaybackRate)
-                    .font(.caption.monospacedDigit().weight(.medium))
-                    .frame(minWidth: 42, alignment: .center)
+                    .font(DesignTokens.Typography.numericCaption.weight(.medium))
+                    .frame(minWidth: DesignTokens.Typography.NumericMinWidth.speed, alignment: .center)
 
                 Button {
                     viewModel.stepPlaybackRate(by: PhaslitViewModel.playbackSpeedStep)
@@ -236,18 +252,19 @@ struct FilePlaybackSectionView: View {
                 .help("再生速度を 1.00x にリセット（⌘0）")
             }
 
-            Slider(
-                value: $viewModel.playbackRate,
-                in: PhaslitViewModel.playbackSpeedRange,
-                step: PhaslitViewModel.playbackSpeedStep
-            )
-            .controlSize(.small)
+            HStack(spacing: DesignTokens.Spacing.xs) {
+                Slider(
+                    value: $viewModel.playbackRate,
+                    in: PhaslitViewModel.playbackSpeedRange,
+                    step: PhaslitViewModel.playbackSpeedStep
+                )
+                .controlSize(.small)
 
-            HStack(spacing: 4) {
-                ForEach(PhaslitViewModel.playbackSpeedPresets, id: \.self) { preset in
-                    speedPresetButton(preset)
+                HStack(spacing: 3) {
+                    ForEach(PhaslitViewModel.playbackSpeedPresets, id: \.self) { preset in
+                        speedPresetButton(preset)
+                    }
                 }
-                Spacer(minLength: 0)
             }
         }
     }
@@ -278,17 +295,17 @@ struct FilePlaybackSectionView: View {
         return String(format: "%.2fx", rate)
     }
 
-    // MARK: - A-B Loop Controls
+    // MARK: - Sub-Tab 2: A-B Loop Controls
 
     private var loopControlSection: some View {
         let hasFile = viewModel.hasLoadedAudioFile
 
-        return VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 6) {
+        return VStack(alignment: .leading, spacing: DesignTokens.Spacing.sm) {
+            HStack(spacing: DesignTokens.Spacing.xs) {
                 Label("A-B ループ", systemImage: "repeat")
-                    .font(.caption.weight(.medium))
+                    .font(DesignTokens.Typography.caption.weight(.medium))
                     .foregroundStyle(.secondary)
-                Spacer()
+                Spacer(minLength: DesignTokens.Spacing.xxs)
                 loopToggleButton
                 Button("クリア") {
                     viewModel.clearLoopPoints()
@@ -333,7 +350,7 @@ struct FilePlaybackSectionView: View {
                 Label("ループ ON", systemImage: "repeat")
             }
             .buttonStyle(.borderedProminent)
-            .tint(.orange)
+            .tint(DesignTokens.Status.warning)
             .controlSize(.mini)
             .disabled(!viewModel.canToggleLoop)
             .keyboardShortcut("l", modifiers: .command)
@@ -362,7 +379,7 @@ struct FilePlaybackSectionView: View {
         onJump: (() -> Void)?,
         onNudge: @escaping (TimeInterval) -> Void
     ) -> some View {
-        HStack(spacing: 6) {
+        HStack(spacing: DesignTokens.Spacing.xs) {
             Button(title, action: onSet)
                 .buttonStyle(.bordered)
                 .controlSize(.mini)
@@ -376,23 +393,23 @@ struct FilePlaybackSectionView: View {
                         onJump()
                     } label: {
                         Text(PhaslitViewModel.formatPrecisePlaybackTime(point))
-                            .font(.caption.monospacedDigit())
+                            .font(DesignTokens.Typography.numericCaption)
                     }
                     .buttonStyle(.plain)
                     .foregroundStyle(.primary)
                     .help("クリックして A 点へ移動")
                 } else {
                     Text(PhaslitViewModel.formatPrecisePlaybackTime(point))
-                        .font(.caption.monospacedDigit())
+                        .font(DesignTokens.Typography.numericCaption)
                         .foregroundStyle(.primary)
                 }
             } else {
                 Text("--:--.-")
-                    .font(.caption.monospacedDigit())
+                    .font(DesignTokens.Typography.numericCaption)
                     .foregroundStyle(.tertiary)
             }
 
-            Spacer(minLength: 4)
+            Spacer(minLength: DesignTokens.Spacing.xxs)
 
             Button("−0.1s") {
                 onNudge(-PhaslitViewModel.loopNudgeStep)
@@ -410,13 +427,6 @@ struct FilePlaybackSectionView: View {
             .disabled(!hasFile || point == nil)
             .help("0.1 秒後に微調整")
         }
-    }
-
-    private func outputDeviceSummary(name: String) -> String {
-        if let sampleRateText = viewModel.activeOutputSampleRateText {
-            return "\(name) (\(sampleRateText))"
-        }
-        return name
     }
 }
 
@@ -436,7 +446,7 @@ private struct PlaybackSeekBarView: View {
 
     private static let thumbRadius: Double = 6
     private static let trackHeight: CGFloat = 5
-    private static let barHeight: CGFloat = 24
+    private static let barHeight: CGFloat = 22
 
     var body: some View {
         GeometryReader { proxy in
@@ -454,7 +464,7 @@ private struct PlaybackSeekBarView: View {
                 width: trackWidth,
                 duration: duration
             )
-            let loopTint: Color = isLoopEnabled ? .orange : .secondary
+            let loopTint: Color = isLoopEnabled ? DesignTokens.Status.warning : .secondary
 
             ZStack(alignment: .leading) {
                 Capsule()

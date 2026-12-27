@@ -185,21 +185,21 @@ struct SpatialSpectrumMapView: View {
                     }
                 }
                 .background(
-                    Color(nsColor: .black).opacity(0.84),
-                    in: RoundedRectangle(cornerRadius: 8)
+                    DesignTokens.Surface.plot,
+                    in: RoundedRectangle(cornerRadius: DesignTokens.Radius.plot)
                 )
                 .overlay(
-                    RoundedRectangle(cornerRadius: 8)
-                        .strokeBorder(.separator.opacity(0.5), lineWidth: 1)
+                    RoundedRectangle(cornerRadius: DesignTokens.Radius.plot)
+                        .strokeBorder(.separator.opacity(0.5), lineWidth: DesignTokens.Radius.borderWidth)
                 )
                 .overlay(alignment: .topTrailing) {
                     if parameters.bypass {
                         Text("BYPASS")
                             .font(.system(size: 9, weight: .semibold, design: .rounded))
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(DesignTokens.Status.bypass)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
-                            .background(Color.orange.opacity(0.18), in: Capsule())
+                            .background(DesignTokens.Status.bypass.opacity(0.22), in: Capsule())
                             .padding(6)
                     }
                 }
@@ -391,7 +391,7 @@ struct SpatialSpectrumMapView: View {
             if !targetRect.isEmpty {
                 context.stroke(
                     Path(targetRect),
-                    with: .color(Color.orange.opacity(0.65)),
+                    with: .color(DesignTokens.Status.bypass.opacity(0.75)),
                     style: StrokeStyle(lineWidth: 1.25, dash: [4, 3])
                 )
             }
@@ -422,11 +422,11 @@ struct SpatialSpectrumMapView: View {
                     let cutAlpha = isStopped ? 0.10 : (0.14 + 0.30 * depth)
                     context.fill(
                         Path(targetRect),
-                        with: .color(Color.pink.opacity(cutAlpha))
+                        with: .color(DesignTokens.Status.maskCut.opacity(cutAlpha))
                     )
                     context.stroke(
                         Path(targetRect),
-                        with: .color(Color.pink.opacity(isStopped ? 0.45 : 0.85)),
+                        with: .color(DesignTokens.Status.maskCut.opacity(isStopped ? 0.45 : 0.85)),
                         lineWidth: 1.25
                     )
                 }
@@ -506,7 +506,7 @@ struct SpatialSpectrumMapView: View {
         case .reconfiguring:
             message = "再接続中…"
         case .paused:
-            message = "一時停止中"
+            message = "一時停止"
         case .active, .bypassed:
             message = snapshot.isSilent ? "無音" : nil
         }
@@ -527,13 +527,13 @@ struct SpatialSpectrumMapView: View {
 
     private var overlayColor: Color {
         if parameters.bypass {
-            return .orange
+            return DesignTokens.Status.bypass
         }
         switch parameters.mode {
         case .isolate:
-            return .cyan
+            return DesignTokens.Status.maskIsolate
         case .cut:
-            return .pink
+            return DesignTokens.Status.maskCut
         }
     }
 }

@@ -6,27 +6,50 @@ import UniformTypeIdentifiers
 
 struct ContentView: View {
     @Bindable var viewModel: PhaslitViewModel
+    @Bindable var uiState: MainWindowUIState
     var onRegisterMainWindowOpener: (@MainActor (@escaping @MainActor () -> Void) -> Void)?
     var onMainWindowAttached: (@MainActor (NSWindow) -> Void)?
     var onMainWindowClosed: (@MainActor (NSWindow) -> Void)?
 
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
+
+    init(
+        viewModel: PhaslitViewModel,
+        uiState: MainWindowUIState = MainWindowUIState(),
+        onRegisterMainWindowOpener: (@MainActor (@escaping @MainActor () -> Void) -> Void)? = nil,
+        onMainWindowAttached: (@MainActor (NSWindow) -> Void)? = nil,
+        onMainWindowClosed: (@MainActor (NSWindow) -> Void)? = nil
+    ) {
+        self.viewModel = viewModel
+        self.uiState = uiState
+        self.onRegisterMainWindowOpener = onRegisterMainWindowOpener
+        self.onMainWindowAttached = onMainWindowAttached
+        self.onMainWindowClosed = onMainWindowClosed
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             headerSection
-                .padding(.horizontal, MainWindowLayoutMetrics.contentHorizontalPadding)
-                .padding(.vertical, 10)
+                .padding(.horizontal, DesignTokens.Layout.contentHorizontalPadding)
+                .frame(minHeight: DesignTokens.Layout.headerHeight)
+                .reportMainWindowLayoutFrame("headerSection")
             Divider()
             mainContentArea
             Divider()
             footerActionSection
-                .padding(.horizontal, MainWindowLayoutMetrics.contentHorizontalPadding)
-                .padding(.vertical, 10)
+                .padding(.horizontal, DesignTokens.Layout.contentHorizontalPadding)
+                .frame(height: DesignTokens.Layout.footerHeight)
+                .reportMainWindowLayoutFrame("footerSection")
         }
+        .background(DesignTokens.Surface.window)
         .frame(
             minWidth: MainWindowLayoutMetrics.minWidth,
-            minHeight: MainWindowLayoutMetrics.minHeight
+            idealWidth: MainWindowLayoutMetrics.defaultWidth,
+            maxWidth: .infinity,
+            minHeight: MainWindowLayoutMetrics.minHeight,
+            idealHeight: MainWindowLayoutMetrics.defaultHeight,
+            maxHeight: .infinity
         )
         .onDrop(of: [.fileURL], isTargeted: fileDropTargetedBinding) { providers in
             handleFileDrop(providers)
@@ -57,26 +80,28 @@ struct ContentView: View {
 
     private var headerSection: some View {
         ViewThatFits(in: .horizontal) {
-            HStack(alignment: .center, spacing: 12) {
+            HStack(alignment: .center, spacing: DesignTokens.Spacing.md) {
                 headerBrand
                     .fixedSize(horizontal: true, vertical: false)
-                Spacer(minLength: 12)
+                Spacer(minLength: DesignTokens.Spacing.md)
                 inputModePicker
                     .frame(width: 210)
-                Spacer(minLength: 12)
-                statusBadge
-                    .fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: DesignTokens.Spacing.md)
+                StatusBadge(status: viewModel.operationalStatus)
+                settingsButton
             }
             .frame(maxWidth: .infinity)
 
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(alignment: .center) {
+            VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
+                HStack(alignment: .center, spacing: DesignTokens.Spacing.sm) {
                     headerBrand
                     Spacer()
-                    statusBadge
+                    StatusBadge(status: viewModel.operationalStatus)
+                    settingsButton
                 }
                 inputModePicker
             }
+            .padding(.vertical, DesignTokens.Spacing.xs)
             .frame(maxWidth: .infinity)
         }
     }
@@ -84,60 +109,23 @@ struct ContentView: View {
     private var headerBrand: some View {
         VStack(alignment: .leading, spacing: 1) {
             Text("Phaslit")
-                .font(.title3.weight(.semibold))
+                .font(DesignTokens.Typography.windowTitle)
             Text("ステレオ定位 抽出 / 除去")
-                .font(.caption)
+                .font(DesignTokens.Typography.caption)
                 .foregroundStyle(.secondary)
         }
     }
 
-    private var statusBadge: some View {
-        HStack(spacing: 6) {
-            if viewModel.operationalStatus == .reconfiguring {
-                ProgressView()
-                    .controlSize(.mini)
-            } else {
-                Circle()
-                    .fill(statusIndicatorColor)
-                    .frame(width: 8, height: 8)
-            }
-            Text(viewModel.operationalStatus.label)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(viewModel.operationalStatus == .stopped ? .secondary : .primary)
+    private var settingsButton: some View {
+        Button {
+            openSettings()
+        } label: {
+            Image(systemName: "gearshape")
+                .font(.subheadline)
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-        .background(statusBadgeBackground, in: Capsule())
-    }
-
-    private var statusIndicatorColor: Color {
-        switch viewModel.operationalStatus {
-        case .stopped:
-            return .secondary.opacity(0.45)
-        case .active:
-            return .green
-        case .bypassed:
-            return .orange
-        case .reconfiguring:
-            return .blue
-        case .paused:
-            return .yellow
-        }
-    }
-
-    private var statusBadgeBackground: Color {
-        switch viewModel.operationalStatus {
-        case .stopped:
-            return .secondary.opacity(0.14)
-        case .active:
-            return .green.opacity(0.16)
-        case .bypassed:
-            return .orange.opacity(0.18)
-        case .reconfiguring:
-            return .blue.opacity(0.16)
-        case .paused:
-            return .yellow.opacity(0.18)
-        }
+        .buttonStyle(.borderless)
+        .help("設定… (⌘,)")
+        .accessibilityLabel("設定を開く")
     }
 
     // MARK: - Main Responsive Content
@@ -149,113 +137,258 @@ struct ContentView: View {
                 viewport.size.width - MainWindowLayoutMetrics.contentHorizontalPadding * 2
             )
             let isTwoColumn = MainWindowLayoutMetrics.isTwoColumn(contentWidth: contentWidth)
-            let minTwoColumnHeight: CGFloat =
-                hasTopBanner
-                ? 0
-                : max(0, viewport.size.height - MainWindowLayoutMetrics.contentVerticalPadding * 2)
+            let bodyInnerHeight = max(
+                1,
+                viewport.size.height - MainWindowLayoutMetrics.contentVerticalPadding * 2
+            )
+            let spectrumCardHeight =
+                isTwoColumn
+                ? DesignTokens.Layout.spectrumCardHeight(forViewportHeight: viewport.size.height)
+                : DesignTokens.Layout.minSpectrumCardHeight
 
             ScrollView(.vertical) {
-                VStack(alignment: .leading, spacing: 10) {
-                    topBannersSection
-
-                    AdaptiveTwoColumnLayout(
-                        minTwoColumnHeight: minTwoColumnHeight
-                    ) {
-                        leadingColumn(isTwoColumn: isTwoColumn)
-                        trailingColumn(isTwoColumn: isTwoColumn)
-                    }
+                AdaptiveTwoColumnLayout(
+                    minTwoColumnHeight: isTwoColumn ? bodyInnerHeight : 0
+                ) {
+                    leadingColumn(
+                        isTwoColumn: isTwoColumn,
+                        spectrumCardHeight: spectrumCardHeight
+                    )
+                    trailingColumn(
+                        isTwoColumn: isTwoColumn,
+                        availableHeight: bodyInnerHeight
+                    )
                 }
                 .padding(.horizontal, MainWindowLayoutMetrics.contentHorizontalPadding)
                 .padding(.vertical, MainWindowLayoutMetrics.contentVerticalPadding)
                 .frame(width: viewport.size.width, alignment: .topLeading)
             }
             .scrollBounceBehavior(.basedOnSize)
-        }
-        .overlay {
-            if viewModel.inputMode == .liveCapture && viewModel.filePlaybackUIState.isDropTargeted {
-                liveModeDropOverlay
+            .scrollDisabled(isTwoColumn)
+            .overlay(alignment: isTwoColumn ? .bottomTrailing : .bottom) {
+                floatingOverlayLayer(isTwoColumn: isTwoColumn, viewportWidth: viewport.size.width)
             }
         }
-    }
-
-    private var hasTopBanner: Bool {
-        viewModel.shouldShowPermissionGuidance
-            || viewModel.statusNotice != nil
-            || (!viewModel.shouldShowPermissionGuidance && viewModel.errorMessage != nil)
+        .overlay {
+            if viewModel.filePlaybackUIState.isDropTargeted {
+                fileDropOverlay
+            }
+        }
     }
 
     @ViewBuilder
-    private var topBannersSection: some View {
-        if viewModel.shouldShowPermissionGuidance {
-            PermissionGuidanceView(
-                detailMessage: viewModel.errorMessage,
-                onOpenSettings: { viewModel.openAudioCaptureSettings() },
-                onRetry: { viewModel.retryAfterPermissionGrant() }
+    private func floatingOverlayLayer(isTwoColumn: Bool, viewportWidth: CGFloat) -> some View {
+        let notice = effectiveStatusNotice
+        let error = effectiveErrorMessage
+        let recovery = effectiveErrorRecoverySuggestion
+        let maxWidth =
+            isTwoColumn
+            ? DesignTokens.Layout.overlayMaxWidth
+            : max(200, viewportWidth - DesignTokens.Spacing.md * 2)
+
+        if notice != nil || error != nil {
+            FloatingNoticeOverlay(
+                statusNotice: notice,
+                errorMessage: error,
+                errorRecoverySuggestion: recovery,
+                maxWidth: maxWidth,
+                uiState: uiState.noticeOverlayState,
+                onDismissNotice: {
+                    viewModel.dismissStatusNotice()
+                    viewModel.inputMonitor.dismissStatusNotice()
+                },
+                onDismissError: {
+                    viewModel.dismissError()
+                    viewModel.inputMonitor.dismissError()
+                }
             )
-        }
-        if let statusNotice = viewModel.statusNotice {
-            noticeBanner(message: statusNotice)
-        }
-        if !viewModel.shouldShowPermissionGuidance, let errorMessage = viewModel.errorMessage {
-            errorBanner(
-                message: errorMessage,
-                recoverySuggestion: viewModel.errorRecoverySuggestion
-            )
+            .padding(DesignTokens.Spacing.md)
+            .background {
+                if notice != nil {
+                    Color.clear.reportMainWindowLayoutFrame("statusNoticeBanner")
+                }
+            }
         }
     }
 
-    private func leadingColumn(isTwoColumn: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            switch viewModel.inputMode {
-            case .liveCapture:
-                sourceSection
-            case .filePlayback:
-                FilePlaybackSectionView(viewModel: viewModel)
-            }
+    private var effectiveStatusNotice: String? {
+        if let notice = viewModel.statusNotice, !notice.isEmpty {
+            return notice
+        }
+        if let monitorNotice = viewModel.inputMonitor.statusNotice, !monitorNotice.isEmpty {
+            return monitorNotice
+        }
+        return nil
+    }
 
+    private var effectiveErrorMessage: String? {
+        if !viewModel.shouldShowPermissionGuidance,
+            let error = viewModel.errorMessage, !error.isEmpty
+        {
+            return error
+        }
+        if !viewModel.inputMonitor.shouldShowPermissionGuidance,
+            let monitorError = viewModel.inputMonitor.errorMessage, !monitorError.isEmpty
+        {
+            return monitorError
+        }
+        return nil
+    }
+
+    private var effectiveErrorRecoverySuggestion: String? {
+        if !viewModel.shouldShowPermissionGuidance,
+            let error = viewModel.errorMessage, !error.isEmpty
+        {
+            return viewModel.errorRecoverySuggestion
+        }
+        if !viewModel.inputMonitor.shouldShowPermissionGuidance,
+            let monitorError = viewModel.inputMonitor.errorMessage, !monitorError.isEmpty
+        {
+            return viewModel.inputMonitor.errorRecoverySuggestion
+        }
+        return nil
+    }
+
+    private func leadingColumn(isTwoColumn: Bool, spectrumCardHeight: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: DesignTokens.Layout.sectionSpacing) {
             visualizationSection(expandsVertically: isTwoColumn)
+                .frame(height: spectrumCardHeight)
+                .reportMainWindowLayoutFrame("spectrumSection")
 
-            if isTwoColumn && viewModel.visualizationMode == .curve1D {
-                Spacer(minLength: 0)
-            }
+            sourceOrTransportDock
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
     }
 
-    private func trailingColumn(isTwoColumn: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            presetSection
-            spatialControlsSection
-            frequencyFilterSection
-            outputDeviceSection
-            InputMonitorSectionView(monitor: viewModel.inputMonitor)
-            residencySection
+    @ViewBuilder
+    private var sourceOrTransportDock: some View {
+        switch viewModel.inputMode {
+        case .liveCapture:
+            if viewModel.shouldShowPermissionGuidance {
+                PermissionGuidanceView(
+                    detailMessage: viewModel.errorMessage,
+                    onOpenSettings: { viewModel.openAudioCaptureSettings() },
+                    onRetry: { viewModel.retryAfterPermissionGrant() }
+                )
+                .frame(height: DesignTokens.Layout.sourceDockHeight)
+            } else {
+                sourceSection
+                    .frame(height: DesignTokens.Layout.sourceDockHeight)
+            }
+        case .filePlayback:
+            FilePlaybackSectionView(viewModel: viewModel)
+        }
+    }
+
+    private func trailingColumn(isTwoColumn: Bool, availableHeight: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: DesignTokens.Spacing.sm) {
+            inspectorTabBar
+
+            if isTwoColumn {
+                ScrollView(.vertical) {
+                    inspectorTabContent
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            } else {
+                inspectorTabContent
+            }
         }
         .frame(
             maxWidth: .infinity,
-            maxHeight: isTwoColumn ? .infinity : nil,
+            minHeight: isTwoColumn ? availableHeight : nil,
+            maxHeight: isTwoColumn ? availableHeight : nil,
             alignment: .topLeading
         )
     }
 
-    private var liveModeDropOverlay: some View {
+    private var inspectorTabBar: some View {
+        HStack(spacing: DesignTokens.Spacing.xs) {
+            inspectorTabButton(.spatialDSP)
+            inspectorTabButton(.inputMonitor)
+        }
+        .padding(3)
+        .background(
+            Color.secondary.opacity(0.12),
+            in: RoundedRectangle(cornerRadius: DesignTokens.Radius.control + 2)
+        )
+    }
+
+    private func inspectorTabButton(_ tab: MainInspectorTab) -> some View {
+        let isSelected = uiState.selectedInspectorTab == tab
+        return Button {
+            uiState.selectedInspectorTab = tab
+        } label: {
+            HStack(spacing: DesignTokens.Spacing.xxs) {
+                Text(tab.label)
+                    .font(DesignTokens.Typography.caption.weight(isSelected ? .semibold : .medium))
+                    .foregroundStyle(isSelected ? .primary : .secondary)
+                    .lineLimit(1)
+
+                if tab == .inputMonitor {
+                    inputMonitorTabIndicator
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 5)
+            .padding(.horizontal, DesignTokens.Spacing.sm)
+            .background(
+                isSelected ? Color(nsColor: .controlBackgroundColor) : Color.clear,
+                in: RoundedRectangle(cornerRadius: DesignTokens.Radius.control)
+            )
+            .shadow(color: isSelected ? Color.black.opacity(0.08) : .clear, radius: 1, y: 0.5)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+    }
+
+    @ViewBuilder
+    private var inputMonitorTabIndicator: some View {
+        let monitor = viewModel.inputMonitor
+        if monitor.isReconfiguring {
+            ProgressView()
+                .controlSize(.mini)
+        } else if monitor.isRunning {
+            Circle()
+                .fill(monitor.levelDisplay.isClipping ? DesignTokens.Status.error : DesignTokens.Status.active)
+                .frame(width: 6, height: 6)
+        }
+        if monitor.shouldShowPermissionGuidance || monitor.hasFeedbackRisk {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 9))
+                .foregroundStyle(DesignTokens.Status.warning)
+        }
+    }
+
+    @ViewBuilder
+    private var inspectorTabContent: some View {
+        switch uiState.selectedInspectorTab {
+        case .spatialDSP:
+            spatialDSPInspectorCard
+        case .inputMonitor:
+            InputMonitorSectionView(monitor: viewModel.inputMonitor)
+        }
+    }
+
+    private var fileDropOverlay: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: 12)
-                .fill(Color.accentColor.opacity(0.08))
+            RoundedRectangle(cornerRadius: DesignTokens.Radius.overlay)
+                .fill(DesignTokens.Surface.elevatedMaterial)
+                .opacity(0.82)
                 .overlay {
-                    RoundedRectangle(cornerRadius: 12)
+                    RoundedRectangle(cornerRadius: DesignTokens.Radius.overlay)
                         .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
                 }
-                .padding(10)
+                .padding(DesignTokens.Spacing.md)
 
             Label("ドロップして音声ファイルを読み込む", systemImage: "waveform.badge.plus")
-                .font(.subheadline.weight(.medium))
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .background(.regularMaterial, in: Capsule())
+                .font(DesignTokens.Typography.parameterLabel)
+                .padding(.horizontal, DesignTokens.Spacing.lg)
+                .padding(.vertical, DesignTokens.Spacing.sm)
+                .background(DesignTokens.Surface.elevatedMaterial, in: Capsule())
                 .overlay {
                     Capsule()
-                        .strokeBorder(Color.accentColor.opacity(0.6), lineWidth: 1)
+                        .strokeBorder(Color.accentColor.opacity(0.6), lineWidth: DesignTokens.Radius.borderWidth)
                 }
         }
         .allowsHitTesting(false)
@@ -311,95 +444,94 @@ struct ContentView: View {
         return true
     }
 
-    // MARK: - Audio Source Selection
+    // MARK: - Audio Source Selection (Live Dock)
 
     private var sourceSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("音声ソース")
-                    .font(.subheadline.weight(.medium))
-                Spacer()
-                Button {
-                    viewModel.refreshProcesses()
-                } label: {
-                    Label("一覧を更新", systemImage: "arrow.clockwise")
-                        .font(.caption)
-                }
-                .buttonStyle(.borderless)
-            }
-
-            Picker("音声ソース", selection: sourceSelectionBinding) {
-                Text(viewModel.systemAudioSourceOption.label)
-                    .tag(viewModel.systemAudioSourceOption.id)
-
-                if !viewModel.processSourceOptions.isEmpty || viewModel.orphanedSourceOption != nil {
-                    Divider()
+        SurfaceCard(
+            horizontalPadding: DesignTokens.Spacing.md,
+            verticalPadding: DesignTokens.Spacing.md
+        ) {
+            VStack(alignment: .leading, spacing: DesignTokens.Spacing.sm) {
+                SectionHeader("音声ソース") {
+                    Button {
+                        viewModel.refreshProcesses()
+                    } label: {
+                        Label("一覧を更新", systemImage: "arrow.clockwise")
+                            .font(DesignTokens.Typography.caption)
+                    }
+                    .buttonStyle(.borderless)
                 }
 
-                ForEach(viewModel.processSourceOptions) { option in
-                    Text(option.label)
-                        .tag(option.id)
-                }
+                Picker("音声ソース", selection: sourceSelectionBinding) {
+                    Text(viewModel.systemAudioSourceOption.label)
+                        .tag(viewModel.systemAudioSourceOption.id)
 
-                if let orphaned = viewModel.orphanedSourceOption {
-                    Text(orphaned.label)
-                        .tag(orphaned.id)
-                }
-            }
-            .labelsHidden()
-            .pickerStyle(.menu)
-            .frame(maxWidth: .infinity)
+                    if !viewModel.processSourceOptions.isEmpty || viewModel.orphanedSourceOption != nil {
+                        Divider()
+                    }
 
-            Divider()
+                    ForEach(viewModel.processSourceOptions) { option in
+                        Text(option.label)
+                            .tag(option.id)
+                    }
 
-            TransposeControlView(
-                transpose: viewModel.livePitchTranspose,
-                isTransposeEnabled: viewModel.isLivePitchTransposeEnabled,
-                onToggleEnabled: { viewModel.setLivePitchTransposeEnabled($0) },
-                onChange: { viewModel.setLivePitchTranspose($0) },
-                onStep: { viewModel.stepLivePitchTranspose(by: $0) },
-                onReset: { viewModel.resetLivePitchTranspose() }
-            )
-
-            if viewModel.isReconfiguring {
-                HStack(spacing: 6) {
-                    Image(systemName: "arrow.triangle.2.circlepath")
-                    Text("出力デバイスの変更に合わせて再初期化しています…")
-                        .lineLimit(1)
-                }
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            } else if let sourceName = viewModel.activeSourceName,
-                let outputDeviceName = viewModel.activeOutputDeviceName
-            {
-                HStack(spacing: 8) {
-                    Label(sourceName, systemImage: "waveform")
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    Label(outputDeviceSummary(name: outputDeviceName), systemImage: "speaker.wave.2")
-                        .lineLimit(1)
-                    if let latencyPresentation = viewModel.latencyPresentation {
-                        LatencyBadgeView(presentation: latencyPresentation, uiState: viewModel.latencyUIState)
+                    if let orphaned = viewModel.orphanedSourceOption {
+                        Text(orphaned.label)
+                            .tag(orphaned.id)
                     }
                 }
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            } else {
-                Text("開始すると対象出力をミュートし、Phaslit 経由でリアルタイム処理して再生します。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .frame(maxWidth: .infinity)
+
+                Divider()
+
+                TransposeControlView(
+                    transpose: viewModel.livePitchTranspose,
+                    isTransposeEnabled: viewModel.isLivePitchTransposeEnabled,
+                    onToggleEnabled: { viewModel.setLivePitchTransposeEnabled($0) },
+                    onChange: { viewModel.setLivePitchTranspose($0) },
+                    onStep: { viewModel.stepLivePitchTranspose(by: $0) },
+                    onReset: { viewModel.resetLivePitchTranspose() }
+                )
+
+                Spacer(minLength: 0)
+
+                liveStatusLine
+                    .frame(height: 18, alignment: .leading)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
     }
 
-    private func outputDeviceSummary(name: String) -> String {
-        if let sampleRateText = viewModel.activeOutputSampleRateText {
-            return "\(name) (\(sampleRateText))"
+    @ViewBuilder
+    private var liveStatusLine: some View {
+        if viewModel.isReconfiguring {
+            HStack(spacing: DesignTokens.Spacing.xs) {
+                Image(systemName: "arrow.triangle.2.circlepath")
+                Text("出力デバイスの変更に合わせて再初期化しています…")
+                    .lineLimit(1)
+            }
+            .font(DesignTokens.Typography.caption)
+            .foregroundStyle(.secondary)
+        } else if let sourceName = viewModel.activeSourceName {
+            HStack(spacing: DesignTokens.Spacing.sm) {
+                Label(sourceName, systemImage: "waveform")
+                    .lineLimit(1)
+                if let sampleRateText = viewModel.activeOutputSampleRateText {
+                    Spacer(minLength: DesignTokens.Spacing.xxs)
+                    Text(sampleRateText)
+                        .font(DesignTokens.Typography.numericCaption)
+                }
+            }
+            .font(DesignTokens.Typography.caption)
+            .foregroundStyle(.secondary)
+        } else {
+            Text("開始すると対象出力をミュートし、Phaslit 経由でリアルタイム処理します。")
+                .font(DesignTokens.Typography.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
         }
-        return name
     }
 
     private var sourceSelectionBinding: Binding<String> {
@@ -412,312 +544,186 @@ struct ContentView: View {
     // MARK: - Visualization Section
 
     private func visualizationSection(expandsVertically: Bool) -> some View {
-        let shouldExpandCard = expandsVertically && viewModel.visualizationMode == .map2D
-
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("スペクトル分布")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Picker("表示切替", selection: $viewModel.visualizationMode) {
-                    ForEach(SpatialVisualizationMode.allCases, id: \.self) { mode in
-                        Text(mode.label).tag(mode)
-                    }
-                }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-                .controlSize(.small)
-                .frame(width: 150)
-            }
-
-            switch viewModel.visualizationMode {
-            case .map2D:
-                SpatialSpectrumMapView(
-                    spectrumBuffer: viewModel.spectrumBuffer,
-                    renderCache: viewModel.spectrumRenderCache,
-                    parameters: viewModel.parameters,
-                    operationalStatus: viewModel.operationalStatus,
-                    isRenderingActive: viewModel.isSpectrumRenderingActive,
-                    onPanChange: { viewModel.pan = $0 },
-                    onResetPan: { viewModel.resetPan() },
-                    onVisibilityAttachedChange: { viewModel.setVisualizationAttached($0) },
-                    minPlotHeight: expandsVertically
-                        ? MainWindowLayoutMetrics.spectrumMapMinHeight
-                        : MainWindowLayoutMetrics.spectrumMapCompactHeight,
-                    expandsVertically: expandsVertically
-                )
-            case .curve1D:
-                SpatialFieldMeterView(
-                    parameters: viewModel.parameters,
-                    isRunning: viewModel.isRunning,
-                    onResetPan: { viewModel.resetPan() }
-                )
-            }
-        }
-        .padding(10)
-        .frame(
-            maxWidth: .infinity,
-            maxHeight: shouldExpandCard ? .infinity : nil,
-            alignment: .topLeading
-        )
-        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
-    }
-
-    // MARK: - Preset Section
-
-    private var presetSection: some View {
-        PresetBarView(viewModel: viewModel)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
-    }
-
-    // MARK: - Spatial DSP Controls
-
-    private var spatialControlsSection: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text("Mode")
-                    .font(.subheadline.weight(.medium))
-                Spacer()
-                Picker("Mode", selection: $viewModel.mode) {
-                    Text("Isolate").tag(SpatialIsolationMode.isolate)
-                    Text("Cut").tag(SpatialIsolationMode.cut)
-                }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-                .frame(width: 170)
-            }
-
-            panControlRow
-            widthControlRow
-            depthControlRow
-            makeupGainControlRow
-
-            Divider()
-
-            Toggle(isOn: $viewModel.monoMonitor) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Mono Monitor")
-                        .font(.subheadline.weight(.medium))
-                    Text("処理後出力をモノラル合算して両耳からモニター")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .toggleStyle(.switch)
-
-            processingLatencyRow
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
-    }
-
-    private var processingLatencyRow: some View {
-        HStack(alignment: .center, spacing: 8) {
-            Text("FFT サイズ")
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
-            Spacer(minLength: 4)
-            Picker("FFT サイズ", selection: $viewModel.selectedFFTPreset) {
-                ForEach(DSPFFTPreset.allCases, id: \.self) { preset in
-                    Text(PhaslitViewModel.formatFFTPresetLabel(preset))
-                        .tag(preset)
-                }
-            }
-            .labelsHidden()
-            .pickerStyle(.segmented)
-            .controlSize(.small)
-            .frame(width: 204)
-        }
-        .help(viewModel.fftPresetHelpText)
-    }
-
-    private var panControlRow: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 8) {
-                Text("Pan")
-                    .font(.subheadline.weight(.medium))
-                Spacer()
-                Text(viewModel.formattedPan)
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .frame(minWidth: 56, alignment: .trailing)
-                Button("中央") {
-                    viewModel.resetPan()
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.mini)
-                .disabled(viewModel.isPanCentered)
-                .help("Pan を中央（0.00）にリセット")
-            }
-
-            Slider(
-                value: $viewModel.pan,
-                in: SpatialParameters.panRange
-            )
-            .controlSize(.small)
-        }
-    }
-
-    private var widthControlRow: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack {
-                Text("Width")
-                    .font(.subheadline.weight(.medium))
-                Spacer()
-                Text(viewModel.formattedWidth)
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-            }
-
-            Slider(
-                value: $viewModel.width,
-                in: SpatialParameters.widthRange
-            )
-            .controlSize(.small)
-        }
-    }
-
-    private var depthControlRow: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack {
-                Text("Depth")
-                    .font(.subheadline.weight(.medium))
-                Spacer()
-                Text(viewModel.formattedDepth)
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-            }
-
-            Slider(
-                value: $viewModel.depth,
-                in: SpatialParameters.depthRange
-            )
-            .controlSize(.small)
-        }
-    }
-
-    private var makeupGainControlRow: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 8) {
-                Text("Gain")
-                    .font(.subheadline.weight(.medium))
-                Spacer()
-                Text(viewModel.formattedMakeupGain)
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(viewModel.isMakeupGainDefault ? .secondary : .primary)
-                    .frame(minWidth: 56, alignment: .trailing)
-                Button("0 dB") {
-                    viewModel.resetMakeupGain()
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.mini)
-                .disabled(viewModel.isMakeupGainDefault)
-                .help("メイクアップゲインを 0 dB にリセット")
-                .accessibilityLabel("メイクアップゲインを 0 dB にリセット")
-            }
-
-            Slider(
-                value: $viewModel.makeupGainDb,
-                in: SpatialParameters.makeupGainRange
-            )
-            .controlSize(.small)
-            .accessibilityLabel("メイクアップゲイン")
-            .accessibilityValue(viewModel.formattedMakeupGain)
-        }
-        .help("抽出・フィルタ後の Wet 出力音量を補償（0〜+12 dB・クリップ保護付き・Bypass 時は 0 dB）")
-    }
-
-    // MARK: - Frequency Band Filter Controls (HPF / LPF)
-
-    private var frequencyFilterSection: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(alignment: .center, spacing: 8) {
-                Button {
-                    viewModel.isFrequencyFilterExpanded.toggle()
-                } label: {
-                    HStack(alignment: .center, spacing: 6) {
-                        Image(systemName: viewModel.isFrequencyFilterExpanded ? "chevron.down" : "chevron.right")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 10)
-                        Text("周波数帯域フィルタ")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(.primary)
-                        if viewModel.isFrequencyFilterExpanded {
-                            Text("24 dB/oct")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
+        SurfaceCard(
+            horizontalPadding: DesignTokens.Spacing.md,
+            verticalPadding: DesignTokens.Spacing.sm
+        ) {
+            VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
+                SectionHeader("スペクトル分布") {
+                    Picker("表示切替", selection: $viewModel.visualizationMode) {
+                        ForEach(SpatialVisualizationMode.allCases, id: \.self) { mode in
+                            Text(mode.label).tag(mode)
                         }
                     }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help(
-                    viewModel.isFrequencyFilterExpanded
-                        ? "定位マスクの適用帯域を制限（24 dB/oct）・クリックで折りたたむ"
-                        : "周波数帯域フィルタを展開"
-                )
-
-                Spacer(minLength: 4)
-
-                if !viewModel.isFrequencyFilterExpanded {
-                    Text(viewModel.frequencyFilterSummary)
-                        .font(.caption2.monospacedDigit().weight(.medium))
-                        .foregroundStyle(viewModel.isFrequencyFilterActive ? Color.accentColor : .secondary)
-                        .lineLimit(1)
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .controlSize(.small)
+                    .frame(width: 150)
                 }
 
-                if viewModel.isFrequencyFilterExpanded || !viewModel.isFilterDefault {
-                    Button("リセット") {
-                        viewModel.resetFilters()
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.mini)
-                    .disabled(viewModel.isFilterDefault)
-                    .help("HPF / LPF を初期状態にリセット")
+                switch viewModel.visualizationMode {
+                case .map2D:
+                    SpatialSpectrumMapView(
+                        spectrumBuffer: viewModel.spectrumBuffer,
+                        renderCache: viewModel.spectrumRenderCache,
+                        parameters: viewModel.parameters,
+                        operationalStatus: viewModel.operationalStatus,
+                        isRenderingActive: viewModel.isSpectrumRenderingActive,
+                        onPanChange: { viewModel.pan = $0 },
+                        onResetPan: { viewModel.resetPan() },
+                        onVisibilityAttachedChange: { viewModel.setVisualizationAttached($0) },
+                        minPlotHeight: MainWindowLayoutMetrics.spectrumMapMinHeight,
+                        expandsVertically: expandsVertically
+                    )
+                case .curve1D:
+                    SpatialFieldMeterView(
+                        parameters: viewModel.parameters,
+                        isRunning: viewModel.isRunning,
+                        onResetPan: { viewModel.resetPan() },
+                        minPlotHeight: MainWindowLayoutMetrics.spectrumMapMinHeight,
+                        expandsVertically: expandsVertically
+                    )
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+    }
 
-            if viewModel.isFrequencyFilterExpanded {
-                frequencyControlRow(
-                    title: "HPF",
-                    isEnabled: $viewModel.hpfEnabled,
-                    sliderValue: $viewModel.hpfSliderValue,
-                    formattedFrequency: viewModel.formattedHPFFrequency,
-                    helpText: "指定周波数より低い帯域を 24 dB/oct で減衰"
-                )
+    // MARK: - Spatial DSP Inspector Tab
 
-                frequencyControlRow(
-                    title: "LPF",
-                    isEnabled: $viewModel.lpfEnabled,
-                    sliderValue: $viewModel.lpfSliderValue,
-                    formattedFrequency: viewModel.formattedLPFFrequency,
-                    helpText: "指定周波数より高い帯域を 24 dB/oct で減衰"
-                )
+    private var spatialDSPInspectorCard: some View {
+        SurfaceCard(
+            horizontalPadding: DesignTokens.Spacing.md,
+            verticalPadding: 10
+        ) {
+            VStack(alignment: .leading, spacing: 5) {
+                PresetBarView(viewModel: viewModel)
+
+                Divider()
 
                 HStack {
-                    Text("20 Hz")
+                    Text("Mode")
+                        .font(DesignTokens.Typography.parameterLabel)
                     Spacer()
-                    Text("200 Hz")
-                    Spacer()
-                    Text("2 kHz")
-                    Spacer()
-                    Text("20 kHz")
+                    Picker("Mode", selection: $viewModel.mode) {
+                        Text("Isolate").tag(SpatialIsolationMode.isolate)
+                        Text("Cut").tag(SpatialIsolationMode.cut)
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .controlSize(.small)
+                    .frame(width: 170)
                 }
-                .font(.system(size: 10, weight: .medium, design: .monospaced))
-                .foregroundStyle(.secondary)
+
+                ParameterSliderRow(
+                    label: "Pan",
+                    value: $viewModel.pan,
+                    in: SpatialParameters.panRange,
+                    formattedValue: viewModel.formattedPan,
+                    valueMinWidth: DesignTokens.Typography.NumericMinWidth.pan,
+                    isDefault: viewModel.isPanCentered,
+                    resetTitle: "中央",
+                    resetHelp: "Pan を中央（0.00）にリセット",
+                    onReset: { viewModel.resetPan() }
+                )
+
+                ParameterSliderRow(
+                    label: "Width",
+                    value: $viewModel.width,
+                    in: SpatialParameters.widthRange,
+                    formattedValue: viewModel.formattedWidth,
+                    valueMinWidth: DesignTokens.Typography.NumericMinWidth.pan,
+                    isDefault: false
+                )
+
+                ParameterSliderRow(
+                    label: "Depth",
+                    value: $viewModel.depth,
+                    in: SpatialParameters.depthRange,
+                    formattedValue: viewModel.formattedDepth,
+                    valueMinWidth: DesignTokens.Typography.NumericMinWidth.pan,
+                    isDefault: false
+                )
+
+                ParameterSliderRow(
+                    label: "Gain",
+                    value: $viewModel.makeupGainDb,
+                    in: SpatialParameters.makeupGainRange,
+                    formattedValue: viewModel.formattedMakeupGain,
+                    valueMinWidth: DesignTokens.Typography.NumericMinWidth.gain,
+                    isDefault: viewModel.isMakeupGainDefault,
+                    resetTitle: "0 dB",
+                    resetHelp: "メイクアップゲインを 0 dB にリセット",
+                    onReset: { viewModel.resetMakeupGain() },
+                    accessibilityLabel: "メイクアップゲイン"
+                )
+                .help("抽出・フィルタ後の Wet 出力音量を補償（0〜+12 dB・クリップ保護付き・Bypass 時は 0 dB）")
+
+                HStack(alignment: .center, spacing: DesignTokens.Spacing.sm) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Mono Monitor")
+                            .font(DesignTokens.Typography.parameterLabel)
+                        Text("処理後出力をモノラル合算して両耳からモニター")
+                            .font(DesignTokens.Typography.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: DesignTokens.Spacing.xxs)
+                    Toggle("Mono Monitor", isOn: $viewModel.monoMonitor)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.mini)
+                }
+
+                Divider()
+
+                frequencyFilterBlock
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    // MARK: - Always-Expanded Frequency Band Filter (HPF / LPF)
+
+    private var frequencyFilterBlock: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            SectionHeader("周波数帯域フィルタ", subtitle: "24 dB/oct") {
+                Button("リセット") {
+                    viewModel.resetFilters()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                .disabled(viewModel.isFilterDefault)
+                .help("HPF / LPF を初期状態にリセット")
+            }
+
+            frequencyControlRow(
+                title: "HPF",
+                isEnabled: $viewModel.hpfEnabled,
+                sliderValue: $viewModel.hpfSliderValue,
+                formattedFrequency: viewModel.formattedHPFFrequency,
+                helpText: "指定周波数より低い帯域を 24 dB/oct で減衰"
+            )
+
+            frequencyControlRow(
+                title: "LPF",
+                isEnabled: $viewModel.lpfEnabled,
+                sliderValue: $viewModel.lpfSliderValue,
+                formattedFrequency: viewModel.formattedLPFFrequency,
+                helpText: "指定周波数より高い帯域を 24 dB/oct で減衰"
+            )
+
+            HStack {
+                Text("20 Hz")
+                Spacer()
+                Text("200 Hz")
+                Spacer()
+                Text("2 kHz")
+                Spacer()
+                Text("20 kHz")
+            }
+            .font(.system(size: 10, weight: .medium, design: .monospaced))
+            .foregroundStyle(.secondary)
+        }
     }
 
     private func frequencyControlRow(
@@ -728,17 +734,19 @@ struct ContentView: View {
         helpText: String
     ) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 8) {
-                Toggle(title, isOn: isEnabled)
-                    .toggleStyle(.switch)
-                    .controlSize(.mini)
-                    .font(.subheadline.weight(.medium))
-                    .help(helpText)
+            HStack(spacing: DesignTokens.Spacing.sm) {
+                Text(title)
+                    .font(DesignTokens.Typography.parameterLabel)
                 Spacer()
                 Text(formattedFrequency)
-                    .font(.caption.monospacedDigit())
+                    .font(DesignTokens.Typography.numericCaption)
                     .foregroundStyle(isEnabled.wrappedValue ? .primary : .secondary)
-                    .frame(minWidth: 64, alignment: .trailing)
+                    .frame(minWidth: DesignTokens.Typography.NumericMinWidth.frequency, alignment: .trailing)
+                Toggle(title, isOn: isEnabled)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+                    .help(helpText)
             }
 
             Slider(value: sliderValue, in: 0.0...1.0)
@@ -747,16 +755,26 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - Shared Output Device Selection
+    // MARK: - Footer Controls (Bypass, Output Quick Picker + Latency, Primary Action)
 
-    private var outputDeviceSection: some View {
-        HStack(alignment: .center, spacing: 6) {
-            Label("出力先", systemImage: "speaker.wave.2")
-                .font(.caption.weight(.medium))
+    private var footerActionSection: some View {
+        HStack(spacing: DesignTokens.Spacing.md) {
+            bypassButton
+
+            footerOutputAndLatencyCluster
+                .frame(maxWidth: .infinity)
+
+            primaryActionButton
+        }
+    }
+
+    private var footerOutputAndLatencyCluster: some View {
+        HStack(spacing: DesignTokens.Spacing.xs) {
+            Image(systemName: "speaker.wave.2")
+                .font(DesignTokens.Typography.caption)
                 .foregroundStyle(.secondary)
-                .fixedSize(horizontal: true, vertical: false)
 
-            Picker("出力デバイス", selection: outputDeviceSelectionBinding) {
+            Picker("出力先", selection: outputDeviceSelectionBinding) {
                 Text(viewModel.systemDefaultOutputDeviceOption.label)
                     .tag(viewModel.systemDefaultOutputDeviceOption.id)
 
@@ -777,22 +795,46 @@ struct ContentView: View {
             .labelsHidden()
             .pickerStyle(.menu)
             .controlSize(.small)
-            .frame(maxWidth: .infinity)
+            .frame(maxWidth: 260)
 
             Button {
                 viewModel.refreshOutputDevices()
             } label: {
                 Image(systemName: "arrow.clockwise")
-                    .font(.caption)
+                    .font(DesignTokens.Typography.caption)
             }
             .buttonStyle(.borderless)
             .help("出力オーディオデバイス一覧を更新")
             .accessibilityLabel("出力オーディオデバイス一覧を更新")
+
+            if let latencyPresentation = viewModel.latencyPresentation {
+                LatencyBadgeView(presentation: latencyPresentation, uiState: viewModel.latencyUIState)
+            } else {
+                standbyLatencyPill
+            }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private var standbyLatencyPill: some View {
+        let rateText: String = {
+            if let rate = viewModel.effectiveOutputDevice?.sampleRate, rate > 0 {
+                return PhaslitViewModel.formatSampleRate(rate)
+            }
+            return "待機中"
+        }()
+
+        return HStack(spacing: 3) {
+            Image(systemName: "clock")
+                .font(.caption2)
+            Text(rateText)
+                .font(DesignTokens.Typography.numericCaption.weight(.medium))
+                .lineLimit(1)
+        }
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, DesignTokens.Spacing.xs)
+        .padding(.vertical, 2)
+        .background(.quaternary.opacity(0.6), in: Capsule())
+        .help(viewModel.fftPresetHelpText)
     }
 
     private var outputDeviceSelectionBinding: Binding<String> {
@@ -802,164 +844,39 @@ struct ContentView: View {
         )
     }
 
-    // MARK: - Menu Bar Residency Controls
-
-    private var residencySection: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .center, spacing: 10) {
-                residencyMenuBarToggle
-                Spacer(minLength: 4)
-                residencyHideDockToggle
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 8) {
-                    residencyMenuBarToggle
-                    Spacer(minLength: 0)
-                }
-                residencyHideDockToggle
-                    .padding(.leading, 4)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
-    }
-
-    private var residencyMenuBarToggle: some View {
-        Toggle("メニューバーに常駐", isOn: $viewModel.isMenuBarResidentEnabled)
-            .toggleStyle(.switch)
-            .controlSize(.mini)
-            .font(.caption.weight(.medium))
-            .fixedSize(horizontal: true, vertical: false)
-            .help("メインウィンドウを閉じてもキャプチャとアプリ動作を継続します")
-    }
-
-    private var residencyHideDockToggle: some View {
-        Toggle("閉じたとき Dock を隠す", isOn: $viewModel.hideDockIconWhenWindowClosed)
-            .toggleStyle(.checkbox)
-            .controlSize(.small)
-            .font(.caption)
-            .foregroundStyle(viewModel.isMenuBarResidentEnabled ? .primary : .secondary)
-            .disabled(!viewModel.isMenuBarResidentEnabled)
-            .fixedSize(horizontal: true, vertical: false)
-            .help("常駐モードでメインウィンドウを閉じている間、Dock アイコンを非表示にします")
-    }
-
-    // MARK: - Notice & Error Banners
-
-    private func noticeBanner(message: String) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: "info.circle.fill")
-                .foregroundStyle(.blue)
-            Text(message)
-                .font(.caption)
-                .foregroundStyle(.primary)
-            Spacer(minLength: 4)
-            Button {
-                viewModel.dismissStatusNotice()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.secondary)
-            }
-            .buttonStyle(.plain)
-            .help("閉じる")
-        }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.blue.opacity(0.09), in: RoundedRectangle(cornerRadius: 8))
-        .reportMainWindowLayoutFrame("statusNoticeBanner")
-    }
-
-    private func errorBanner(message: String, recoverySuggestion: String?) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(.red)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(message)
-                    .font(.caption)
-                    .foregroundStyle(.primary)
-                    .textSelection(.enabled)
-                if let recoverySuggestion, !recoverySuggestion.isEmpty {
-                    Text(recoverySuggestion)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            Spacer(minLength: 4)
-            Button {
-                viewModel.dismissError()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.secondary)
-            }
-            .buttonStyle(.plain)
-            .help("閉じる")
-        }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.red.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
-    }
-
-    // MARK: - Footer Controls (Bypass & Start / Stop)
-
-    private var footerActionSection: some View {
-        HStack(spacing: 10) {
-            bypassButton
-            Spacer()
-            switch viewModel.inputMode {
-            case .liveCapture:
-                liveCaptureButton
-            case .filePlayback:
-                filePlaybackButtons
-            }
-        }
-    }
-
-    private var liveCaptureButton: some View {
-        Button {
-            viewModel.toggleCapture()
-        } label: {
-            Label(
-                viewModel.isActive ? "停止" : "開始",
-                systemImage: viewModel.isActive ? "stop.fill" : "play.fill"
-            )
-            .frame(minWidth: 132)
-        }
-        .buttonStyle(.borderedProminent)
-        .tint(viewModel.isActive ? .red : .accentColor)
-        .controlSize(.large)
-    }
-
     @ViewBuilder
-    private var filePlaybackButtons: some View {
-        let hasFile = viewModel.hasLoadedAudioFile
-        Button {
-            viewModel.stopFile()
-        } label: {
-            Label("停止", systemImage: "stop.fill")
-        }
-        .buttonStyle(.bordered)
-        .controlSize(.large)
-        .disabled(!hasFile)
+    private var primaryActionButton: some View {
+        switch viewModel.inputMode {
+        case .liveCapture:
+            Button {
+                viewModel.toggleCapture()
+            } label: {
+                Label(
+                    viewModel.isActive ? "停止" : "開始",
+                    systemImage: viewModel.isActive ? "stop.fill" : "play.fill"
+                )
+                .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(viewModel.isActive ? DesignTokens.Status.error : .accentColor)
+            .controlSize(.large)
+            .frame(width: DesignTokens.Layout.primaryActionWidth)
 
-        Button {
-            viewModel.toggleFilePlayback()
-        } label: {
-            Label(
-                viewModel.isFilePlaying ? "一時停止" : "再生",
-                systemImage: viewModel.isFilePlaying ? "pause.fill" : "play.fill"
-            )
-            .frame(minWidth: 100)
+        case .filePlayback:
+            Button {
+                viewModel.toggleFilePlayback()
+            } label: {
+                Label(
+                    viewModel.isFilePlaying ? "一時停止" : "再生",
+                    systemImage: viewModel.isFilePlaying ? "pause.fill" : "play.fill"
+                )
+                .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .disabled(!viewModel.hasLoadedAudioFile)
+            .frame(width: DesignTokens.Layout.primaryActionWidth)
         }
-        .buttonStyle(.borderedProminent)
-        .controlSize(.large)
-        .disabled(!hasFile)
     }
 
     @ViewBuilder
@@ -970,7 +887,7 @@ struct ContentView: View {
                 ? "arrow.triangle.branch"
                 : "slider.horizontal.3"
         )
-        .frame(minWidth: 118)
+        .frame(maxWidth: .infinity)
 
         if viewModel.bypass {
             Button {
@@ -979,8 +896,9 @@ struct ContentView: View {
                 label
             }
             .buttonStyle(.borderedProminent)
-            .tint(.orange)
+            .tint(DesignTokens.Status.bypass)
             .controlSize(.large)
+            .frame(width: DesignTokens.Layout.bypassButtonWidth)
             .keyboardShortcut("b", modifiers: .command)
             .help("原音スルーと処理後音声を比較（⌘B）")
         } else {
@@ -991,6 +909,7 @@ struct ContentView: View {
             }
             .buttonStyle(.bordered)
             .controlSize(.large)
+            .frame(width: DesignTokens.Layout.bypassButtonWidth)
             .keyboardShortcut("b", modifiers: .command)
             .help("原音スルーと処理後音声を比較（⌘B）")
         }

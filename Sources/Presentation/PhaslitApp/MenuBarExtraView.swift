@@ -15,9 +15,11 @@ struct MenuBarStatusLabelView: View {
 struct MenuBarMenuContentView: View {
     @Bindable var viewModel: PhaslitViewModel
     let onOpenMainWindow: (@escaping @MainActor () -> Void) -> Void
+    let onOpenSettings: (@escaping @MainActor () -> Void) -> Void
     let onQuit: @MainActor () -> Void
 
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
 
     var body: some View {
         statusSection
@@ -81,9 +83,9 @@ struct MenuBarMenuContentView: View {
             .disabled(!viewModel.hasLoadedAudioFile)
 
             Button {
-                viewModel.stopFile()
+                viewModel.returnToStart()
             } label: {
-                Label("停止", systemImage: "stop.fill")
+                Label("先頭へ戻る", systemImage: "backward.end.fill")
             }
             .disabled(!viewModel.hasLoadedAudioFile)
         }
@@ -143,7 +145,7 @@ struct MenuBarMenuContentView: View {
     @ViewBuilder
     private var residencySettingsSection: some View {
         Toggle("メニューバーに常駐", isOn: $viewModel.isMenuBarResidentEnabled)
-        Toggle("閉じたとき Dock から隠す", isOn: $viewModel.hideDockIconWhenWindowClosed)
+        Toggle("閉じたとき Dock を隠す", isOn: $viewModel.hideDockIconWhenWindowClosed)
             .disabled(!viewModel.isMenuBarResidentEnabled)
     }
 
@@ -156,6 +158,15 @@ struct MenuBarMenuContentView: View {
         } label: {
             Label("メインウィンドウを開く", systemImage: "macwindow")
         }
+
+        Button {
+            onOpenSettings {
+                openSettings()
+            }
+        } label: {
+            Label("設定…", systemImage: "gearshape")
+        }
+        .keyboardShortcut(",", modifiers: .command)
 
         Divider()
 

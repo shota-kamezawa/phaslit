@@ -41,12 +41,28 @@ package final class SpectrumRenderCache {
     }
 }
 
+/// Non-persisted sub-tab selection inside the file playback transport dock.
+package enum FilePlaybackDockTab: String, Sendable, Equatable, Hashable, CaseIterable {
+    case speedAndKey
+    case abLoop
+
+    package var label: String {
+        switch self {
+        case .speedAndKey:
+            return "速度・キー"
+        case .abLoop:
+            return "A-B ループ"
+        }
+    }
+}
+
 /// Observable UI state for the file playback section without relying on `@State` macros.
 @MainActor
 @Observable
 package final class FilePlaybackUIState {
     package var isImporterPresented = false
     package var isDropTargeted = false
+    package var selectedTab: FilePlaybackDockTab = .speedAndKey
 
     package init() {}
 }
