@@ -410,6 +410,7 @@ final class OffscreenMockMonitorSession: InputMonitorSession, @unchecked Sendabl
 final class OffscreenMockMonitorBackend: InputMonitorBackend, @unchecked Sendable {
     let outputDevice: AudioOutputDevice
     let levelSnapshot: InputMonitorLevelSnapshot
+    private let startError: (any Error)?
 
     init(
         outputDevice: AudioOutputDevice = OffscreenTestFixtures.builtInSpeakers,
@@ -420,10 +421,12 @@ final class OffscreenMockMonitorBackend: InputMonitorBackend, @unchecked Sendabl
             rightRMS: 0.39,
             isClipping: false,
             frameCount: 128
-        )
+        ),
+        startError: (any Error)? = nil
     ) {
         self.outputDevice = outputDevice
         self.levelSnapshot = levelSnapshot
+        self.startError = startError
     }
 
     func startSession(
@@ -431,7 +434,10 @@ final class OffscreenMockMonitorBackend: InputMonitorBackend, @unchecked Sendabl
         bufferSize: InputMonitorBufferSize,
         controlStore: InputMonitorControlStore
     ) throws -> any InputMonitorSession {
-        OffscreenMockMonitorSession(
+        if let startError {
+            throw startError
+        }
+        return OffscreenMockMonitorSession(
             inputDevice: inputDevice,
             outputDevice: outputDevice,
             bufferSize: bufferSize,

@@ -83,6 +83,24 @@ struct InputMonitorSectionView: View {
                 }
             }
 
+            if let detailMessage = monitor.errorMessage, !detailMessage.isEmpty {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(detailMessage)
+                        .font(DesignTokens.Typography.caption2)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let recovery = monitor.errorRecoverySuggestion, !recovery.isEmpty {
+                        Text(recovery)
+                            .font(DesignTokens.Typography.caption2)
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(.leading, 22)
+            }
+
             HStack(spacing: DesignTokens.Spacing.sm) {
                 Button {
                     monitor.openMicrophoneSettings()
@@ -92,6 +110,7 @@ struct InputMonitorSectionView: View {
                 .buttonStyle(.borderedProminent)
                 .tint(DesignTokens.Status.warning)
                 .controlSize(.small)
+                .accessibilityLabel("システム設定のマイク権限を開く")
 
                 Button {
                     monitor.retryAfterPermissionGrant()
@@ -100,6 +119,7 @@ struct InputMonitorSectionView: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+                .accessibilityLabel("マイク権限を再試行")
             }
             .padding(.leading, 22)
         }
@@ -113,6 +133,7 @@ struct InputMonitorSectionView: View {
             RoundedRectangle(cornerRadius: DesignTokens.Radius.plot)
                 .strokeBorder(DesignTokens.Status.warning.opacity(0.35), lineWidth: DesignTokens.Radius.borderWidth)
         )
+        .reportMainWindowLayoutFrame("inputMonitorPermissionGuidance")
     }
 
     // MARK: - Input Device & Routing

@@ -633,12 +633,18 @@ struct MainWindowLayoutTests {
         viewModel.start()
         #expect(viewModel.shouldShowPermissionGuidance)
         host.layoutAndPump()
+        let liveGuidanceFrame = try #require(host.elementFrame(for: "livePermissionGuidance"))
+        let dockBaselineFrame = try #require(baseline["sourceDockSection"])
+        let spectrumBaselineFrame = try #require(baseline["spectrumSection"])
+        assertFramesMatch(liveGuidanceFrame, dockBaselineFrame, context: "livePermissionGuidance inside dock")
+        #expect(!liveGuidanceFrame.intersects(spectrumBaselineFrame))
         try assertMatchesBaseline(baseline, context: "live permission guidance")
 
         liveBackend.setStartError(nil)
         viewModel.retryAfterPermissionGrant()
         #expect(!viewModel.shouldShowPermissionGuidance)
         host.layoutAndPump()
+        #expect(host.elementFrame(for: "livePermissionGuidance") == nil)
         try assertMatchesBaseline(baseline, context: "live permission recovered")
         viewModel.stop()
         host.layoutAndPump()
@@ -687,6 +693,9 @@ struct MainWindowLayoutTests {
         await inputMonitor.startMonitoringAsync()
         #expect(inputMonitor.shouldShowPermissionGuidance)
         host.layoutAndPump()
+        let micGuidanceFrame = try #require(host.elementFrame(for: "inputMonitorPermissionGuidance"))
+        #expect(micGuidanceFrame.width > 100 && micGuidanceFrame.height > 40)
+        #expect(!micGuidanceFrame.intersects(spectrumBaselineFrame))
         try assertMatchesBaseline(baseline, context: "input monitor permission guidance")
         assertFramesMatch(
             try #require(host.elementFrame(for: "inputMonitorHeader")),
@@ -699,6 +708,7 @@ struct MainWindowLayoutTests {
         #expect(!inputMonitor.shouldShowPermissionGuidance)
         #expect(inputMonitor.isRunning)
         host.layoutAndPump()
+        #expect(host.elementFrame(for: "inputMonitorPermissionGuidance") == nil)
         try assertMatchesBaseline(baseline, context: "input monitor permission recovered")
         assertFramesMatch(
             try #require(host.elementFrame(for: "inputMonitorHeader")),
@@ -763,13 +773,23 @@ struct MainWindowLayoutTests {
         host.layoutAndPump()
         try assertMatchesBaseline(baseline, context: "file playback speed/key tab")
 
-        // 6. Non-displacing notice and error overlays (individual, simultaneous stack, and dismissal).
+        // 6. Non-displacing notice and error overlays (individual, simultaneous stack, detail popover, and dismissal).
         viewModel.selectInputMode(.liveCapture)
         liveBackend.setStartError(.noDefaultOutputDevice)
         viewModel.start()
         host.layoutAndPump()
-        #expect(host.elementFrame(for: "errorNoticeBanner") != nil)
+        let singleErrorFrame = try #require(host.elementFrame(for: "errorNoticeBanner"))
+        let spectrumPlotBaseline = try #require(baseline["spectrumPlotArea"])
+        #expect(!singleErrorFrame.intersects(spectrumPlotBaseline))
         try assertMatchesBaseline(baseline, context: "error overlay only")
+
+        // Opening and closing the error detail popover must not shift main layout frames.
+        uiState.noticeOverlayState.isErrorDetailPresented = true
+        host.layoutAndPump()
+        try assertMatchesBaseline(baseline, context: "error detail popover open")
+        uiState.noticeOverlayState.isErrorDetailPresented = false
+        host.layoutAndPump()
+        try assertMatchesBaseline(baseline, context: "error detail popover closed")
 
         // Trigger a simultaneous status notice + monitor error stack.
         liveBackend.setStartError(nil)
@@ -782,8 +802,12 @@ struct MainWindowLayoutTests {
         await inputMonitor.startMonitoringAsync()
         #expect(inputMonitor.errorMessage != nil)
         host.layoutAndPump()
-        #expect(host.elementFrame(for: "statusNoticeBanner") != nil)
-        #expect(host.elementFrame(for: "errorNoticeBanner") != nil)
+        let stackedNoticeFrame = try #require(host.elementFrame(for: "statusNoticeBanner"))
+        let stackedErrorFrame = try #require(host.elementFrame(for: "errorNoticeBanner"))
+        // Error sits below status notice with overlayStackSpacing (8 pt), and neither overlaps the spectrum plot.
+        #expect(stackedNoticeFrame.maxY + DesignTokens.Layout.overlayStackSpacing - 1.0 <= stackedErrorFrame.minY)
+        #expect(!stackedNoticeFrame.intersects(spectrumPlotBaseline))
+        #expect(!stackedErrorFrame.intersects(spectrumPlotBaseline))
         try assertMatchesBaseline(baseline, context: "status notice + error overlay stack")
 
         monitorBackend.setStartError(nil)
@@ -817,6 +841,327 @@ struct MainWindowLayoutTests {
         host.resize(to: defaultSize)
         host.layoutAndPump()
         try assertMatchesBaseline(baseline, context: "restored default size")
+    }
+
+    @Test("ContentView auto-dismisses status notices, preserves errors, and announces overlay updates via VoiceOver")
+    func contentViewOverlayAutoDismissAndVoiceOverAnnouncements() async throws {
+        let builtInSpeakers = AudioOutputDevice(
+            id: 10,
+            uid: "builtin-speakers",
+            name: "MacBook Pro スピーカー",
+            outputChannelCount: 2,
+            sampleRate: 48_000,
+            transportType: .builtIn,
+            isDefault: true
+        )
+        let usbDAC = AudioOutputDevice(
+            id: 20,
+            uid: "usb-dac",
+            name: "USB DAC",
+            outputChannelCount: 2,
+            sampleRate: 96_000,
+            transportType: .usb,
+            isDefault: false
+        )
+        let builtInMic = AudioInputDevice(
+            id: 100,
+            uid: "builtin-mic",
+            name: "MacBook Pro マイク",
+            inputChannelCount: 1,
+            sampleRate: 48_000,
+            transportType: .builtIn,
+            isDefault: true
+        )
+        let liveBackend = LayoutTestLiveBackend()
+        let monitorBackend = LayoutTestMonitorBackend()
+        let monitorEngine = InputMonitorAudioEngine(
+            backend: monitorBackend,
+            permissionChecker: LayoutTestMicPermissionChecker(),
+            deviceCatalog: LayoutTestInputDeviceCatalog(devices: [builtInMic], defaultDevice: builtInMic),
+            reconfigurationDebounceInterval: 0,
+            reconfigurationRetryDelay: 0
+        )
+        let inputMonitor = InputMonitorViewModel(
+            engine: monitorEngine,
+            deviceObserverFactory: NoOpAudioInputDeviceObserverFactory(),
+            outputDeviceProvider: { builtInSpeakers }
+        )
+        let outputCatalog = LayoutTestOutputDeviceCatalog(
+            devices: [builtInSpeakers, usbDAC],
+            defaultDevice: builtInSpeakers
+        )
+        let viewModel = PhaslitViewModel(
+            engine: ProcessTapAudioEngine(backend: liveBackend),
+            fileEngine: AudioFilePlaybackEngine(backend: LayoutTestFileBackend()),
+            parameterStore: SpatialParameterStore(),
+            processFetcher: { [] },
+            observerStarter: { _ in {} },
+            outputDeviceCatalog: outputCatalog,
+            inputMonitor: inputMonitor
+        )
+        inputMonitor.refreshInputDevices()
+        var announcements: [(message: String, priority: FloatingNoticeAnnouncementPriority)] = []
+        let overlayState = FloatingNoticeOverlayUIState(
+            autoDismissDuration: 0.08,
+            announcementPoster: { message, priority in
+                announcements.append((message: message, priority: priority))
+            }
+        )
+        let uiState = MainWindowUIState(noticeOverlayState: overlayState)
+        let host = LayoutContentViewHost(
+            viewModel: viewModel,
+            uiState: uiState,
+            size: CGSize(
+                width: MainWindowLayoutMetrics.defaultWidth,
+                height: MainWindowLayoutMetrics.defaultHeight
+            )
+        )
+        defer {
+            viewModel.shutdown()
+            host.tearDown()
+        }
+
+        host.layoutAndPump()
+        let baselineSpectrum = try #require(host.elementFrame(for: "spectrumSection"))
+
+        // 1. Trigger a transient fallback notice -> announced at default priority and auto-dismissed.
+        viewModel.selectOutputDevice(.device(uid: usbDAC.uid))
+        viewModel.handleOutputDeviceFallback(
+            unavailableDeviceUID: usbDAC.uid,
+            fallbackDevice: builtInSpeakers
+        )
+        #expect(viewModel.statusNotice != nil)
+        host.layoutAndPump(duration: 0.03)
+        #expect(announcements.count == 1)
+        #expect(announcements[0].priority == .default)
+        assertFramesMatch(try #require(host.elementFrame(for: "spectrumSection")), baselineSpectrum)
+
+        let autoDismissed = host.pumpRunLoop(timeout: 0.5) {
+            viewModel.statusNotice == nil
+        }
+        #expect(autoDismissed)
+        host.layoutAndPump(duration: 0.04)
+        #expect(host.elementFrame(for: "statusNoticeBanner") == nil)
+        assertFramesMatch(try #require(host.elementFrame(for: "spectrumSection")), baselineSpectrum)
+
+        // 2. Trigger an error -> announced at high priority and remains visible without auto-dismiss.
+        liveBackend.setStartError(.noDefaultOutputDevice)
+        viewModel.start()
+        #expect(viewModel.errorMessage != nil)
+        host.layoutAndPump(duration: 0.14)
+        #expect(announcements.count == 2)
+        #expect(announcements[1].priority == .high)
+        #expect(viewModel.errorMessage != nil)
+        #expect(host.elementFrame(for: "errorNoticeBanner") != nil)
+        assertFramesMatch(try #require(host.elementFrame(for: "spectrumSection")), baselineSpectrum)
+
+        // 3. Clearing the error automatically closes any open detail popover.
+        overlayState.isErrorDetailPresented = true
+        host.layoutAndPump(duration: 0.04)
+        viewModel.dismissError()
+        host.layoutAndPump(duration: 0.04)
+        #expect(!overlayState.isErrorDetailPresented)
+        #expect(host.elementFrame(for: "errorNoticeBanner") == nil)
+        assertFramesMatch(try #require(host.elementFrame(for: "spectrumSection")), baselineSpectrum)
+
+        // 4. Dismissing a hovered notice resets hover pause state so the same notice re-announces and auto-dismisses.
+        viewModel.selectOutputDevice(.device(uid: usbDAC.uid))
+        viewModel.handleOutputDeviceFallback(
+            unavailableDeviceUID: usbDAC.uid,
+            fallbackDevice: builtInSpeakers
+        )
+        host.layoutAndPump(duration: 0.03)
+        let countBeforeHoveredDismiss = announcements.count
+        overlayState.setNoticeHovered(true)
+        #expect(overlayState.isNoticeHovered)
+        viewModel.dismissStatusNotice()
+        host.layoutAndPump(duration: 0.04)
+        #expect(!overlayState.isNoticeHovered)
+        #expect(!overlayState.isNoticeAccessibilityFocused)
+        #expect(host.elementFrame(for: "statusNoticeBanner") == nil)
+
+        viewModel.selectOutputDevice(.device(uid: usbDAC.uid))
+        viewModel.handleOutputDeviceFallback(
+            unavailableDeviceUID: usbDAC.uid,
+            fallbackDevice: builtInSpeakers
+        )
+        host.layoutAndPump(duration: 0.03)
+        #expect(announcements.count == countBeforeHoveredDismiss + 1)
+        #expect(announcements.last?.priority == .default)
+        let reAutoDismissed = host.pumpRunLoop(timeout: 0.5) {
+            viewModel.statusNotice == nil
+        }
+        #expect(reAutoDismissed)
+        assertFramesMatch(try #require(host.elementFrame(for: "spectrumSection")), baselineSpectrum)
+
+        // 5. Succeeding on the same action clears the active error and closes any open detail popover.
+        liveBackend.setStartError(.noDefaultOutputDevice)
+        viewModel.start()
+        host.layoutAndPump(duration: 0.03)
+        overlayState.isErrorDetailPresented = true
+        host.layoutAndPump(duration: 0.03)
+        liveBackend.setStartError(nil)
+        viewModel.start()
+        host.layoutAndPump(duration: 0.04)
+        #expect(viewModel.errorMessage == nil)
+        #expect(!overlayState.isErrorDetailPresented)
+        #expect(host.elementFrame(for: "errorNoticeBanner") == nil)
+        assertFramesMatch(try #require(host.elementFrame(for: "spectrumSection")), baselineSpectrum)
+        viewModel.stop()
+        host.layoutAndPump(duration: 0.03)
+
+        // 6. Narrow single-column viewport stacks notice above error within horizontal bounds.
+        let narrowSize = CGSize(
+            width: MainWindowLayoutMetrics.minWidth,
+            height: MainWindowLayoutMetrics.minHeight
+        )
+        host.resize(to: narrowSize)
+        host.layoutAndPump(duration: 0.04)
+        overlayState.setNoticeHovered(true)
+        viewModel.selectOutputDevice(.device(uid: usbDAC.uid))
+        viewModel.handleOutputDeviceFallback(
+            unavailableDeviceUID: usbDAC.uid,
+            fallbackDevice: builtInSpeakers
+        )
+        monitorBackend.setStartError(.noDefaultInputDevice)
+        await inputMonitor.startMonitoringAsync()
+        host.layoutAndPump(duration: 0.04)
+        let narrowNoticeFrame = try #require(host.elementFrame(for: "statusNoticeBanner"))
+        let narrowErrorFrame = try #require(host.elementFrame(for: "errorNoticeBanner"))
+        let maxNarrowOverlayWidth = MainWindowLayoutMetrics.minWidth - DesignTokens.Spacing.md * 2 + 1.0
+        #expect(narrowNoticeFrame.width <= maxNarrowOverlayWidth)
+        #expect(narrowErrorFrame.width <= maxNarrowOverlayWidth)
+        #expect(narrowNoticeFrame.maxY + DesignTokens.Layout.overlayStackSpacing - 1.0 <= narrowErrorFrame.minY)
+        monitorBackend.setStartError(nil)
+        inputMonitor.dismissError()
+        viewModel.dismissStatusNotice()
+    }
+
+    @Test("Permission guidance handles failed System Settings launch without shifting layout frames")
+    func permissionGuidanceSettingsFailurePreservesLayout() async throws {
+        let builtInSpeakers = AudioOutputDevice(
+            id: 10,
+            uid: "builtin-speakers",
+            name: "MacBook Pro スピーカー",
+            outputChannelCount: 2,
+            sampleRate: 48_000,
+            transportType: .builtIn,
+            isDefault: true
+        )
+        let builtInMic = AudioInputDevice(
+            id: 100,
+            uid: "builtin-mic",
+            name: "MacBook Pro マイク",
+            inputChannelCount: 1,
+            sampleRate: 48_000,
+            transportType: .builtIn,
+            isDefault: true
+        )
+        let liveBackend = LayoutTestLiveBackend()
+        let micPermissionChecker = LayoutTestMicPermissionChecker()
+        let monitorEngine = InputMonitorAudioEngine(
+            backend: LayoutTestMonitorBackend(),
+            permissionChecker: micPermissionChecker,
+            deviceCatalog: LayoutTestInputDeviceCatalog(devices: [builtInMic], defaultDevice: builtInMic),
+            reconfigurationDebounceInterval: 0,
+            reconfigurationRetryDelay: 0
+        )
+        let inputMonitor = InputMonitorViewModel(
+            engine: monitorEngine,
+            deviceObserverFactory: NoOpAudioInputDeviceObserverFactory(),
+            outputDeviceProvider: { builtInSpeakers },
+            urlOpener: { _ in false }
+        )
+        let viewModel = PhaslitViewModel(
+            engine: ProcessTapAudioEngine(backend: liveBackend),
+            fileEngine: AudioFilePlaybackEngine(backend: LayoutTestFileBackend()),
+            parameterStore: SpatialParameterStore(),
+            processFetcher: { [] },
+            observerStarter: { _ in {} },
+            urlOpener: { _ in false },
+            outputDeviceCatalog: LayoutTestOutputDeviceCatalog(
+                devices: [builtInSpeakers],
+                defaultDevice: builtInSpeakers
+            ),
+            inputMonitor: inputMonitor
+        )
+        inputMonitor.refreshInputDevices()
+        let uiState = MainWindowUIState(
+            noticeOverlayState: FloatingNoticeOverlayUIState(announcementPoster: { _, _ in })
+        )
+        let host = LayoutContentViewHost(
+            viewModel: viewModel,
+            uiState: uiState,
+            size: CGSize(
+                width: MainWindowLayoutMetrics.defaultWidth,
+                height: MainWindowLayoutMetrics.defaultHeight
+            )
+        )
+        defer {
+            viewModel.shutdown()
+            host.tearDown()
+        }
+
+        host.layoutAndPump()
+        let baselineSpectrum = try #require(host.elementFrame(for: "spectrumSection"))
+        let baselineDock = try #require(host.elementFrame(for: "sourceDockSection"))
+
+        // 1. Live capture permission denied + settings URL launch failure stays inside fixed dock.
+        liveBackend.setStartError(.permissionDenied(status: nil))
+        viewModel.start()
+        #expect(viewModel.shouldShowPermissionGuidance)
+        #expect(!viewModel.openAudioCaptureSettings())
+        #expect(viewModel.errorMessage != nil)
+        host.layoutAndPump()
+        let liveGuidanceFrame = try #require(host.elementFrame(for: "livePermissionGuidance"))
+        assertFramesMatch(liveGuidanceFrame, baselineDock, context: "live guidance with settings error")
+        assertFramesMatch(try #require(host.elementFrame(for: "spectrumSection")), baselineSpectrum)
+        #expect(!liveGuidanceFrame.intersects(baselineSpectrum))
+
+        liveBackend.setStartError(nil)
+        viewModel.retryAfterPermissionGrant()
+        host.layoutAndPump()
+        #expect(!viewModel.shouldShowPermissionGuidance)
+        #expect(host.elementFrame(for: "livePermissionGuidance") == nil)
+        assertFramesMatch(try #require(host.elementFrame(for: "spectrumSection")), baselineSpectrum)
+        viewModel.stop()
+        host.layoutAndPump()
+
+        // 2. Microphone permission denied + settings URL launch failure stays inside Input Monitor tab.
+        uiState.selectedInspectorTab = .inputMonitor
+        host.layoutAndPump()
+        let monitorHeaderBaseline = try #require(host.elementFrame(for: "inputMonitorHeader"))
+
+        micPermissionChecker.setStatus(.denied)
+        await inputMonitor.startMonitoringAsync()
+        #expect(inputMonitor.shouldShowPermissionGuidance)
+        #expect(!inputMonitor.openMicrophoneSettings())
+        #expect(inputMonitor.errorMessage != nil)
+        host.layoutAndPump()
+        let micGuidanceFrame = try #require(host.elementFrame(for: "inputMonitorPermissionGuidance"))
+        #expect(!micGuidanceFrame.intersects(baselineSpectrum))
+        assertFramesMatch(try #require(host.elementFrame(for: "spectrumSection")), baselineSpectrum)
+        assertFramesMatch(
+            try #require(host.elementFrame(for: "inputMonitorHeader")),
+            monitorHeaderBaseline,
+            context: "inputMonitorHeader with settings error"
+        )
+
+        micPermissionChecker.setStatus(.authorized)
+        inputMonitor.retryAfterPermissionGrant()
+        let deadline = Date().addingTimeInterval(0.5)
+        while (inputMonitor.shouldShowPermissionGuidance || !inputMonitor.isRunning) && Date() < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(!inputMonitor.shouldShowPermissionGuidance && inputMonitor.isRunning)
+        host.layoutAndPump()
+        #expect(host.elementFrame(for: "inputMonitorPermissionGuidance") == nil)
+        assertFramesMatch(try #require(host.elementFrame(for: "spectrumSection")), baselineSpectrum)
+        assertFramesMatch(
+            try #require(host.elementFrame(for: "inputMonitorHeader")),
+            monitorHeaderBaseline,
+            context: "inputMonitorHeader after mic recovery"
+        )
     }
 
     private func assertFramesMatch(

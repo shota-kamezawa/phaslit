@@ -191,34 +191,23 @@ struct ContentView: View {
             ? DesignTokens.Layout.overlayMaxWidth
             : max(200, viewportWidth - DesignTokens.Spacing.md * 2)
 
-        if notice != nil || error != nil {
-            FloatingNoticeOverlay(
-                statusNotice: notice,
-                errorMessage: error,
-                errorRecoverySuggestion: recovery,
-                maxWidth: maxWidth,
-                uiState: uiState.noticeOverlayState,
-                onDismissNotice: {
-                    viewModel.dismissStatusNotice()
-                    viewModel.inputMonitor.dismissStatusNotice()
-                },
-                onDismissError: {
-                    viewModel.dismissError()
-                    viewModel.inputMonitor.dismissError()
-                }
-            )
-            .padding(DesignTokens.Spacing.md)
-            .background {
-                ZStack {
-                    if notice != nil {
-                        Color.clear.reportMainWindowLayoutFrame("statusNoticeBanner")
-                    }
-                    if error != nil {
-                        Color.clear.reportMainWindowLayoutFrame("errorNoticeBanner")
-                    }
-                }
+        FloatingNoticeOverlay(
+            statusNotice: notice,
+            errorMessage: error,
+            errorRecoverySuggestion: recovery,
+            maxWidth: maxWidth,
+            uiState: uiState.noticeOverlayState,
+            onDismissNotice: {
+                viewModel.dismissStatusNotice()
+                viewModel.inputMonitor.dismissStatusNotice()
+            },
+            onDismissError: {
+                viewModel.dismissError()
+                viewModel.inputMonitor.dismissError()
             }
-        }
+        )
+        .padding(notice != nil || error != nil ? DesignTokens.Spacing.md : 0)
+        .zIndex(10)
     }
 
     private var effectiveStatusNotice: String? {
