@@ -210,7 +210,11 @@ struct InputMonitorSectionView: View {
                         .foregroundStyle(monitor.isMuted ? DesignTokens.Status.warning : .secondary)
                 }
                 .buttonStyle(.plain)
-                .help(monitor.isMuted ? "モニターミュートを解除" : "モニター出力をミュート（入力レベル計測は継続）")
+                .help(
+                    monitor.isMuted
+                        ? "モニターミュートを解除（⇧⌘M / M）"
+                        : "モニター出力をミュート（⇧⌘M / M・入力レベル計測は継続）"
+                )
                 .accessibilityLabel(monitor.isMuted ? "モニターミュートを解除" : "モニター出力をミュート")
 
                 Text(monitor.isMuted ? "ミュート" : monitor.formattedGain)

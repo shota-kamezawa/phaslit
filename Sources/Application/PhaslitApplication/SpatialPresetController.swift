@@ -124,6 +124,11 @@ extension PhaslitViewModel {
         presetController.allPresets
     }
 
+    /// First 9 presets in display order (built-in presets followed by user presets) bound to `⌘1`...`⌘9`.
+    package var shortcutPresets: [SpatialPreset] {
+        Array(presetController.allPresets.prefix(9))
+    }
+
     package var selectedPreset: SpatialPreset? {
         presetController.selectedPreset
     }
@@ -143,6 +148,17 @@ extension PhaslitViewModel {
         }
         applyResolvedPresetParameters(next)
         return true
+    }
+
+    /// Applies the preset at a 1-based shortcut slot (`1...9`) in `shortcutPresets` order.
+    @discardableResult
+    package func applyPreset(atShortcutSlot slot: Int) -> Bool {
+        let index = slot - 1
+        let presets = shortcutPresets
+        guard index >= 0, index < presets.count else {
+            return false
+        }
+        return applyPreset(id: presets[index].id)
     }
 
     @discardableResult

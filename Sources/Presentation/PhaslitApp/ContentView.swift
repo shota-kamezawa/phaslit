@@ -13,6 +13,7 @@ struct ContentView: View {
 
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
+    @FocusState private var isRootKeyboardFocused: Bool
 
     init(
         viewModel: PhaslitViewModel,
@@ -51,6 +52,21 @@ struct ContentView: View {
             idealHeight: MainWindowLayoutMetrics.defaultHeight,
             maxHeight: .infinity
         )
+        .focusable()
+        .focusEffectDisabled()
+        .focused($isRootKeyboardFocused)
+        .onKeyPress(phases: [.down, .repeat]) { press in
+            MainWindowKeyHandler.handleKeyPress(press, viewModel: viewModel, uiState: uiState)
+        }
+        .fileImporter(
+            isPresented: fileImporterPresentedBinding,
+            allowedContentTypes: [.audio],
+            allowsMultipleSelection: false
+        ) { result in
+            if case .success(let urls) = result, let url = urls.first {
+                viewModel.loadAudioFile(at: url)
+            }
+        }
         .onDrop(of: [.fileURL], isTargeted: fileDropTargetedBinding) { providers in
             handleFileDrop(providers)
         }
@@ -68,7 +84,18 @@ struct ContentView: View {
             )
             .frame(width: 0, height: 0)
         )
+        .onChange(
+            of: KeyboardShortcutFocusContext.hasSwiftUIModalOrPopover(
+                viewModel: viewModel,
+                uiState: uiState
+            )
+        ) { wasPresented, isPresented in
+            if wasPresented && !isPresented {
+                isRootKeyboardFocused = true
+            }
+        }
         .onAppear {
+            isRootKeyboardFocused = true
             viewModel.startObservingProcesses()
             onRegisterMainWindowOpener? {
                 openWindow(id: PhaslitApp.mainWindowID)
@@ -421,6 +448,13 @@ struct ContentView: View {
         Binding(
             get: { viewModel.filePlaybackUIState.isDropTargeted },
             set: { viewModel.filePlaybackUIState.isDropTargeted = $0 }
+        )
+    }
+
+    private var fileImporterPresentedBinding: Binding<Bool> {
+        Binding(
+            get: { viewModel.filePlaybackUIState.isImporterPresented },
+            set: { viewModel.filePlaybackUIState.isImporterPresented = $0 }
         )
     }
 
@@ -885,6 +919,7 @@ struct ContentView: View {
             .tint(viewModel.isActive ? DesignTokens.Status.error : .accentColor)
             .controlSize(.large)
             .frame(width: DesignTokens.Layout.primaryActionWidth)
+            .help(viewModel.isActive ? "ライブ入力を停止（Space）" : "ライブ入力を開始（Space）")
 
         case .filePlayback:
             Button {
@@ -900,6 +935,7 @@ struct ContentView: View {
             .controlSize(.large)
             .disabled(!viewModel.hasLoadedAudioFile)
             .frame(width: DesignTokens.Layout.primaryActionWidth)
+            .help(viewModel.isFilePlaying ? "再生を一時停止（Space）" : "ファイルを再生（Space）")
         }
     }
 
@@ -923,8 +959,7 @@ struct ContentView: View {
             .tint(DesignTokens.Status.bypass)
             .controlSize(.large)
             .frame(width: DesignTokens.Layout.bypassButtonWidth)
-            .keyboardShortcut("b", modifiers: .command)
-            .help("原音スルーと処理後音声を比較（⌘B）")
+            .help("原音スルーと処理後音声を比較（⌘B / B）")
         } else {
             Button {
                 viewModel.toggleBypass()
@@ -934,8 +969,7 @@ struct ContentView: View {
             .buttonStyle(.bordered)
             .controlSize(.large)
             .frame(width: DesignTokens.Layout.bypassButtonWidth)
-            .keyboardShortcut("b", modifiers: .command)
-            .help("原音スルーと処理後音声を比較（⌘B）")
+            .help("原音スルーと処理後音声を比較（⌘B / B）")
         }
     }
 }

@@ -193,6 +193,14 @@ final class FilePlaybackController {
         seekFile(to: time)
     }
 
+    /// Seeks relative to the live engine playback position, clamping to the loaded file's duration.
+    func seekFile(by delta: TimeInterval) {
+        guard loadedAudioFile != nil, !isSeeking, delta.isFinite else {
+            return
+        }
+        seekFile(to: coordinator.fileEngine.currentTime + delta)
+    }
+
     func seekFile(to time: TimeInterval) {
         guard loadedAudioFile != nil else {
             return
@@ -581,6 +589,10 @@ extension PhaslitViewModel {
 
     package func endSeeking(at time: TimeInterval) {
         filePlayback.endSeeking(at: time)
+    }
+
+    package func seekFile(by delta: TimeInterval) {
+        filePlayback.seekFile(by: delta)
     }
 
     package func seekFile(to time: TimeInterval) {
