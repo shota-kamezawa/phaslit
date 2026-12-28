@@ -45,14 +45,15 @@ jobs:
       - name: Format & Lint Swift sources
         run: mise run --skip-tools lint:swift
 
-      - name: Cache SwiftPM build artifacts
-        uses: actions/cache@v6.1.0
+      - name: Restore SwiftPM build cache
+        id: swiftpm-cache
+        uses: actions/cache/restore@v6.1.0
         with:
           path: .build
-          key: ${{ runner.os }}-${{ runner.arch }}-swiftpm-v2-${{ steps.swift-version.outputs.hash }}-${{ hashFiles('Package.swift', 'Package.resolved', 'mise-tasks/_lib/swift_test_runner.py') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-swiftpm-v3-${{ steps.swift-version.outputs.hash }}-${{ hashFiles('Package.swift', 'Package.resolved', 'mise-tasks/_lib/swift_test_runner.py', 'Sources/**', 'Tests/**') }}
           restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-swiftpm-v3-${{ steps.swift-version.outputs.hash }}-
             ${{ runner.os }}-${{ runner.arch }}-swiftpm-v2-${{ steps.swift-version.outputs.hash }}-
-            ${{ runner.os }}-${{ runner.arch }}-swiftpm-${{ steps.swift-version.outputs.hash }}-
 
       - name: Run tests with coverage
         run: mise run --skip-tools coverage
@@ -67,7 +68,14 @@ jobs:
         run: mise run --skip-tools check:realtime --no-build
 
       - name: Run tests with ASan + C UBSan
-        run: mise run --skip-tools test --sanitizer asan
+        run: mise run --skip-tools test --sanitizer asan --skip PhaslitAppTests
 
       - name: Run tests with TSan
-        run: mise run --skip-tools test --sanitizer tsan
+        run: mise run --skip-tools test --sanitizer tsan --skip PhaslitAppTests --skip PhaslitBenchmarkTests
+
+      - name: Save SwiftPM build cache
+        if: ${{ github.ref == 'refs/heads/main' && steps.swiftpm-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: .build
+          key: ${{ steps.swiftpm-cache.outputs.cache-primary-key }}

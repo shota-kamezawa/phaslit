@@ -1,12 +1,12 @@
 <!--
-役割: 開発者・メンテナー向け運用ガイド（環境構築・コマンドの使い分け・言語方針・Quint 形式検証運用・.app 生成・解析 CLI・スクリーンショット生成・ロック/フック運用・バックログ/Issue 運用方針）。
+役割: 開発者・メンテナー向け運用ガイド（環境構築・コマンドの使い分け・言語方針・Quint 形式検証運用・.app 生成・解析 CLI・スクリーンショット生成・CI 運用方針・ロック/フック運用・バックログ/Issue 運用方針）。
 Non-Goals: AGENTS.md の検証コマンド一覧の単純重複、設定ファイル（mise.toml / lefthook.yml / dependabot.yml）の内容転記、時系列の変更履歴は書かない。
 メンテナンス原則: 追記ではなく置換（Replace, don't append）。
 -->
 
 # 開発・運用ガイド
 
-Phaslit のローカル開発環境構築、検証タスクの使い分け、コード・ドキュメント言語方針、Quint 形式プロトコル検証の運用、`.app` バンドル生成、オフライン解析 CLI、スクリーンショット再生成、依存ロック・Git フック運用、およびバックログ・Issue 運用方針をまとめています。
+Phaslit のローカル開発環境構築、検証タスクの使い分け、コード・ドキュメント言語方針、Quint 形式プロトコル検証の運用、`.app` バンドル生成、オフライン解析 CLI、スクリーンショット再生成、CI 運用方針、依存ロック・Git フック運用、およびバックログ・Issue 運用方針をまとめています。
 
 - ローカル検証コマンド一覧・開発ガードレール: [AGENTS.md](../AGENTS.md)
 - 設計・ターゲット構成・依存規則・不変条件: [docs/architecture.md](architecture.md)
@@ -104,6 +104,14 @@ swift run phaslit-analyze /path/to/local-audio.mp3 --fft-size 1024 --section 30-
 # オプション一覧を表示
 swift run phaslit-analyze --help
 ```
+
+## CI 運用と高速化施策の見送り方針
+
+macOS ビルド・テストワークフロー（[`.github/workflows/ci-build-and-test.yml`](../.github/workflows/ci-build-and-test.yml)）では、以下の高速化施策を採用しない方針としています。速度改善を検討する際は、単一ジョブ・標準 GitHub-hosted ランナーの枠内で完結する施策（重複ビルド削減・ステップ内並列化・キャッシュ最適化など）を優先してください。
+
+- **ジョブ分割（複数 macOS ランナーへの並列化）**: GitHub-hosted の macOS ランナーは確保待ち（キュー滞留）が最大のボトルネックになりやすく、ジョブを増やすとランナー確保の待機やタイムアウトのリスクがかえって悪化するため、単一ジョブ構成を維持しています。
+- **Self-hosted runner の導入**: 端末・OS・ツールチェーンの維持管理やセキュリティ対策に伴う運用コストが高いため採用していません。
+- **GitHub-hosted Larger runners（Large ランナー）の利用**: GitHub Team / Enterprise 向けの Organization 機能であり、個人リポジトリ（Team / Organization ではない）では利用できないため採用していません。
 
 ## 依存ロック・自動更新・Git フック運用
 

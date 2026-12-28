@@ -399,11 +399,11 @@ class RunnerFlowTests(unittest.TestCase):
                 self.assertEqual(code, 1)
                 self.assertIn(expected_msg, err.getvalue())
 
-    def test_replay_iterations_generates_once_and_skips_build_on_subsequent_passes(self) -> None:
+    def test_replay_iterations_generates_once_and_batches_in_single_swift_test_call(self) -> None:
         quint_calls: list[list[str]] = []
-        replay_calls: list[list[str]] = []
+        replay_calls: list[tuple[list[str], dict[str, str]]] = []
 
-        def fake_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        def fake_runner(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
             if cmd[:2] == ["xcrun", "--find"]:
                 return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
             if cmd[0] == "/usr/bin/quint":
@@ -413,7 +413,9 @@ class RunnerFlowTests(unittest.TestCase):
                     return subprocess.CompletedProcess(cmd, 0, stdout="  1 passing (5ms)\n", stderr="")
                 _write_fake_trace_from_cmd(cmd, 2)
                 return subprocess.CompletedProcess(cmd, 0, stdout="[ok] No violation found (10ms).\n", stderr="")
-            replay_calls.append(cmd)
+            env = kwargs["env"]
+            assert isinstance(env, dict)
+            replay_calls.append((cmd, env))
             return subprocess.CompletedProcess(cmd, 0, stdout="ok", stderr="")
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -431,11 +433,98 @@ class RunnerFlowTests(unittest.TestCase):
 
         self.assertEqual(code, 0)
         self.assertEqual(len(quint_calls), 2)
-        self.assertEqual(len(replay_calls), 3)
-        self.assertNotIn("--skip-build", replay_calls[0])
-        self.assertIn("--skip-build", replay_calls[1])
-        self.assertIn("--skip-build", replay_calls[2])
+        self.assertEqual(len(replay_calls), 1)
+        replay_cmd, replay_env = replay_calls[0]
+        self.assertNotIn("--skip-build", replay_cmd)
+        self.assertEqual(replay_env[verify_traces.REPLAY_ITERATIONS_ENV], "3")
         self.assertIn("mode: generate+replay, targets: 1, traces: 3, iterations: 3", out.getvalue())
+
+    def test_multi_target_parallel_generation_combined_replay_and_flat_fallback(self) -> None:
+        targets = (
+            verify_traces.TraceSpecTarget(
+                name="Alpha",
+                spec_rel_path="specs/quint/Alpha.qnt",
+                main_module="Alpha",
+                invariants=("InvA",),
+                swift_test_filter="AlphaITFReplayTests",
+            ),
+            verify_traces.TraceSpecTarget(
+                name="Beta",
+                spec_rel_path="specs/quint/Beta.qnt",
+                main_module="Beta",
+                invariants=("InvB",),
+                swift_test_filter="BetaITFReplayTests",
+            ),
+        )
+        replay_calls: list[tuple[list[str], dict[str, str]]] = []
+
+        def fake_runner(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            if cmd[:2] == ["xcrun", "--find"]:
+                return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
+            if cmd[0] == "/usr/bin/quint":
+                if cmd[1] == "test":
+                    _write_fake_trace_from_cmd(cmd, 1)
+                    return subprocess.CompletedProcess(cmd, 0, stdout="  1 passing (5ms)\n", stderr="")
+                _write_fake_trace_from_cmd(cmd, 2)
+                return subprocess.CompletedProcess(cmd, 0, stdout="[ok] No violation found (10ms).\n", stderr="")
+            env = kwargs["env"]
+            assert isinstance(env, dict)
+            replay_calls.append((cmd, env))
+            return subprocess.CompletedProcess(cmd, 0, stdout="ok", stderr="")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _create_spec_file(root, "specs/quint/Alpha.qnt")
+            _create_spec_file(root, "specs/quint/Beta.qnt")
+            traces_dir = root / "traces"
+
+            out = io.StringIO()
+            with redirect_stdout(out):
+                code = verify_traces.main(
+                    root_dir=root,
+                    targets=targets,
+                    environ={
+                        "PATH": "/usr/bin",
+                        "usage_n_traces": "2",
+                        "usage_traces_dir": str(traces_dir),
+                        "usage_replay_iterations": "5",
+                        "usage_skip_build": "true",
+                    },
+                    runner=fake_runner,
+                    which=lambda _name: "/usr/bin/quint",
+                )
+            self.assertEqual(code, 0)
+            self.assertEqual(len(replay_calls), 1)
+            batch_cmd, batch_env = replay_calls[0]
+            self.assertEqual(batch_cmd[-3:], ["--skip-build", "--filter", "AlphaITFReplayTests|BetaITFReplayTests"])
+            self.assertEqual(batch_env[verify_traces.EXTERNAL_DIR_ENV], str(traces_dir))
+            self.assertEqual(batch_env[verify_traces.REPLAY_ITERATIONS_ENV], "5")
+            self.assertEqual(batch_env[verify_traces.EXPECT_FULL_COVERAGE_ENV], "1")
+            self.assertIn("targets: 2, traces: 6, iterations: 5", out.getvalue())
+
+            # Multi-target replay_only with flat directory falls back to per-target calls.
+            flat_dir = root / "flat_multi"
+            flat_dir.mkdir()
+            (flat_dir / "trace_0.itf.json").write_text("{}", encoding="utf-8")
+            replay_calls.clear()
+            with redirect_stdout(io.StringIO()):
+                flat_code = verify_traces.main(
+                    root_dir=root,
+                    targets=targets,
+                    environ={
+                        "PATH": "/usr/bin",
+                        "usage_traces_dir": str(flat_dir),
+                        "usage_replay_only": "true",
+                        "usage_replay_iterations": "2",
+                    },
+                    runner=fake_runner,
+                )
+            self.assertEqual(flat_code, 0)
+            self.assertEqual(len(replay_calls), 2)
+            self.assertNotIn("--skip-build", replay_calls[0][0])
+            self.assertIn("--skip-build", replay_calls[1][0])
+            self.assertEqual(replay_calls[0][1][verify_traces.REPLAY_ITERATIONS_ENV], "2")
+            self.assertEqual(replay_calls[1][1][verify_traces.REPLAY_ITERATIONS_ENV], "2")
 
     def test_replay_only_empty_directory_fails(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

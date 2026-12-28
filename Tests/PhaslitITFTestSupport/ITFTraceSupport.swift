@@ -363,6 +363,7 @@ public struct ITFTrace: Sendable {
 public enum ITFExternalTraceEnvironment {
     public static let directoryEnvKey = "PHASLIT_QUINT_ITF_DIR"
     public static let expectFullCoverageEnvKey = "PHASLIT_QUINT_ITF_EXPECT_FULL_COVERAGE"
+    public static let replayIterationsEnvKey = "PHASLIT_QUINT_ITF_REPLAY_ITERATIONS"
 
     public static var isEnabled: Bool {
         guard let raw = ProcessInfo.processInfo.environment[directoryEnvKey] else {
@@ -375,7 +376,20 @@ public enum ITFExternalTraceEnvironment {
         ProcessInfo.processInfo.environment[expectFullCoverageEnvKey] == "1"
     }
 
-    public static func loadTraceURLs() throws -> [URL] {
+    public static var replayIterations: Int {
+        guard
+            let raw = ProcessInfo.processInfo.environment[replayIterationsEnvKey]?.trimmingCharacters(
+                in: .whitespacesAndNewlines
+            ),
+            let parsed = Int(raw),
+            parsed >= 1
+        else {
+            return 1
+        }
+        return parsed
+    }
+
+    public static func loadTraceURLs(forTarget targetName: String? = nil) throws -> [URL] {
         guard
             let raw = ProcessInfo.processInfo.environment[directoryEnvKey]?.trimmingCharacters(
                 in: .whitespacesAndNewlines
@@ -387,7 +401,21 @@ public enum ITFExternalTraceEnvironment {
                 detail: "Environment variable '\(directoryEnvKey)' is not set or empty"
             )
         }
-        let dirURL = URL(fileURLWithPath: raw, isDirectory: true)
+        let baseURL = URL(fileURLWithPath: raw, isDirectory: true)
+        let dirURL: URL
+        if let targetName, !targetName.isEmpty {
+            let nestedURL = baseURL.appendingPathComponent(targetName, isDirectory: true)
+            var isDirectory: ObjCBool = false
+            if FileManager.default.fileExists(atPath: nestedURL.path, isDirectory: &isDirectory),
+                isDirectory.boolValue
+            {
+                dirURL = nestedURL
+            } else {
+                dirURL = baseURL
+            }
+        } else {
+            dirURL = baseURL
+        }
         let entries = try FileManager.default.contentsOfDirectory(
             at: dirURL,
             includingPropertiesForKeys: nil,

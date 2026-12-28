@@ -2405,16 +2405,22 @@ struct LiveHandoffMuteITFReplayTests {
         .enabled(if: ITFExternalTraceEnvironment.isEnabled)
     )
     func replayExternalQuintITFTraces() throws {
-        let traceURLs = try ITFExternalTraceEnvironment.loadTraceURLs()
+        let traceURLs = try ITFExternalTraceEnvironment.loadTraceURLs(forTarget: "LiveHandoffMute")
         #expect(!traceURLs.isEmpty)
 
-        var allActions = Set<LiveHandoffMuteAction>()
-        for traceURL in traceURLs {
+        let traces = try traceURLs.map { traceURL in
             let data = try Data(contentsOf: traceURL)
             let trace = try ITFTrace.decode(data: data, name: traceURL.lastPathComponent)
             #expect(trace.states.count >= 2)
-            let summary = try LiveHandoffMuteITFReplayer.replay(trace: trace)
-            allActions.formUnion(summary.executedActions)
+            return trace
+        }
+
+        var allActions = Set<LiveHandoffMuteAction>()
+        for _ in 0..<ITFExternalTraceEnvironment.replayIterations {
+            for trace in traces {
+                let summary = try LiveHandoffMuteITFReplayer.replay(trace: trace)
+                allActions.formUnion(summary.executedActions)
+            }
         }
 
         if ITFExternalTraceEnvironment.expectsFullCoverage {
