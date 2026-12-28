@@ -145,6 +145,16 @@ struct SpatialSpectrumMapView: View {
     let onVisibilityAttachedChange: (Bool) -> Void
     var minPlotHeight: CGFloat = MainWindowLayoutMetrics.spectrumMapMinHeight
     var expandsVertically: Bool = false
+    var inputMode: AudioInputMode = .liveCapture
+
+    static func stoppedStatusMessage(for inputMode: AudioInputMode) -> String {
+        switch inputMode {
+        case .liveCapture:
+            return "停止中 — 開始するとリアルタイム分布を表示"
+        case .filePlayback:
+            return "停止中 — 再生するとリアルタイム分布を表示"
+        }
+    }
 
     private static let leftAxisWidth: CGFloat = 30
     private static let rightPadding: CGFloat = 8
@@ -196,10 +206,14 @@ struct SpatialSpectrumMapView: View {
                     if parameters.bypass {
                         Text("BYPASS")
                             .font(.system(size: 9, weight: .semibold, design: .rounded))
-                            .foregroundStyle(DesignTokens.Status.bypass)
+                            .foregroundStyle(.white)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
-                            .background(DesignTokens.Status.bypass.opacity(0.22), in: Capsule())
+                            .background(DesignTokens.Status.bypass.opacity(0.85), in: Capsule())
+                            .overlay {
+                                Capsule()
+                                    .strokeBorder(Color.white.opacity(0.20), lineWidth: 0.75)
+                            }
                             .padding(6)
                     }
                 }
@@ -489,7 +503,7 @@ struct SpatialSpectrumMapView: View {
 
         let text = Text(label)
             .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
-            .foregroundStyle(color.opacity(isDashed ? 0.65 : 0.95))
+            .foregroundStyle(isDashed ? Color.white.opacity(0.82) : color.opacity(0.95))
         let offsetY: CGFloat = labelBelow ? 7 : -7
         let clampedY = min(max(yPos + offsetY, plotRect.minY + 7), plotRect.maxY - 7)
         context.draw(text, at: CGPoint(x: plotRect.minX + 4, y: clampedY), anchor: .leading)
@@ -503,7 +517,7 @@ struct SpatialSpectrumMapView: View {
         let message: String?
         switch operationalStatus {
         case .stopped:
-            message = "停止中 — 開始するとリアルタイム分布を表示"
+            message = Self.stoppedStatusMessage(for: inputMode)
         case .reconfiguring:
             message = "再接続中…"
         case .paused:

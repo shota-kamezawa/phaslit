@@ -311,6 +311,18 @@ struct SpatialSpectrumMapViewTests {
         #expect(clearedAfterFileStop)
     }
 
+    @Test("Stopped spectrum overlay message matches input mode terminology")
+    func stoppedStatusMessageMatchesInputMode() {
+        #expect(
+            SpatialSpectrumMapView.stoppedStatusMessage(for: .liveCapture)
+                == "停止中 — 開始するとリアルタイム分布を表示"
+        )
+        #expect(
+            SpatialSpectrumMapView.stoppedStatusMessage(for: .filePlayback)
+                == "停止中 — 再生するとリアルタイム分布を表示"
+        )
+    }
+
     private static func publishFrame(to buffer: SpatialSpectrumBuffer, level: Float) {
         buffer.writeRealtime { cells in
             for index in cells.indices {

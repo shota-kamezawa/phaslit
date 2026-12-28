@@ -14,9 +14,9 @@ struct PresetBarView: View {
     }
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: DesignTokens.Spacing.sm) {
             Text("プリセット")
-                .font(.subheadline.weight(.medium))
+                .font(DesignTokens.Typography.parameterLabel)
 
             Picker("プリセット", selection: presetSelectionBinding) {
                 if viewModel.selectedPresetID == nil {
@@ -43,7 +43,7 @@ struct PresetBarView: View {
             }
             .labelsHidden()
             .pickerStyle(.menu)
-            .frame(maxWidth: .infinity)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .help("プリセットを切り替え（⌘1〜⌘9）")
 
             Button {

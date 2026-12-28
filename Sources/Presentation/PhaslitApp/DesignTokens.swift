@@ -61,6 +61,42 @@ enum DesignTokens {
                 return Color(nsColor: .separatorColor).opacity(0.45)
             }
         }
+
+        /// Track background behind segmented inspector tabs.
+        static func tabTrack(for colorScheme: ColorScheme) -> Color {
+            switch colorScheme {
+            case .dark:
+                return Color.white.opacity(0.06)
+            case .light:
+                return Color.secondary.opacity(0.12)
+            @unknown default:
+                return Color.secondary.opacity(0.12)
+            }
+        }
+
+        /// Fill color for the selected inspector tab capsule.
+        static func tabSelected(for colorScheme: ColorScheme) -> Color {
+            switch colorScheme {
+            case .dark:
+                return Color.white.opacity(0.16)
+            case .light:
+                return Color(nsColor: .controlBackgroundColor)
+            @unknown default:
+                return Color(nsColor: .controlBackgroundColor)
+            }
+        }
+
+        /// Subtle border separating the selected inspector tab in Dark appearance.
+        static func tabSelectedBorder(for colorScheme: ColorScheme) -> Color {
+            switch colorScheme {
+            case .dark:
+                return Color.white.opacity(0.10)
+            case .light:
+                return .clear
+            @unknown default:
+                return .clear
+            }
+        }
     }
 
     // MARK: - Semantic Status Color Tokens (docs/design.md Section 5.2)
