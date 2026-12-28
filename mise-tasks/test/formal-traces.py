@@ -20,6 +20,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -48,6 +49,7 @@ PASSING_COUNT_PATTERN = re.compile(r"\b([1-9]\d*)\s+passing\b")
 
 EXTERNAL_DIR_ENV = "PHASLIT_QUINT_ITF_DIR"
 EXPECT_FULL_COVERAGE_ENV = "PHASLIT_QUINT_ITF_EXPECT_FULL_COVERAGE"
+REPLAY_ITERATIONS_ENV = "PHASLIT_QUINT_ITF_REPLAY_ITERATIONS"
 
 
 class TraceVerificationError(Exception):
@@ -235,13 +237,38 @@ def resolve_replay_dir(traces_dir: Path, target: TraceSpecTarget) -> Path:
     return traces_dir
 
 
+def _build_replay_env(
+    environ: Mapping[str, str],
+    replay_dir: Path,
+    *,
+    expect_full_coverage: bool,
+    replay_iterations: int,
+    skip_build: bool,
+) -> dict[str, str]:
+    env = dict(environ)
+    env[EXTERNAL_DIR_ENV] = str(replay_dir)
+    if expect_full_coverage:
+        env[EXPECT_FULL_COVERAGE_ENV] = "1"
+    else:
+        env.pop(EXPECT_FULL_COVERAGE_ENV, None)
+    if replay_iterations > 1:
+        env[REPLAY_ITERATIONS_ENV] = str(replay_iterations)
+    else:
+        env.pop(REPLAY_ITERATIONS_ENV, None)
+    if skip_build:
+        env.setdefault("LLVM_PROFILE_FILE", os.devnull)
+    return env
+
+
 def replay_traces_for_target(
     root_dir: Path,
     target: TraceSpecTarget,
     replay_dir: Path,
     *,
     expect_full_coverage: bool,
+    replay_iterations: int = DEFAULT_REPLAY_ITERATIONS,
     skip_build: bool = False,
+    swiftc_path: Path | None = None,
     environ: Mapping[str, str],
     runner: Callable[..., subprocess.CompletedProcess[str]],
 ) -> int:
@@ -249,27 +276,106 @@ def replay_traces_for_target(
     if not trace_files:
         raise TraceVerificationError(f"No *.itf.json trace files found for {target.name} under {replay_dir}.")
 
-    env = dict(environ)
-    env[EXTERNAL_DIR_ENV] = str(replay_dir)
-    if expect_full_coverage:
-        env[EXPECT_FULL_COVERAGE_ENV] = "1"
-    else:
-        env.pop(EXPECT_FULL_COVERAGE_ENV, None)
-
-    extra_args: list[str] = []
-    if skip_build:
-        env.setdefault("LLVM_PROFILE_FILE", os.devnull)
-        extra_args.append("--skip-build")
+    env = _build_replay_env(
+        environ,
+        replay_dir,
+        expect_full_coverage=expect_full_coverage,
+        replay_iterations=replay_iterations,
+        skip_build=skip_build,
+    )
+    extra_args = ["--skip-build"] if skip_build else []
     extra_args.extend(["--filter", target.swift_test_filter])
+    resolved_swiftc = find_swiftc(runner=runner) if swiftc_path is None else swiftc_path
     cmd = build_swift_test_command(
         root_dir,
         extra_args,
-        swiftc_path=find_swiftc(runner=runner),
+        swiftc_path=resolved_swiftc,
     )
     proc = runner(cmd, env=env)
     if proc.returncode != 0:
         raise TraceVerificationError(f"Swift ITF replay failed for {target.name} (exit={proc.returncode}).")
     return len(trace_files)
+
+
+def replay_traces_batch(
+    root_dir: Path,
+    targets: Sequence[TraceSpecTarget],
+    traces_dir: Path,
+    *,
+    expect_full_coverage: bool,
+    replay_iterations: int = DEFAULT_REPLAY_ITERATIONS,
+    skip_build: bool = False,
+    swiftc_path: Path | None = None,
+    environ: Mapping[str, str],
+    runner: Callable[..., subprocess.CompletedProcess[str]],
+) -> int:
+    total_traces = 0
+    for target in targets:
+        replay_dir = resolve_replay_dir(traces_dir, target)
+        trace_files = sorted(replay_dir.glob("*.itf.json"))
+        if not trace_files:
+            raise TraceVerificationError(f"No *.itf.json trace files found for {target.name} under {replay_dir}.")
+        total_traces += len(trace_files)
+
+    effective_dir = resolve_replay_dir(traces_dir, targets[0]) if len(targets) == 1 else traces_dir
+    env = _build_replay_env(
+        environ,
+        effective_dir,
+        expect_full_coverage=expect_full_coverage,
+        replay_iterations=replay_iterations,
+        skip_build=skip_build,
+    )
+    extra_args = ["--skip-build"] if skip_build else []
+    combined_filter = "|".join(target.swift_test_filter for target in targets)
+    extra_args.extend(["--filter", combined_filter])
+    resolved_swiftc = find_swiftc(runner=runner) if swiftc_path is None else swiftc_path
+    cmd = build_swift_test_command(
+        root_dir,
+        extra_args,
+        swiftc_path=resolved_swiftc,
+    )
+    proc = runner(cmd, env=env)
+    if proc.returncode != 0:
+        target_names = ", ".join(target.name for target in targets)
+        raise TraceVerificationError(f"Swift ITF replay failed for {target_names} (exit={proc.returncode}).")
+    return total_traces
+
+
+def _generate_all_traces(
+    quint_bin: str,
+    resolved_root: Path,
+    targets: Sequence[TraceSpecTarget],
+    traces_dir: Path,
+    options: TraceVerifyOptions,
+    runner: Callable[..., subprocess.CompletedProcess[str]],
+) -> int:
+    if len(targets) <= 1:
+        return sum(
+            generate_traces_for_target(
+                quint_bin,
+                resolved_root,
+                target,
+                traces_dir / target.name,
+                options,
+                runner,
+            )
+            for target in targets
+        )
+
+    with ThreadPoolExecutor(max_workers=len(targets)) as executor:
+        futures = [
+            executor.submit(
+                generate_traces_for_target,
+                quint_bin,
+                resolved_root,
+                target,
+                traces_dir / target.name,
+                options,
+                runner,
+            )
+            for target in targets
+        ]
+        return sum(future.result() for future in futures)
 
 
 def _execute_in_dir(
@@ -283,49 +389,59 @@ def _execute_in_dir(
 ) -> int:
     total_traces = 0
     if options.replay_only:
-        for iteration in range(options.replay_iterations):
-            for target in targets:
+        swiftc_path = find_swiftc(runner=runner)
+        can_batch = len(targets) == 1 or all((traces_dir / target.name).is_dir() for target in targets)
+        if can_batch:
+            total_traces = replay_traces_batch(
+                resolved_root,
+                targets,
+                traces_dir,
+                expect_full_coverage=False,
+                replay_iterations=options.replay_iterations,
+                skip_build=options.skip_build,
+                swiftc_path=swiftc_path,
+                environ=env,
+                runner=runner,
+            )
+        else:
+            for idx, target in enumerate(targets):
                 replay_dir = resolve_replay_dir(traces_dir, target)
-                count = replay_traces_for_target(
+                total_traces += replay_traces_for_target(
                     resolved_root,
                     target,
                     replay_dir,
                     expect_full_coverage=False,
-                    skip_build=options.skip_build or iteration > 0,
+                    replay_iterations=options.replay_iterations,
+                    skip_build=options.skip_build or idx > 0,
+                    swiftc_path=swiftc_path,
                     environ=env,
                     runner=runner,
                 )
-                if iteration == 0:
-                    total_traces += count
     else:
         if quint_bin is None:  # pragma: no cover
             raise TraceVerificationError("Internal error: quint binary was not resolved.")
-        target_dirs: list[tuple[TraceSpecTarget, Path]] = []
-        for target in targets:
-            target_dir = traces_dir / target.name
-            generated_count = generate_traces_for_target(
-                quint_bin,
-                resolved_root,
-                target,
-                target_dir,
-                options,
-                runner,
-            )
-            total_traces += generated_count
-            target_dirs.append((target, target_dir))
+        total_traces = _generate_all_traces(
+            quint_bin,
+            resolved_root,
+            targets,
+            traces_dir,
+            options,
+            runner,
+        )
 
         if not options.generate_only:
-            for iteration in range(options.replay_iterations):
-                for target, target_dir in target_dirs:
-                    replay_traces_for_target(
-                        resolved_root,
-                        target,
-                        target_dir,
-                        expect_full_coverage=True,
-                        skip_build=options.skip_build or iteration > 0,
-                        environ=env,
-                        runner=runner,
-                    )
+            swiftc_path = find_swiftc(runner=runner)
+            replay_traces_batch(
+                resolved_root,
+                targets,
+                traces_dir,
+                expect_full_coverage=True,
+                replay_iterations=options.replay_iterations,
+                skip_build=options.skip_build,
+                swiftc_path=swiftc_path,
+                environ=env,
+                runner=runner,
+            )
 
     mode = "generate-only" if options.generate_only else ("replay-only" if options.replay_only else "generate+replay")
     iteration_suffix = "" if options.generate_only else f", iterations: {options.replay_iterations}"
