@@ -33,7 +33,7 @@ ignore = [
 ]
 
 [lint.per-file-ignores]
-"scripts/tests/**" = [
+"mise-tasks/_tests/**" = [
   # テストコードでの assert 使用を許容
   "S101",
 ]

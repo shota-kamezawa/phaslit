@@ -58,14 +58,14 @@ jobs:
           INPUT_VERSION: ${{ inputs.version }}
           DRY_RUN: ${{ inputs.dry_run }}
           TARGET_REF: ${{ github.ref }}
-        run: python3 scripts/release.py preflight
+        run: mise run --skip-tools release:preflight
 
       - name: Inspect Swift version
         id: swift-version
-        run: python3 scripts/ci-helpers.py swift-version-hash
+        run: mise run --skip-tools ci:swift-version-hash
 
       - name: Format & Lint Swift sources
-        run: python3 scripts/lint-swift.py
+        run: mise run --skip-tools lint:swift
 
       - name: Cache SwiftPM build artifacts
         uses: actions/cache@v6.1.0
@@ -76,16 +76,16 @@ jobs:
             ${{ runner.os }}-${{ runner.arch }}-swiftpm-release-${{ steps.swift-version.outputs.hash }}-
 
       - name: Run tests
-        run: python3 scripts/run-tests.py
+        run: mise run --skip-tools test
 
       - name: Build release .app bundle
-        run: python3 scripts/build-app.py release
+        run: mise run --skip-tools build --configuration release
 
       - name: Package .zip archive and SHA-256 checksum
         id: package
         env:
           TAG: ${{ steps.verify-version.outputs.tag }}
-        run: python3 scripts/release.py package
+        run: mise run --skip-tools release:package
 
       - name: Upload release artifacts
         uses: actions/upload-artifact@v7.0.2
@@ -109,10 +109,10 @@ jobs:
       id-token: write # actions/attest で OIDC トークンを発行するため
       attestations: write # ビルド来歴の Artifact Attestation を登録するため
     steps:
-      - name: Checkout release scripts
+      - name: Checkout release tasks
         uses: actions/checkout@v7.0.1
         with:
-          sparse-checkout: scripts
+          sparse-checkout: mise-tasks
           persist-credentials: false
 
       - name: Setup mise (python)
@@ -131,7 +131,7 @@ jobs:
           ARCHIVE_NAME: ${{ needs.verify-and-build.outputs.archive_name }}
           CHECKSUM_NAME: ${{ needs.verify-and-build.outputs.checksum_name }}
           EXPECTED_SHA256: ${{ needs.verify-and-build.outputs.archive_sha256 }}
-        run: python3 scripts/release.py verify-checksum
+        run: mise run --skip-tools release:verify-checksum
 
       - name: Attest build provenance
         uses: actions/attest@v4.2.2
@@ -149,10 +149,10 @@ jobs:
     permissions:
       contents: write # タグおよび GitHub Release を作成・公開するため
     steps:
-      - name: Checkout release scripts
+      - name: Checkout release tasks
         uses: actions/checkout@v7.0.1
         with:
-          sparse-checkout: scripts
+          sparse-checkout: mise-tasks
           persist-credentials: false
 
       - name: Setup mise (python)
@@ -171,7 +171,7 @@ jobs:
           ARCHIVE_NAME: ${{ needs.verify-and-build.outputs.archive_name }}
           CHECKSUM_NAME: ${{ needs.verify-and-build.outputs.checksum_name }}
           EXPECTED_SHA256: ${{ needs.verify-and-build.outputs.archive_sha256 }}
-        run: python3 scripts/release.py verify-checksum
+        run: mise run --skip-tools release:verify-checksum
 
       - name: Create GitHub Release and tag
         env:
@@ -182,4 +182,4 @@ jobs:
           BUILD_NUMBER: ${{ needs.verify-and-build.outputs.build_number }}
           ARCHIVE_NAME: ${{ needs.verify-and-build.outputs.archive_name }}
           CHECKSUM_NAME: ${{ needs.verify-and-build.outputs.checksum_name }}
-        run: python3 scripts/release.py publish
+        run: mise run --skip-tools release:publish

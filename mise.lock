@@ -2,6 +2,33 @@
 
 lockfile_version = 5
 
+[[tools.apalache]]
+version = "0.62.4"
+backend = "github:apalache-mc/apalache"
+specifiers = ["0.62.4"]
+
+[tools.apalache.options]
+asset_pattern = "apalache-*.tgz"
+version_prefix = "v"
+
+[tools.apalache."platforms.linux-x64"]
+checksum = "sha256:b781b53bba32fac14ac2e02b0332e1dc2edc64cb7b850c0608d8142cc7aa2ef4"
+checksum_source = "mise-versions"
+url = "https://github.com/apalache-mc/apalache/releases/download/v0.62.4/apalache-0.62.4.tgz"
+url_api = "https://api.github.com/repos/apalache-mc/apalache/releases/assets/633378248"
+
+[tools.apalache."platforms.macos-arm64"]
+checksum = "sha256:b781b53bba32fac14ac2e02b0332e1dc2edc64cb7b850c0608d8142cc7aa2ef4"
+checksum_source = "mise-versions"
+url = "https://github.com/apalache-mc/apalache/releases/download/v0.62.4/apalache-0.62.4.tgz"
+url_api = "https://api.github.com/repos/apalache-mc/apalache/releases/assets/633378248"
+
+[tools.apalache."platforms.macos-x64"]
+checksum = "sha256:b781b53bba32fac14ac2e02b0332e1dc2edc64cb7b850c0608d8142cc7aa2ef4"
+checksum_source = "mise-versions"
+url = "https://github.com/apalache-mc/apalache/releases/download/v0.62.4/apalache-0.62.4.tgz"
+url_api = "https://api.github.com/repos/apalache-mc/apalache/releases/assets/633378248"
+
 [[tools.arbitre]]
 version = "3.1.0"
 backend = "packslip:github.com/jdx/arbitre"
@@ -44,59 +71,6 @@ checksum = "sha256:21e7ff13f76fd3655713705a5dbfd188b9bc45f998a274093c4f38e774c7e
 url = "https://github.com/dprint/dprint/releases/download/0.67.1/dprint-x86_64-apple-darwin.zip"
 url_api = "https://api.github.com/repos/dprint/dprint/releases/assets/872117659"
 provenance = "github-attestations"
-
-[[tools."github:apalache-mc/apalache"]]
-version = "0.62.4"
-backend = "github:apalache-mc/apalache"
-specifiers = ["0.62.4"]
-
-[tools."github:apalache-mc/apalache".options]
-asset_pattern = "apalache-*.tgz"
-version_prefix = "v"
-
-[tools."github:apalache-mc/apalache"."platforms.linux-x64"]
-checksum = "sha256:b781b53bba32fac14ac2e02b0332e1dc2edc64cb7b850c0608d8142cc7aa2ef4"
-checksum_source = "mise-versions"
-url = "https://github.com/apalache-mc/apalache/releases/download/v0.62.4/apalache-0.62.4.tgz"
-url_api = "https://api.github.com/repos/apalache-mc/apalache/releases/assets/633378248"
-
-[tools."github:apalache-mc/apalache"."platforms.macos-arm64"]
-checksum = "sha256:b781b53bba32fac14ac2e02b0332e1dc2edc64cb7b850c0608d8142cc7aa2ef4"
-checksum_source = "mise-versions"
-url = "https://github.com/apalache-mc/apalache/releases/download/v0.62.4/apalache-0.62.4.tgz"
-url_api = "https://api.github.com/repos/apalache-mc/apalache/releases/assets/633378248"
-
-[tools."github:apalache-mc/apalache"."platforms.macos-x64"]
-checksum = "sha256:b781b53bba32fac14ac2e02b0332e1dc2edc64cb7b850c0608d8142cc7aa2ef4"
-checksum_source = "mise-versions"
-url = "https://github.com/apalache-mc/apalache/releases/download/v0.62.4/apalache-0.62.4.tgz"
-url_api = "https://api.github.com/repos/apalache-mc/apalache/releases/assets/633378248"
-
-[[tools."github:quint-co/quint"]]
-version = "0.35.0"
-backend = "github:quint-co/quint"
-specifiers = ["0.35.0"]
-
-[tools."github:quint-co/quint".options]
-version_prefix = "v"
-
-[tools."github:quint-co/quint"."platforms.linux-x64"]
-checksum = "sha256:97168714b661bda7383383f1104e1482d2fc5bda245ac8f49d292c17464c0b39"
-checksum_source = "mise-versions"
-url = "https://github.com/quint-co/quint/releases/download/v0.35.0/quint-linux-amd64"
-url_api = "https://api.github.com/repos/quint-co/quint/releases/assets/800656238"
-
-[tools."github:quint-co/quint"."platforms.macos-arm64"]
-checksum = "sha256:1d4a83e1a13d6b13a35a8b51a952ab16419e372ee7c3507b69e869abd1b0d7aa"
-checksum_source = "mise-versions"
-url = "https://github.com/quint-co/quint/releases/download/v0.35.0/quint-macos-arm64"
-url_api = "https://api.github.com/repos/quint-co/quint/releases/assets/800657009"
-
-[tools."github:quint-co/quint"."platforms.macos-x64"]
-checksum = "sha256:9c3ad51ef9f7baead8653bfde24d2d14bb8eaef3fd4ca819d462a3d041004bd2"
-checksum_source = "mise-versions"
-url = "https://github.com/quint-co/quint/releases/download/v0.35.0/quint-macos-amd64"
-url_api = "https://api.github.com/repos/quint-co/quint/releases/assets/800657346"
 
 [[tools.gitleaks]]
 version = "8.30.1"
@@ -180,6 +154,32 @@ provenance = "github-attestations"
 checksum = "sha256:db6b7cd50c3ef04829f2d188d1ca78c4c3a5779f3dc9818229d83d08686ad198"
 url = "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.15.3+20261215-x86_64-apple-darwin-install_only_stripped.tar.gz"
 provenance = "github-attestations"
+
+[[tools.quint]]
+version = "0.35.0"
+backend = "github:quint-co/quint"
+specifiers = ["0.35.0"]
+
+[tools.quint.options]
+version_prefix = "v"
+
+[tools.quint."platforms.linux-x64"]
+checksum = "sha256:97168714b661bda7383383f1104e1482d2fc5bda245ac8f49d292c17464c0b39"
+checksum_source = "mise-versions"
+url = "https://github.com/quint-co/quint/releases/download/v0.35.0/quint-linux-amd64"
+url_api = "https://api.github.com/repos/quint-co/quint/releases/assets/800656238"
+
+[tools.quint."platforms.macos-arm64"]
+checksum = "sha256:1d4a83e1a13d6b13a35a8b51a952ab16419e372ee7c3507b69e869abd1b0d7aa"
+checksum_source = "mise-versions"
+url = "https://github.com/quint-co/quint/releases/download/v0.35.0/quint-macos-arm64"
+url_api = "https://api.github.com/repos/quint-co/quint/releases/assets/800657009"
+
+[tools.quint."platforms.macos-x64"]
+checksum = "sha256:9c3ad51ef9f7baead8653bfde24d2d14bb8eaef3fd4ca819d462a3d041004bd2"
+checksum_source = "mise-versions"
+url = "https://github.com/quint-co/quint/releases/download/v0.35.0/quint-macos-amd64"
+url_api = "https://api.github.com/repos/quint-co/quint/releases/assets/800657346"
 
 [[tools.ruff]]
 version = "0.17.8"
