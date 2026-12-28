@@ -77,7 +77,7 @@ CATALOG_SCENES: tuple[CatalogSceneSpec, ...] = (
     ),
     CatalogSceneSpec(
         scene_id="input-monitor-tab",
-        title="Input Monitor Expanded",
+        title="Input Monitor Tab",
         description="Hardware input monitor running with level meter and feedback warning.",
     ),
     CatalogSceneSpec(
@@ -208,6 +208,7 @@ def render_html_index(scenes: Sequence[CatalogSceneSpec]) -> str:
       --text: #1d1d1f;
       --muted: #6e6e73;
       --accent: #0071e3;
+      --sticky-header-offset: 132px;
     }}
     @media (prefers-color-scheme: dark) {{
       :root {{
@@ -268,6 +269,7 @@ def render_html_index(scenes: Sequence[CatalogSceneSpec]) -> str:
       border: 1px solid var(--border);
       border-radius: 12px;
       padding: 16px;
+      scroll-margin-top: var(--sticky-header-offset);
     }}
     .scene-header h2 {{
       margin: 0 0 4px;
@@ -322,6 +324,30 @@ def render_html_index(scenes: Sequence[CatalogSceneSpec]) -> str:
   <main>
 {body_sections}
   </main>
+  <script>
+    (() => {{
+      const header = document.querySelector(".page-header");
+      if (!header) return;
+      const syncStickyOffset = () => {{
+        const offset = Math.ceil(header.getBoundingClientRect().height) + 16;
+        document.documentElement.style.setProperty("--sticky-header-offset", `${{offset}}px`);
+      }};
+      syncStickyOffset();
+      if (typeof ResizeObserver === "function") {{
+        new ResizeObserver(syncStickyOffset).observe(header);
+      }}
+      window.addEventListener("resize", syncStickyOffset, {{ passive: true }});
+      if (window.location.hash) {{
+        const target = document.getElementById(window.location.hash.slice(1));
+        if (target) {{
+          requestAnimationFrame(() => {{
+            syncStickyOffset();
+            target.scrollIntoView();
+          }});
+        }}
+      }}
+    }})();
+  </script>
 </body>
 </html>
 """
