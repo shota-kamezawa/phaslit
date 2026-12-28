@@ -24,7 +24,7 @@ struct UICatalogGeneratorTests {
         width: DesignTokens.Layout.minWidth,
         height: DesignTokens.Layout.minHeight
     )
-    private static let settingsWindowSize = CGSize(width: 520, height: 340)
+    private static let settingsWindowSize = SettingsLayoutMetrics.defaultSize
 
     private enum CatalogSceneID: String, CaseIterable {
         case liveActiveDSP = "live-active-dsp"
@@ -149,16 +149,9 @@ struct UICatalogGeneratorTests {
         viewModel.hideDockIconWhenWindowClosed = true
         viewModel.selectOutputDevice(.device(uid: studioHeadphones.uid))
 
-        let rootView: AnyView
-        let windowTitle: String
-        switch tab {
-        case .general:
-            rootView = AnyView(SettingsGeneralTabView(viewModel: viewModel))
-            windowTitle = "Phaslit 設定 — 一般"
-        case .audio:
-            rootView = AnyView(SettingsAudioTabView(viewModel: viewModel))
-            windowTitle = "Phaslit 設定 — オーディオ"
-        }
+        let uiState = SettingsUIState(selectedTab: tab)
+        let rootView = SettingsView(viewModel: viewModel, uiState: uiState)
+        let windowTitle = "Phaslit 設定 — \(tab.label)"
 
         let host = OffscreenRenderHost(
             rootView: rootView,

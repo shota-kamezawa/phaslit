@@ -13,7 +13,7 @@ import Testing
 @Suite("Settings View Tests", .serialized)
 @MainActor
 struct SettingsViewTests {
-    @Test("SettingsView tabs render cleanly offscreen in Light and Dark appearances")
+    @Test("SettingsView two-pane layout renders cleanly offscreen at default and minimum sizes")
     func settingsTabsRenderOffscreen() throws {
         let builtInSpeakers = OffscreenTestFixtures.builtInSpeakers
         let studioHeadphones = OffscreenTestFixtures.studioHeadphones
@@ -37,27 +37,32 @@ struct SettingsViewTests {
         viewModel.hideDockIconWhenWindowClosed = true
         viewModel.selectOutputDevice(.device(uid: studioHeadphones.uid))
 
-        let size = CGSize(width: 520, height: 340)
-        for tab in SettingsTab.allCases {
-            for appearance in [NSAppearance.Name.aqua, NSAppearance.Name.darkAqua] {
-                let uiState = SettingsUIState(selectedTab: tab)
-                let host = OffscreenRenderHost(
-                    rootView: SettingsView(viewModel: viewModel, uiState: uiState),
-                    appearanceName: appearance,
-                    size: size,
-                    windowTitle: "Settings — \(tab.label)"
-                )
-                defer { host.tearDown() }
-                host.pumpRunLoop(for: 0.1)
+        let sizes: [(name: String, size: CGSize)] = [
+            ("default", SettingsLayoutMetrics.defaultSize),
+            ("min", SettingsLayoutMetrics.minSize),
+        ]
+        for entry in sizes {
+            for tab in SettingsTab.allCases {
+                for appearance in [NSAppearance.Name.aqua, NSAppearance.Name.darkAqua] {
+                    let uiState = SettingsUIState(selectedTab: tab)
+                    let host = OffscreenRenderHost(
+                        rootView: SettingsView(viewModel: viewModel, uiState: uiState),
+                        appearanceName: appearance,
+                        size: entry.size,
+                        windowTitle: "Settings — \(tab.label)"
+                    )
+                    defer { host.tearDown() }
+                    host.pumpRunLoop(for: 0.1)
 
-                let pngData = try host.capturePNG()
-                #expect(!pngData.isEmpty)
-                OffscreenTestFixtures.assertValidPNG(
-                    pngData,
-                    expectedSize: size,
-                    minimumDistinctColors: 8,
-                    sceneName: "settings-\(tab.rawValue)-\(appearance.rawValue)"
-                )
+                    let pngData = try host.capturePNG()
+                    #expect(!pngData.isEmpty)
+                    OffscreenTestFixtures.assertValidPNG(
+                        pngData,
+                        expectedSize: entry.size,
+                        minimumDistinctColors: 8,
+                        sceneName: "settings-\(tab.rawValue)-\(entry.name)-\(appearance.rawValue)"
+                    )
+                }
             }
         }
     }
@@ -117,11 +122,110 @@ struct SettingsViewTests {
         #expect(viewModel.filePlaybackUIState.selectedTab == .speedAndKey)
     }
 
-    @Test("SettingsTab exposes localized labels and SF Symbols for general and audio tabs")
+    @Test("SettingsTab exposes localized labels and SF Symbols for general and audio categories")
     func settingsTabMetadata() {
         #expect(SettingsTab.general.label == "一般")
         #expect(SettingsTab.audio.label == "オーディオ")
         #expect(!SettingsTab.general.systemImage.isEmpty)
         #expect(!SettingsTab.audio.systemImage.isEmpty)
+    }
+
+    @Test("SettingsLayoutMetrics defines compact resizable two-pane bounds")
+    func settingsLayoutMetricsBounds() {
+        #expect(SettingsLayoutMetrics.minWidth > SettingsLayoutMetrics.sidebarWidth)
+        #expect(SettingsLayoutMetrics.defaultWidth >= SettingsLayoutMetrics.minWidth)
+        #expect(SettingsLayoutMetrics.defaultHeight >= SettingsLayoutMetrics.minHeight)
+        #expect(SettingsLayoutMetrics.defaultSize.width == SettingsLayoutMetrics.defaultWidth)
+        #expect(SettingsLayoutMetrics.defaultSize.height == SettingsLayoutMetrics.defaultHeight)
+        #expect(SettingsLayoutMetrics.minSize.width == SettingsLayoutMetrics.minWidth)
+        #expect(SettingsLayoutMetrics.minSize.height == SettingsLayoutMetrics.minHeight)
+    }
+
+    @Test("SettingsView fits both categories without vertical scrolling at default size")
+    func settingsDefaultSizeFitsWithoutScrolling() throws {
+        let builtInSpeakers = OffscreenTestFixtures.builtInSpeakers
+        let studioHeadphones = OffscreenTestFixtures.studioHeadphones
+        let outputCatalog = OffscreenMockOutputDeviceCatalog(
+            devices: [builtInSpeakers, studioHeadphones],
+            defaultDevice: builtInSpeakers
+        )
+        let viewModel = PhaslitViewModel(
+            engine: ProcessTapAudioEngine(backend: OffscreenMockLiveBackend()),
+            fileEngine: AudioFilePlaybackEngine(backend: OffscreenMockFileBackend()),
+            parameterStore: SpatialParameterStore(),
+            settingsStore: InMemorySettingsStore(),
+            restorePersistedParameters: false,
+            processFetcher: { [] },
+            observerStarter: { _ in {} },
+            outputDeviceCatalog: outputCatalog
+        )
+        defer { viewModel.shutdown() }
+
+        let size = SettingsLayoutMetrics.defaultSize
+        for tab in SettingsTab.allCases {
+            let uiState = SettingsUIState(selectedTab: tab)
+            let hostingView = NSHostingView(
+                rootView: SettingsView(viewModel: viewModel, uiState: uiState)
+                    .frame(width: size.width, height: size.height)
+            )
+            hostingView.frame = NSRect(origin: .zero, size: size)
+
+            let window = NSWindow(
+                contentRect: NSRect(origin: CGPoint(x: 80, y: 80), size: size),
+                styleMask: [.titled, .closable],
+                backing: .buffered,
+                defer: false
+            )
+            window.isReleasedWhenClosed = false
+            window.contentView = hostingView
+            window.makeKeyAndOrderFront(nil)
+            defer {
+                window.contentView = nil
+                window.orderOut(nil)
+                window.close()
+            }
+
+            let deadline = Date().addingTimeInterval(0.1)
+            while Date() < deadline {
+                RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
+            }
+            hostingView.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+
+            var scrollViews: [NSScrollView] = []
+            collectScrollViews(in: hostingView, into: &scrollViews)
+            #expect(!scrollViews.isEmpty, "Expected detail ScrollView for \(tab.rawValue)")
+            for scroll in scrollViews {
+                let docHeight = try #require(scroll.documentView).frame.height
+                let viewportHeight = scroll.contentView.bounds.height
+                #expect(
+                    docHeight <= viewportHeight + 1.0,
+                    "Settings \(tab.rawValue) overflowed vertically: doc=\(docHeight), viewport=\(viewportHeight)"
+                )
+            }
+        }
+    }
+
+    @Test("SettingsUIState tracks category selection and hover transitions")
+    func settingsUIStateSelectionAndHover() {
+        let uiState = SettingsUIState()
+        #expect(uiState.selectedTab == .general)
+        #expect(uiState.hoveredTab == nil)
+
+        uiState.hoveredTab = .audio
+        #expect(uiState.hoveredTab == .audio)
+        uiState.selectedTab = .audio
+        #expect(uiState.selectedTab == .audio)
+        uiState.hoveredTab = nil
+        #expect(uiState.hoveredTab == nil)
+    }
+
+    private func collectScrollViews(in view: NSView, into result: inout [NSScrollView]) {
+        if let scrollView = view as? NSScrollView {
+            result.append(scrollView)
+        }
+        for subview in view.subviews {
+            collectScrollViews(in: subview, into: &result)
+        }
     }
 }
