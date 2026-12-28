@@ -69,6 +69,13 @@ class HtmlIndexTests(unittest.TestCase):
         self.assertIn("A &lt; B &amp; C", rendered)
         self.assertIn("Check &quot;quotes&quot;", rendered)
 
+    def test_applies_sticky_header_scroll_offset_for_anchor_navigation(self) -> None:
+        rendered = ui_catalog.render_html_index(ui_catalog.CATALOG_SCENES)
+        self.assertIn("--sticky-header-offset:", rendered)
+        self.assertNotIn("scroll-padding-top:", rendered)
+        self.assertIn("scroll-margin-top: var(--sticky-header-offset);", rendered)
+        self.assertIn("ResizeObserver", rendered)
+
 
 class MainTests(unittest.TestCase):
     def test_runs_catalog_test_verifies_pngs_and_writes_index(self) -> None:

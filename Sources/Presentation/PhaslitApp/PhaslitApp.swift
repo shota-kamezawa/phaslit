@@ -45,6 +45,11 @@ struct PhaslitApp: App {
                 uiState: appDelegate.settingsUIState
             )
         }
+        .defaultSize(
+            width: SettingsLayoutMetrics.defaultWidth,
+            height: SettingsLayoutMetrics.defaultHeight
+        )
+        .windowResizability(.contentMinSize)
 
         MenuBarExtra {
             MenuBarMenuContentView(

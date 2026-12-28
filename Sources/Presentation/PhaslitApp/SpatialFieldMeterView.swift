@@ -38,10 +38,14 @@ struct SpatialFieldMeterView: View {
                 if parameters.bypass {
                     Text("BYPASS")
                         .font(.system(size: 9, weight: .semibold, design: .rounded))
-                        .foregroundStyle(DesignTokens.Status.bypass)
+                        .foregroundStyle(.white)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
-                        .background(DesignTokens.Status.bypass.opacity(0.22), in: Capsule())
+                        .background(DesignTokens.Status.bypass.opacity(0.85), in: Capsule())
+                        .overlay {
+                            Capsule()
+                                .strokeBorder(Color.white.opacity(0.20), lineWidth: 0.75)
+                        }
                         .padding(6)
                 }
             }

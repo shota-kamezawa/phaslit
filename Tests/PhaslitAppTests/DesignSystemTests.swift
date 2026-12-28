@@ -75,6 +75,21 @@ struct DesignSystemTests {
         }
     }
 
+    @Test("DesignTokens inspector tab surface tokens remain distinct across Light and Dark appearances")
+    func inspectorTabSurfaceTokens() {
+        for scheme in [ColorScheme.light, ColorScheme.dark] {
+            let track = DesignTokens.Surface.tabTrack(for: scheme)
+            let selected = DesignTokens.Surface.tabSelected(for: scheme)
+            let border = DesignTokens.Surface.tabSelectedBorder(for: scheme)
+            #expect(track != selected)
+            if scheme == .dark {
+                #expect(border != .clear)
+            } else {
+                #expect(border == .clear)
+            }
+        }
+    }
+
     @Test("FloatingNoticeOverlay visibility reflects non-empty notice and error payloads")
     func floatingNoticeOverlayVisibility() {
         let empty = FloatingNoticeOverlay()

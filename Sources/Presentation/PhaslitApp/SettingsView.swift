@@ -2,7 +2,19 @@ import PhaslitApplication
 import PhaslitDSP
 import SwiftUI
 
-/// Tab identifier for the macOS standard `Settings` scene (`⌘,`).
+/// Layout metrics for the resizable two-pane macOS `Settings` window.
+enum SettingsLayoutMetrics {
+    static let defaultWidth: CGFloat = 560
+    static let defaultHeight: CGFloat = 360
+    static let minWidth: CGFloat = 460
+    static let minHeight: CGFloat = 280
+    static let sidebarWidth: CGFloat = 152
+    static let detailContentMaxWidth: CGFloat = 560
+    static let defaultSize = CGSize(width: defaultWidth, height: defaultHeight)
+    static let minSize = CGSize(width: minWidth, height: minHeight)
+}
+
+/// Category identifier for the two-pane macOS `Settings` scene (`⌘,`).
 enum SettingsTab: String, CaseIterable, Hashable, Sendable {
     case general
     case audio
@@ -31,14 +43,16 @@ enum SettingsTab: String, CaseIterable, Hashable, Sendable {
 @Observable
 final class SettingsUIState {
     var selectedTab: SettingsTab
+    var hoveredTab: SettingsTab?
 
-    init(selectedTab: SettingsTab = .general) {
+    init(selectedTab: SettingsTab = .general, hoveredTab: SettingsTab? = nil) {
         self.selectedTab = selectedTab
+        self.hoveredTab = hoveredTab
     }
 }
 
-/// Standard macOS `Settings` window hosting low-frequency residency and audio preferences
-/// separated from the main window per `docs/design.md` Section 2.2.
+/// Resizable two-pane macOS `Settings` window hosting low-frequency residency and audio
+/// preferences separated from the main window per `docs/design.md` Section 2.2.
 struct SettingsView: View {
     @Bindable var viewModel: PhaslitViewModel
     @Bindable var uiState: SettingsUIState
@@ -49,25 +63,125 @@ struct SettingsView: View {
     }
 
     var body: some View {
-        TabView(selection: $uiState.selectedTab) {
-            SettingsGeneralTabView(viewModel: viewModel)
-                .tabItem {
-                    Label(SettingsTab.general.label, systemImage: SettingsTab.general.systemImage)
-                }
-                .tag(SettingsTab.general)
+        HStack(spacing: 0) {
+            SettingsSidebarView(uiState: uiState)
 
-            SettingsAudioTabView(viewModel: viewModel)
-                .tabItem {
-                    Label(SettingsTab.audio.label, systemImage: SettingsTab.audio.systemImage)
-                }
-                .tag(SettingsTab.audio)
+            Divider()
+
+            ScrollView(.vertical) {
+                detailContent
+                    .frame(maxWidth: SettingsLayoutMetrics.detailContentMaxWidth, alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(DesignTokens.Surface.window)
         }
-        .frame(minWidth: 520, idealWidth: 520, minHeight: 300)
+        .frame(
+            minWidth: SettingsLayoutMetrics.minWidth,
+            idealWidth: SettingsLayoutMetrics.defaultWidth,
+            maxWidth: .infinity,
+            minHeight: SettingsLayoutMetrics.minHeight,
+            idealHeight: SettingsLayoutMetrics.defaultHeight,
+            maxHeight: .infinity
+        )
         .background(DesignTokens.Surface.window)
+    }
+
+    @ViewBuilder
+    private var detailContent: some View {
+        switch uiState.selectedTab {
+        case .general:
+            SettingsGeneralTabView(viewModel: viewModel)
+        case .audio:
+            SettingsAudioTabView(viewModel: viewModel)
+        }
     }
 }
 
-/// General settings tab controlling menu bar residency and Dock icon visibility.
+/// Leading navigation sidebar listing Settings categories in a compact two-pane layout.
+private struct SettingsSidebarView: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @Bindable var uiState: SettingsUIState
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: DesignTokens.Spacing.xxs) {
+            ForEach(SettingsTab.allCases, id: \.self) { tab in
+                sidebarRow(for: tab)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, DesignTokens.Spacing.sm)
+        .padding(.vertical, DesignTokens.Spacing.md)
+        .frame(width: SettingsLayoutMetrics.sidebarWidth, alignment: .topLeading)
+        .frame(maxHeight: .infinity, alignment: .topLeading)
+        .background(sidebarSurfaceOverlay)
+        .background(DesignTokens.Surface.window)
+    }
+
+    private var sidebarSurfaceOverlay: Color {
+        switch colorScheme {
+        case .dark:
+            return Color.white.opacity(0.08)
+        case .light:
+            return Color(nsColor: .controlBackgroundColor)
+        @unknown default:
+            return Color(nsColor: .controlBackgroundColor)
+        }
+    }
+
+    private func sidebarRow(for tab: SettingsTab) -> some View {
+        let isSelected = uiState.selectedTab == tab
+        let isHovered = uiState.hoveredTab == tab
+
+        return Button {
+            uiState.selectedTab = tab
+        } label: {
+            HStack(spacing: DesignTokens.Spacing.sm) {
+                Image(systemName: tab.systemImage)
+                    .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
+                    .foregroundStyle(isSelected ? Color.accentColor : Color.primary.opacity(0.75))
+                    .frame(width: 18, height: 18, alignment: .center)
+
+                Text(tab.label)
+                    .font(.subheadline.weight(isSelected ? .semibold : .regular))
+                    .foregroundStyle(isSelected ? Color.primary : Color.primary.opacity(0.88))
+                    .lineLimit(1)
+
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, DesignTokens.Spacing.sm)
+            .padding(.vertical, DesignTokens.Spacing.xs)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(RoundedRectangle(cornerRadius: DesignTokens.Radius.control))
+            .background(
+                rowBackground(isSelected: isSelected, isHovered: isHovered),
+                in: RoundedRectangle(cornerRadius: DesignTokens.Radius.control)
+            )
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            if hovering {
+                uiState.hoveredTab = tab
+            } else if uiState.hoveredTab == tab {
+                uiState.hoveredTab = nil
+            }
+        }
+        .accessibilityLabel(tab.label)
+        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+    }
+
+    private func rowBackground(isSelected: Bool, isHovered: Bool) -> Color {
+        if isSelected {
+            return Color.accentColor.opacity(colorScheme == .dark ? 0.30 : 0.16)
+        }
+        if isHovered {
+            return Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.06)
+        }
+        return .clear
+    }
+}
+
+/// General settings pane controlling menu bar residency and Dock icon visibility.
 struct SettingsGeneralTabView: View {
     @Bindable var viewModel: PhaslitViewModel
 
@@ -81,7 +195,7 @@ struct SettingsGeneralTabView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("メニューバーに常駐")
                                 .font(DesignTokens.Typography.parameterLabel)
-                            Text("メインウィンドウを閉じても音声処理とメニューバー操作を継続します。")
+                            Text("ウィンドウを閉じても音声処理とメニューバー操作を継続します。")
                                 .font(DesignTokens.Typography.caption2)
                                 .foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -113,15 +227,13 @@ struct SettingsGeneralTabView: View {
                     }
                 }
             }
-
-            Spacer(minLength: 0)
         }
         .padding(DesignTokens.Spacing.lg)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
     }
 }
 
-/// Audio settings tab controlling STFT FFT size, shared output audio device, and input monitor buffer size.
+/// Audio settings pane controlling STFT FFT size, shared output audio device, and input monitor buffer size.
 struct SettingsAudioTabView: View {
     @Bindable var viewModel: PhaslitViewModel
 
@@ -138,29 +250,29 @@ struct SettingsAudioTabView: View {
                     inputMonitorBufferSection
                 }
             }
-
-            Spacer(minLength: 0)
         }
         .padding(DesignTokens.Spacing.lg)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
     }
 
     private var fftPresetSection: some View {
         VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
-            HStack(alignment: .center, spacing: DesignTokens.Spacing.sm) {
-                Text("FFT サイズ")
-                    .font(DesignTokens.Typography.parameterLabel)
-                Spacer(minLength: DesignTokens.Spacing.sm)
-                Picker("FFT サイズ", selection: $viewModel.selectedFFTPreset) {
-                    ForEach(DSPFFTPreset.allCases, id: \.self) { preset in
-                        Text(PhaslitViewModel.formatFFTPresetLabel(preset))
-                            .tag(preset)
-                    }
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .center, spacing: DesignTokens.Spacing.sm) {
+                    Text("FFT サイズ")
+                        .font(DesignTokens.Typography.parameterLabel)
+                        .fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: DesignTokens.Spacing.sm)
+                    fftPresetPicker
+                        .frame(width: 204)
                 }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-                .controlSize(.small)
-                .frame(width: 220)
+
+                VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
+                    Text("FFT サイズ")
+                        .font(DesignTokens.Typography.parameterLabel)
+                    fftPresetPicker
+                        .frame(maxWidth: .infinity)
+                }
             }
 
             Text(fftLatencyComparisonText)
@@ -171,12 +283,26 @@ struct SettingsAudioTabView: View {
         .help(viewModel.fftPresetHelpText)
     }
 
+    private var fftPresetPicker: some View {
+        Picker("FFT サイズ", selection: $viewModel.selectedFFTPreset) {
+            ForEach(DSPFFTPreset.allCases, id: \.self) { preset in
+                Text(PhaslitViewModel.formatFFTPresetLabel(preset))
+                    .tag(preset)
+            }
+        }
+        .labelsHidden()
+        .pickerStyle(.segmented)
+        .controlSize(.small)
+    }
+
     private var outputDeviceSection: some View {
         VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
             HStack(alignment: .center, spacing: DesignTokens.Spacing.sm) {
                 Text("出力先")
                     .font(DesignTokens.Typography.parameterLabel)
                     .fixedSize(horizontal: true, vertical: false)
+
+                Spacer(minLength: DesignTokens.Spacing.sm)
 
                 Picker("出力先", selection: outputDeviceSelectionBinding) {
                     Text(viewModel.systemDefaultOutputDeviceOption.label)
@@ -199,7 +325,7 @@ struct SettingsAudioTabView: View {
                 .labelsHidden()
                 .pickerStyle(.menu)
                 .controlSize(.small)
-                .frame(maxWidth: .infinity)
+                .frame(maxWidth: .infinity, alignment: .trailing)
 
                 Button {
                     viewModel.refreshOutputDevices()
@@ -215,25 +341,28 @@ struct SettingsAudioTabView: View {
             Text("メインウィンドウ下部の出力先クイック選択と双方向同期します。")
                 .font(DesignTokens.Typography.caption2)
                 .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
     private var inputMonitorBufferSection: some View {
         VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
-            HStack(alignment: .center, spacing: DesignTokens.Spacing.sm) {
-                Text("入力モニターバッファ")
-                    .font(DesignTokens.Typography.parameterLabel)
-                Spacer(minLength: DesignTokens.Spacing.sm)
-                Picker("入力モニターバッファ", selection: inputMonitorBufferSizeBinding) {
-                    ForEach(InputMonitorViewModel.bufferSizeOptions) { option in
-                        Text(option.label)
-                            .tag(option.id)
-                    }
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .center, spacing: DesignTokens.Spacing.sm) {
+                    Text("入力モニターバッファ")
+                        .font(DesignTokens.Typography.parameterLabel)
+                        .fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: DesignTokens.Spacing.sm)
+                    inputMonitorBufferPicker
+                        .frame(width: 184)
                 }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-                .controlSize(.small)
-                .frame(width: 220)
+
+                VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
+                    Text("入力モニターバッファ")
+                        .font(DesignTokens.Typography.parameterLabel)
+                    inputMonitorBufferPicker
+                        .frame(maxWidth: .infinity)
+                }
             }
 
             Text("低遅延パス推定遅延: \(viewModel.inputMonitor.inactiveBufferEstimateText)")
@@ -241,6 +370,18 @@ struct SettingsAudioTabView: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
+    }
+
+    private var inputMonitorBufferPicker: some View {
+        Picker("入力モニターバッファ", selection: inputMonitorBufferSizeBinding) {
+            ForEach(InputMonitorViewModel.bufferSizeOptions) { option in
+                Text(option.label)
+                    .tag(option.id)
+            }
+        }
+        .labelsHidden()
+        .pickerStyle(.segmented)
+        .controlSize(.small)
     }
 
     private var fftLatencyComparisonText: String {

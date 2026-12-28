@@ -11,6 +11,7 @@ struct ContentView: View {
     var onMainWindowAttached: (@MainActor (NSWindow) -> Void)?
     var onMainWindowClosed: (@MainActor (NSWindow) -> Void)?
 
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
     @FocusState private var isRootKeyboardFocused: Bool
@@ -336,7 +337,7 @@ struct ContentView: View {
         }
         .padding(3)
         .background(
-            Color.secondary.opacity(0.12),
+            DesignTokens.Surface.tabTrack(for: colorScheme),
             in: RoundedRectangle(cornerRadius: DesignTokens.Radius.control + 2)
         )
         .reportMainWindowLayoutFrame("inspectorTabBar")
@@ -361,9 +362,18 @@ struct ContentView: View {
             .padding(.vertical, 5)
             .padding(.horizontal, DesignTokens.Spacing.sm)
             .background(
-                isSelected ? Color(nsColor: .controlBackgroundColor) : Color.clear,
+                isSelected ? DesignTokens.Surface.tabSelected(for: colorScheme) : Color.clear,
                 in: RoundedRectangle(cornerRadius: DesignTokens.Radius.control)
             )
+            .overlay {
+                if isSelected {
+                    RoundedRectangle(cornerRadius: DesignTokens.Radius.control)
+                        .strokeBorder(
+                            DesignTokens.Surface.tabSelectedBorder(for: colorScheme),
+                            lineWidth: DesignTokens.Radius.borderWidth
+                        )
+                }
+            }
             .contentShape(RoundedRectangle(cornerRadius: DesignTokens.Radius.control))
             .shadow(color: isSelected ? Color.black.opacity(0.08) : .clear, radius: 1, y: 0.5)
         }
@@ -521,7 +531,7 @@ struct ContentView: View {
                 }
                 .labelsHidden()
                 .pickerStyle(.menu)
-                .frame(maxWidth: .infinity)
+                .frame(maxWidth: .infinity, alignment: .leading)
 
                 Divider()
 
@@ -613,7 +623,8 @@ struct ContentView: View {
                         onResetPan: { viewModel.resetPan() },
                         onVisibilityAttachedChange: { viewModel.setVisualizationAttached($0) },
                         minPlotHeight: MainWindowLayoutMetrics.spectrumMapMinHeight,
-                        expandsVertically: expandsVertically
+                        expandsVertically: expandsVertically,
+                        inputMode: viewModel.inputMode
                     )
                 case .curve1D:
                     SpatialFieldMeterView(
