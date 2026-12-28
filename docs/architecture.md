@@ -1,7 +1,7 @@
 <!--
 役割: Phaslit の構造地図（レイヤー・ターゲット依存・機能スライス索引・重要不変条件）。
 Non-Goals: 個別関数カタログ、細かい実装手続き、時系列の変更履歴は書かない。
-メンテナンス原則: 追記ではなく置換（Replace, don't append）。2 軸バジェット上限 200 行 / 8,000 文字以内を維持する（文字数は HTML コメント・Mermaid 図を除く。mise run check:arch で機械検証）。
+メンテナンス原則: 追記ではなく置換（Replace, don't append）。行数・本文文字数の 2 軸バジェット上限以内を維持する（機械検証あり）。
 -->
 
 # Phaslit アーキテクチャ
@@ -61,10 +61,10 @@ flowchart TB
 
 > 実線は現行依存、破線は検査上許可される依存（`PhaslitInputMonitor` は低遅延ダイレクトパス構成のため現行未使用）。
 
-### 機械強制される境界規則（`mise run check:arch` / `scripts/check-architecture.py`）
+### 機械強制される境界規則
 
-- **ディレクトリと依存境界**: 全本番ターゲットを `Sources/<Layer>/<Target>` に配置し、`Package.swift` と一致させます（Swift 6 `package` 修飾子で境界を強制）。逆依存、`Audio` スライス間横参照、`PhaslitCoreAudioHAL` / `Presentation` / `Application` の禁止依存、および層ごとの禁止 `import` の詳細は `scripts/check-architecture.py` を正とします。
-- **2 軸バジェット**: `AGENTS.md`（100 行 / 4,500 文字）、`docs/architecture.md`（200 行 / 8,000 文字、文字数は HTML コメント・Mermaid 図を除く）。
+- **ディレクトリと依存境界**: 全本番ターゲットを `Sources/<Layer>/<Target>` に配置し、`Package.swift` と一致させます（Swift 6 `package` 修飾子で境界を強制）。逆依存、`Audio` スライス間横参照、`PhaslitCoreAudioHAL` / `Presentation` / `Application` の禁止依存、および層ごとの禁止 `import` を機械検証で禁止します。
+- **2 軸バジェット**: `AGENTS.md` と `docs/architecture.md` の行数・本文文字数（HTML コメント・Mermaid 図を除く）に上限を設け、機械検証で肥大化を防ぎます。
 
 ## 機能スライス索引
 

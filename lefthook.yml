@@ -14,14 +14,14 @@ pre-commit:
             run: mise run format:python {staged_files}
             stage_fixed: true
           - name: format:dprint
-            run: mise run format:dprint -- --allow-no-files {staged_files}
+            run: mise run format:dprint --allow-no-files {staged_files}
             stage_fixed: true
     - name: check
       group:
         parallel: true
         jobs:
           - name: check:secrets
-            run: mise run check:secrets --pre-commit --staged
+            run: mise run check:secrets --staged
           - name: check:compliance
             run: mise run check:compliance --staged
           - name: check:arch
@@ -37,14 +37,14 @@ pre-commit:
               - "Sources/**/*.m"
               - "Sources/**/*.mm"
               - "Tests/**/*.swift"
-              - "scripts/*.py"
-              - "scripts/**/*.py"
+              - "mise-tasks/**/*.py"
+              - "mise-tasks/**/*.sh"
             run: mise run check:lang {staged_files}
           - name: check:formal
             glob:
               - "specs/quint/**"
-              - "scripts/check-formal.py"
-              - "scripts/lib/formal_suites.py"
+              - "mise-tasks/check/formal.py"
+              - "mise-tasks/_lib/formal_suites.py"
             run: mise run check:formal
           - name: lint:actions
             glob: ".github/**"
@@ -67,9 +67,15 @@ pre-commit:
           - name: lint:dprint
             glob: "dprint.json"
             run: mise run lint:dprint
-          - name: test:scripts
+          - name: validate:tasks
             glob:
-              - "scripts/**"
+              - "mise-tasks/**"
+              - "mise.toml"
+            run: mise tasks validate
+          - name: test:tasks
+            glob:
+              - ".gitignore"
+              - "mise-tasks/**"
               - "mise.toml"
               - "lefthook.yml"
               - "dprint.json"
@@ -77,16 +83,16 @@ pre-commit:
               - ".github/arbitre.yaml"
               - ".github/actions/**"
               - ".github/workflows/*.yml"
-            run: mise run test:scripts
+            run: mise run test:tasks
 
 pre-push:
   piped: true
   jobs:
-    - name: coverage:scripts
-      run: mise run coverage:scripts
+    - name: coverage:tasks
+      run: mise run coverage:tasks
+    - name: build:swift
+      run: mise run build:swift
     - name: build
-      run: mise run build
-    - name: build:app
-      run: mise run build:app debug
+      run: mise run build --configuration debug
     - name: coverage
       run: mise run coverage

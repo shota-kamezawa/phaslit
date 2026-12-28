@@ -36,13 +36,11 @@ jobs:
       - name: Update dprint plugins
         run: dprint config update --yes --minimum-dependency-age P3D
 
-      - name: Verify dprint.json formatting
-        run: |
-          dprint fmt dprint.json
-          dprint check dprint.json
+      - name: Format dprint.json
+        run: dprint fmt dprint.json
 
       - name: Prepare pull request body
-        run: python3 scripts/ci-helpers.py prepare-dprint-update-pr
+        run: mise run ci:prepare-dprint-update-pr
 
       - name: Create Pull Request
         uses: peter-evans/create-pull-request@v8.1.4

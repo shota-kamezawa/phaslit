@@ -3,7 +3,7 @@
 .swiftpm/
 
 # Build output (.app bundle)
-build/
+/build/
 
 # Xcode
 *.xcodeproj

@@ -5,158 +5,22 @@ lockfile = true
 lockfile_platforms = ["linux-x64", "macos-arm64", "macos-x64"]
 minimum_release_age = "3d"
 
+[env]
+PYTHONPATH = "{{config_root}}/mise-tasks"
+
+[task_config]
+excludes = ["mise-tasks/_lib", "mise-tasks/_tests"]
+
+[tool_alias]
+apalache = "github:apalache-mc/apalache"
+quint = "github:quint-co/quint"
+
 [tools]
 arbitre = "3.1.0"
 dprint = "0.67.1"
-"github:quint-co/quint" = { version = "0.35.0", version_prefix = "v" }
 gitleaks = "8.30.1"
 lefthook = "2.3.3"
 python = "3.15.3"
+quint = { version = "0.35.0", version_prefix = "v" }
 ruff = "0.17.8"
 shellcheck = "0.12.0"
-
-[tasks."check:secrets"]
-description = "gitleaks によるシークレットスキャン"
-run = "gitleaks git --redact --verbose"
-
-[tasks."check:compliance"]
-description = "静的規約チェック（非公開 API 参照・音声ファイル混入検知）"
-run = "python3 scripts/check-compliance.py"
-
-[tasks."check:arch"]
-description = "アーキテクチャ検査（依存方向・禁止 import・ドキュメント 2 軸バジェット）"
-run = "python3 scripts/check-architecture.py"
-
-[tasks."check:tests"]
-description = "Swift テスト品質チェック（アサーション欠如・恒真テスト・対象モジュール未 import 等）"
-run = "python3 scripts/check-test-quality.py"
-
-[tasks."check:lang"]
-description = "コード・スクリプトの言語方針チェック（英語原則領域への日本語混入検知）"
-run = "python3 scripts/check-language-policy.py"
-
-[tasks."check:realtime"]
-description = "Release バイナリの機械語・シンボル解析によるリアルタイム音声スレッド安全性検証"
-run = "python3 scripts/check-realtime-safety.py"
-
-[tasks."check:formal"]
-description = "Quint による並行プロトコル形式検証（typecheck / test / run）"
-run = "python3 scripts/check-formal.py"
-
-[tasks."check:formal-verify"]
-description = "Quint + TLC による網羅的モデル検査（実行時のみ JDK・Apalache をオンデマンド導入）"
-tools = { java = "temurin-25.0.5.1+2.0.LTS", "github:apalache-mc/apalache" = { version = "0.62.4", version_prefix = "v", asset_pattern = "apalache-*.tgz" } }
-run = "python3 scripts/check-formal-verify.py"
-
-[tasks."build:atomics-genmc"]
-description = "GenMC 検証用コンテナイメージをビルド（Podman）"
-run = "podman build --platform linux/amd64 --ignorefile specs/genmc/Dockerfile.dockerignore -f specs/genmc/Dockerfile -t phaslit-genmc ."
-
-[tasks."check:atomics-genmc"]
-description = "GenMC（Podman コンテナ）による CPhaslitAtomics の弱メモリモデル形式検証"
-depends = ["build:atomics-genmc"]
-run = "podman run --rm --platform linux/amd64 phaslit-genmc"
-
-[tasks."test:formal-traces"]
-description = "Quint が生成した ITF トレースを Swift テストで自動再生し仕様・実装一致を検証"
-run = "python3 scripts/verify-formal-traces.py"
-
-[tasks."check:release-version"]
-description = "リリースバージョンと Info.plist の整合性検証"
-run = "python3 scripts/release.py verify-version"
-
-[tasks."lint:actions"]
-description = "GitHub Actions / Dependabot ワークフロー検証"
-run = "arbitre"
-
-[tasks."lint:shell"]
-description = "シェルスクリプトの shellcheck 静的検査"
-run = "python3 scripts/lint-shell.py"
-
-[tasks."lint:swift"]
-description = "Swift フォーマット & リント検査"
-run = "python3 scripts/lint-swift.py"
-
-[tasks."lint:python"]
-description = "Python 静的リント & フォーマット検査（ruff）"
-run = "python3 scripts/lint-python.py"
-
-[tasks."lint:dprint"]
-description = "dprint による Swift / Python 以外のファイルのフォーマット検査"
-run = "dprint check"
-
-[tasks."format:swift"]
-description = "Swift ソースコードの自動フォーマット"
-run = "python3 scripts/format-swift.py"
-
-[tasks."format:python"]
-description = "Python の安全な自動修正 & フォーマット（ruff）"
-run = "python3 scripts/format-python.py"
-
-[tasks."format:dprint"]
-description = "dprint による Swift / Python 以外のファイルの自動フォーマット"
-run = "dprint fmt"
-
-[tasks.format]
-description = "Swift・Python・その他ファイルを一括で自動フォーマット"
-depends = ["format:swift", "format:python", "format:dprint"]
-
-[tasks."test:scripts"]
-description = "Python 開発スクリプトの単体テストを実行"
-run = "PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/tests -t scripts/tests -v"
-
-[tasks.build]
-description = "SwiftPM ビルドを実行"
-run = "swift build"
-
-[tasks."build:app"]
-description = ".app バンドルを生成（debug / release）"
-run = "python3 scripts/build-app.py"
-
-[tasks.test]
-description = "Swift 単体テストを実行"
-run = "python3 scripts/run-tests.py"
-
-[tasks."test:asan"]
-description = "ASan + C UBSan を有効にして Swift 単体テストを実行"
-run = "python3 scripts/run-tests.py --sanitizer asan"
-
-[tasks."test:tsan"]
-description = "TSan を有効にして Swift 単体テストを実行"
-run = "python3 scripts/run-tests.py --sanitizer tsan"
-
-[tasks.coverage]
-description = "Swift 単体テストのカバレッジ計測・集計および閾値検証"
-run = "python3 scripts/run-coverage.py"
-
-[tasks."coverage:scripts"]
-description = "Python 開発スクリプトのカバレッジ計測・集計および閾値検証"
-run = "PYTHONDONTWRITEBYTECODE=1 python3 scripts/run-script-coverage.py"
-
-[tasks."generate:icons"]
-description = "AppIcon.icon から README 用 PNG と互換 AppIcon.icns を再生成"
-run = "python3 scripts/generate-icons.py"
-
-[tasks."generate:screenshots"]
-description = "README 用スクリーンショットを再生成"
-run = "python3 scripts/generate-screenshots.py"
-
-[tasks."generate:ui-catalog"]
-description = "状態網羅 UI ビジュアルカタログ（14 シーン × Light / Dark PNG + 比較 HTML）を生成"
-run = "python3 scripts/generate-ui-catalog.py"
-
-[tasks.check]
-description = "ローカル静的検証・スクリプトテストを一括実行"
-depends = [
-  "check:compliance",
-  "check:arch",
-  "check:tests",
-  "check:lang",
-  "check:formal",
-  "lint:actions",
-  "lint:shell",
-  "lint:swift",
-  "lint:python",
-  "lint:dprint",
-  "test:scripts",
-]

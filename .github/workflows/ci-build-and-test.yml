@@ -5,6 +5,7 @@ on:
     branches:
       - main
   pull_request:
+  workflow_dispatch:
 
 permissions: {}
 
@@ -32,11 +33,11 @@ jobs:
       - name: Setup mise (python & quint)
         uses: $/.github/actions/setup-mise
         with:
-          install_args: python github:quint-co/quint
+          install_args: python quint
 
       - name: Inspect Swift version
         id: swift-version
-        run: python3 scripts/ci-helpers.py swift-version-hash
+        run: mise run --skip-tools ci:swift-version-hash
 
       - name: Verify architecture against SwiftPM manifest
         run: mise run --skip-tools check:arch --dump-package
@@ -48,7 +49,7 @@ jobs:
         uses: actions/cache@v6.1.0
         with:
           path: .build
-          key: ${{ runner.os }}-${{ runner.arch }}-swiftpm-v2-${{ steps.swift-version.outputs.hash }}-${{ hashFiles('Package.swift', 'Package.resolved', 'scripts/run-tests.py') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-swiftpm-v2-${{ steps.swift-version.outputs.hash }}-${{ hashFiles('Package.swift', 'Package.resolved', 'mise-tasks/_lib/swift_test_runner.py') }}
           restore-keys: |
             ${{ runner.os }}-${{ runner.arch }}-swiftpm-v2-${{ steps.swift-version.outputs.hash }}-
             ${{ runner.os }}-${{ runner.arch }}-swiftpm-${{ steps.swift-version.outputs.hash }}-
@@ -57,16 +58,16 @@ jobs:
         run: mise run --skip-tools coverage
 
       - name: Replay Quint ITF traces against Swift implementation
-        run: mise run --skip-tools test:formal-traces -- --skip-build --replay-iterations 5
+        run: mise run --skip-tools test:formal-traces --skip-build --replay-iterations 5
 
       - name: Verify release .app bundle build
-        run: mise run --skip-tools build:app release
+        run: mise run --skip-tools build --configuration release
 
       - name: Verify real-time audio thread safety
-        run: mise run --skip-tools check:realtime -- --no-build
+        run: mise run --skip-tools check:realtime --no-build
 
       - name: Run tests with ASan + C UBSan
-        run: mise run --skip-tools test:asan
+        run: mise run --skip-tools test --sanitizer asan
 
       - name: Run tests with TSan
-        run: mise run --skip-tools test:tsan
+        run: mise run --skip-tools test --sanitizer tsan

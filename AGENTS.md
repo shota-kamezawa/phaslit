@@ -32,11 +32,11 @@
 
 - **追記ではなく置換（Replace, don't append）**: 設計・規約ドキュメントの更新時は古い記述を置き換え、重複説明や暫定メモを積み上げない。
 - **変更経緯を書かない**: 時系列の変更履歴はドキュメントへ残さず、Git 履歴・Issue / PR・GitHub Releases へ委ねる。
-- **2 軸バジェットの遵守**: `mise run check:arch` が検証する上限（`AGENTS.md`: 100 行 / 4,500 文字、`docs/architecture.md`: 200 行 / 8,000 文字、文字数は HTML コメント・Mermaid 図を除く）を超過させない。
+- **2 軸バジェットの遵守**: `AGENTS.md` と `docs/architecture.md` は `mise run check:arch` が検証する行数・本文文字数（HTML コメント・Mermaid 図を除く）の上限を超過させない。
 
 ## 6. テスト品質ガードレール
 
-`mise run check:tests`（`scripts/check-test-quality.py`）で以下を機械検証する（`Tests/` 配下が対象）。
+`mise run check:tests` で以下を機械検証する（`Tests/` 配下が対象）。
 
 - **形骸化テストの禁止**: アサーション（`#expect` / `#require` / `Issue.record`）を持たない `@Test`、`#expect(true)` / `#expect(false)`（失敗経路は `Issue.record`）、および埋め込み値・差異検証を伴わない `errorDescription?.isEmpty == false` 単独チェックを追加しない。
 - **対象モジュール・実行条件の明示**: `@Test` を含むファイルは対応する本番モジュールを `import` し、`ProcessInfo.processInfo.environment[...]` を参照するテストは `.enabled(if:)` / `.disabled(if:)` で通常テストから分離する。
@@ -49,26 +49,26 @@
 
 ## 8. 言語方針
 
-`mise run check:lang`（`scripts/check-language-policy.py`）で英語原則領域への日本語混入を機械検証する（区分表の詳細は [`docs/development.md`](docs/development.md)）。
+`mise run check:lang` で英語原則領域への日本語混入を機械検証する（区分表の詳細は [`docs/development.md`](docs/development.md)）。
 
-- **日本語**: Markdown ドキュメント、Quint 仕様コメント（`specs/quint/*.qnt`）、macOS アプリのユーザー向け UI 文言・`LocalizedError`、GitHub 向け自動生成本文（`scripts/release.py`・`scripts/ci-helpers.py` の純粋関数）。
-- **英語**: `Sources/`・`Tests/`・`scripts/` のコメント・Doc コメント・docstring・`# noqa` 理由・`@Test("...")` / `@Suite("...")` 表示名、`PhaslitBenchmark`（`phaslit-analyze`）のエラー文・ヘルプ・出力、`scripts/*.py` の CLI 出力・例外・違反メッセージ（バッククォート内のアプリ UI 文言引用は許容）。
+- **日本語**: Markdown ドキュメント、Quint 仕様コメント（`specs/quint/*.qnt`）、macOS アプリのユーザー向け UI 文言・`LocalizedError`、GitHub 向け自動生成本文（リリースノート・依存更新 PR 本文）。
+- **英語**: `Sources/`・`Tests/`・`mise-tasks/` のコメント（`# MISE` / `# USAGE` 含む）・Doc コメント・docstring・`# noqa` 理由・`@Test("...")` / `@Suite("...")` 表示名、`PhaslitBenchmark`（`phaslit-analyze`）のエラー文・ヘルプ・出力、`mise-tasks/`（`_tests/` 除く）の CLI 出力・例外・違反メッセージ（バッククォート内のアプリ UI 文言引用は許容）。
 
 ## 9. ローカル検証コマンド
 
-変更後は以下で規約・品質チェックを確認してください（`lefthook` の `pre-commit` / `pre-push` および CI の `lint-and-security` / `build-and-test` でも検証されます）。ここには日常検証コマンドのみ記載します（スポット・CI 向けの重い検証は [`docs/development.md`](docs/development.md) を参照）。
+変更後は以下で規約・品質チェックを確認してください。ここには日常検証コマンドのみ記載します（スポット・CI 向けの重い検証は [`docs/development.md`](docs/development.md) を参照）。
 
 ```bash
-# 静的検証・スクリプトテストの一括実行（compliance / arch / tests / lang / formal / actions / shell / swift / python / dprint / scripts）
+# 静的検証・タスクテストの一括実行（compliance / arch / tests / lang / formal / actions / shell / swift / python / dprint / tasks）
 mise run check
 
 # 単体テスト（カバレッジ計測・閾値検証付きで確認する場合は mise run coverage）
 mise run test
 
-# 個別実行の例（全タスク一覧は mise tasks ls）
+# 個別実行の例（全タスク一覧は mise tasks ls、オプションは mise run <task> --help）
 mise run check:realtime
-mise run test:asan
-mise run test:tsan
+mise run test --sanitizer asan
+mise run test --sanitizer tsan
 mise run check:formal
 mise run test:formal-traces
 mise run check:arch --dump-package
