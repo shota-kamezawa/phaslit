@@ -4,6 +4,7 @@ import PhaslitApplication
 import PhaslitCoreAudioHAL
 import PhaslitDSP
 import PhaslitFilePlayback
+import PhaslitInputMonitor
 import PhaslitLiveCapture
 import SwiftUI
 import Testing
@@ -93,6 +94,30 @@ struct ReadmeScreenshotGeneratorTests {
         let liveBackend = OffscreenMockLiveBackend()
         let fileBackend = OffscreenMockFileBackend()
 
+        let builtInSpeakers = OffscreenTestFixtures.builtInSpeakers
+        let studioHeadphones = OffscreenTestFixtures.studioHeadphones
+        let outputCatalog = OffscreenMockOutputDeviceCatalog(
+            devices: [builtInSpeakers, studioHeadphones],
+            defaultDevice: builtInSpeakers
+        )
+        let monitorEngine = InputMonitorAudioEngine(
+            backend: OffscreenMockMonitorBackend(outputDevice: builtInSpeakers),
+            permissionChecker: OffscreenMockMicPermissionChecker(status: .authorized),
+            deviceCatalog: OffscreenMockInputDeviceCatalog(
+                devices: [OffscreenTestFixtures.usbInterfaceInput, OffscreenTestFixtures.builtInMic],
+                defaultDevice: OffscreenTestFixtures.usbInterfaceInput
+            ),
+            reconfigurationDebounceInterval: 0,
+            reconfigurationRetryDelay: 0
+        )
+        let inputMonitor = InputMonitorViewModel(
+            engine: monitorEngine,
+            deviceObserverFactory: NoOpAudioInputDeviceObserverFactory(),
+            outputDeviceProvider: { builtInSpeakers }
+        )
+        inputMonitor.refreshInputDevices()
+        inputMonitor.selectInputDevice(uid: OffscreenTestFixtures.usbInterfaceInput.uid)
+
         let viewModel = PhaslitViewModel(
             engine: ProcessTapAudioEngine(backend: liveBackend),
             fileEngine: AudioFilePlaybackEngine(backend: fileBackend),
@@ -102,7 +127,9 @@ struct ReadmeScreenshotGeneratorTests {
             restorePersistedParameters: false,
             processFetcher: { OffscreenTestFixtures.sampleProcesses },
             observerStarter: { _ in {} },
-            permissionChecker: OffscreenMockPermissionChecker()
+            permissionChecker: OffscreenMockPermissionChecker(),
+            outputDeviceCatalog: outputCatalog,
+            inputMonitor: inputMonitor
         )
         defer {
             viewModel.shutdown()
@@ -152,13 +179,11 @@ struct ReadmeScreenshotGeneratorTests {
             viewModel.selectInputMode(.liveCapture)
             viewModel.selectSource(optionID: viewModel.systemAudioSourceOption.id)
             _ = viewModel.applyPreset(id: "builtin.vocal-isolate")
-            viewModel.isFrequencyFilterExpanded = true
             viewModel.start()
 
         case .filePlayback:
             viewModel.selectInputMode(.filePlayback)
             _ = viewModel.applyPreset(id: "builtin.left-guitar")
-            viewModel.isFrequencyFilterExpanded = false
             viewModel.loadAudioFile(at: URL(fileURLWithPath: "/tmp/Demo_Session_Mix_48kHz.wav"))
             viewModel.playFile()
             viewModel.seekFile(to: 58.0)
