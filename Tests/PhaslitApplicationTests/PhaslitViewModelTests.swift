@@ -1829,6 +1829,103 @@ struct PhaslitViewModelTests {
         #expect(restartedLiveBackend.dspConfiguration == .lowLatency)
         #expect(restartedFileBackend.dspConfiguration == .lowLatency)
     }
+
+    @Test("Transport toggle, live relative seek, and preset shortcut slots behave safely across states")
+    func transportToggleRelativeSeekAndPresetShortcutSlots() throws {
+        let liveBackend = MockAudioBackend()
+        let fileBackend = MockViewModelFileBackend()
+        let viewModel = PhaslitViewModel(
+            engine: ProcessTapAudioEngine(backend: liveBackend),
+            fileEngine: AudioFilePlaybackEngine(backend: fileBackend),
+            parameterStore: SpatialParameterStore(),
+            settingsStore: InMemorySettingsStore(),
+            restorePersistedParameters: false,
+            processFetcher: { [] },
+            observerStarter: { _ in {} }
+        )
+        defer { viewModel.shutdown() }
+
+        // togglePrimaryTransport in live capture mode starts and stops capture.
+        viewModel.selectInputMode(.liveCapture)
+        #expect(!viewModel.isActive)
+        #expect(viewModel.togglePrimaryTransport())
+        #expect(viewModel.isActive)
+        #expect(viewModel.togglePrimaryTransport())
+        #expect(!viewModel.isActive)
+
+        // File mode without a loaded file ignores transport toggle and relative seek.
+        viewModel.selectInputMode(.filePlayback)
+        #expect(!viewModel.togglePrimaryTransport())
+        let seekCountBeforeLoad = fileBackend.seekTargets.count
+        viewModel.seekFile(by: 5.0)
+        #expect(fileBackend.seekTargets.count == seekCountBeforeLoad)
+
+        // Loaded file (120s): transport toggles play/pause.
+        viewModel.loadAudioFile(at: URL(fileURLWithPath: "/tmp/shortcut-vm.wav"))
+        #expect(viewModel.togglePrimaryTransport())
+        #expect(viewModel.isFilePlaying)
+        #expect(viewModel.togglePrimaryTransport())
+        #expect(!viewModel.isFilePlaying)
+
+        // Relative seek uses live engine position rather than potentially stale polled currentTime.
+        fileBackend.setPosition(10.0)
+        viewModel.seekFile(to: 10.0)
+        fileBackend.setPosition(22.0)
+        viewModel.seekFile(by: 5.0)
+        #expect(abs((fileBackend.seekTargets.last ?? -1) - 27.0) < 1e-6)
+
+        // Clamps to [0, duration].
+        viewModel.seekFile(by: -100.0)
+        #expect(abs((fileBackend.seekTargets.last ?? -1) - 0.0) < 1e-6)
+        viewModel.seekFile(by: 500.0)
+        #expect(abs((fileBackend.seekTargets.last ?? -1) - 120.0) < 1e-6)
+
+        // Ignores non-finite deltas and active seek scrubbing.
+        let seekCountBeforeIgnored = fileBackend.seekTargets.count
+        viewModel.seekFile(by: .nan)
+        viewModel.seekFile(by: .infinity)
+        viewModel.beginSeeking()
+        viewModel.seekFile(by: 5.0)
+        #expect(fileBackend.seekTargets.count == seekCountBeforeIgnored)
+        viewModel.endSeeking(at: 15.0)
+        #expect(abs((fileBackend.seekTargets.last ?? -1) - 15.0) < 1e-6)
+
+        // shortcutPresets keeps built-in presets followed by user presets and caps at 9 items.
+        let builtIns = viewModel.builtInPresets
+        #expect(!builtIns.isEmpty)
+        for index in 1...6 {
+            _ = try viewModel.saveCurrentAsPreset(name: "User Slot \(index)")
+        }
+        let shortcutPresets = viewModel.shortcutPresets
+        #expect(viewModel.allPresets.count > 9)
+        #expect(shortcutPresets.count == 9)
+        #expect(shortcutPresets.first?.id == builtIns.first?.id)
+        #expect(shortcutPresets.last?.id == viewModel.allPresets[8].id)
+
+        // applyPreset(atShortcutSlot:) applies valid 1...9 slots and rejects out-of-range slots.
+        #expect(viewModel.applyPreset(atShortcutSlot: 1))
+        #expect(viewModel.selectedPresetID == shortcutPresets[0].id)
+        #expect(viewModel.applyPreset(atShortcutSlot: 9))
+        #expect(viewModel.selectedPresetID == shortcutPresets[8].id)
+        #expect(!viewModel.applyPreset(atShortcutSlot: 0))
+        #expect(!viewModel.applyPreset(atShortcutSlot: 10))
+        #expect(!viewModel.applyPreset(atShortcutSlot: -1))
+
+        // Unregistered slot returns false when total presets are fewer than 9.
+        let smallViewModel = PhaslitViewModel(
+            engine: ProcessTapAudioEngine(backend: MockAudioBackend()),
+            fileEngine: AudioFilePlaybackEngine(backend: MockViewModelFileBackend()),
+            parameterStore: SpatialParameterStore(),
+            settingsStore: InMemorySettingsStore(),
+            restorePersistedParameters: false,
+            processFetcher: { [] },
+            observerStarter: { _ in {} }
+        )
+        defer { smallViewModel.shutdown() }
+        let unregisteredSlot = smallViewModel.shortcutPresets.count + 1
+        #expect(unregisteredSlot <= 9)
+        #expect(!smallViewModel.applyPreset(atShortcutSlot: unregisteredSlot))
+    }
 }
 
 // MARK: - Test Doubles

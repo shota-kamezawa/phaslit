@@ -576,6 +576,23 @@ package final class PhaslitViewModel {
         bypass.toggle()
     }
 
+    /// Toggles the primary transport action for the active input mode
+    /// (live capture start/stop, or file playback play/pause when a file is loaded).
+    @discardableResult
+    package func togglePrimaryTransport() -> Bool {
+        switch inputMode {
+        case .liveCapture:
+            toggleCapture()
+            return true
+        case .filePlayback:
+            guard hasLoadedAudioFile else {
+                return false
+            }
+            toggleFilePlayback()
+            return true
+        }
+    }
+
     // MARK: - Output Device Selection & Observation
 
     package func startObservingOutputDevices() {

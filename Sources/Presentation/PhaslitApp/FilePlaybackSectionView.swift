@@ -82,6 +82,7 @@ struct FilePlaybackSectionView: View {
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+                    .help("音声ファイルを開く（⌘O）")
                 }
                 .frame(height: 30)
 
@@ -109,15 +110,6 @@ struct FilePlaybackSectionView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .frame(height: DesignTokens.Layout.sourceDockHeight)
-        .fileImporter(
-            isPresented: $uiState.isImporterPresented,
-            allowedContentTypes: [.audio],
-            allowsMultipleSelection: false
-        ) { result in
-            if case .success(let urls) = result, let url = urls.first {
-                viewModel.loadAudioFile(at: url)
-            }
-        }
     }
 
     // MARK: - File Info
@@ -182,6 +174,7 @@ struct FilePlaybackSectionView: View {
                 onEndSeeking: { viewModel.endSeeking(at: $0) },
                 onStepSeek: { viewModel.seekFile(to: $0) }
             )
+            .help("ドラッグしてシーク（← / →: ±5 秒、⇧← / ⇧→: ±15 秒、⌥← / ⌥→: ±1 秒）")
 
             Text(PhaslitViewModel.formatPlaybackTime(viewModel.playbackDuration))
                 .font(DesignTokens.Typography.numericCaption)
@@ -224,7 +217,6 @@ struct FilePlaybackSectionView: View {
                 .buttonStyle(.bordered)
                 .controlSize(.mini)
                 .disabled(viewModel.playbackRate <= PhaslitViewModel.playbackSpeedMinRate + 1e-4)
-                .keyboardShortcut("-", modifiers: .command)
                 .help("再生速度を 0.05x 下げる（⌘-）")
 
                 Text(viewModel.formattedPlaybackRate)
@@ -239,7 +231,6 @@ struct FilePlaybackSectionView: View {
                 .buttonStyle(.bordered)
                 .controlSize(.mini)
                 .disabled(viewModel.playbackRate >= PhaslitViewModel.playbackSpeedMaxRate - 1e-4)
-                .keyboardShortcut("=", modifiers: .command)
                 .help("再生速度を 0.05x 上げる（⌘=）")
 
                 Button("1.0x") {
@@ -248,7 +239,6 @@ struct FilePlaybackSectionView: View {
                 .buttonStyle(.bordered)
                 .controlSize(.mini)
                 .disabled(viewModel.isPlaybackRateDefault)
-                .keyboardShortcut("0", modifiers: .command)
                 .help("再生速度を 1.00x にリセット（⌘0）")
             }
 
@@ -313,15 +303,13 @@ struct FilePlaybackSectionView: View {
                 .buttonStyle(.bordered)
                 .controlSize(.mini)
                 .disabled(!viewModel.hasAnyLoopPoint)
-                .keyboardShortcut("l", modifiers: [.command, .shift])
                 .help("A-B 点をクリア（⇧⌘L）")
             }
 
             loopEndpointRow(
                 title: "A を設定",
                 point: viewModel.loopPointA,
-                shortcutKey: "[",
-                shortcutHelp: "現在の再生位置を A 点に設定（⌘[）",
+                shortcutHelp: "現在の再生位置を A 点に設定（⌘[ / I）",
                 hasFile: hasFile,
                 onSet: { viewModel.setLoopPointA() },
                 onJump: { viewModel.jumpToLoopPointA() },
@@ -331,8 +319,7 @@ struct FilePlaybackSectionView: View {
             loopEndpointRow(
                 title: "B を設定",
                 point: viewModel.loopPointB,
-                shortcutKey: "]",
-                shortcutHelp: "現在の再生位置を B 点に設定（⌘]）",
+                shortcutHelp: "現在の再生位置を B 点に設定（⌘] / O）",
                 hasFile: hasFile,
                 onSet: { viewModel.setLoopPointB() },
                 onJump: nil,
@@ -353,8 +340,7 @@ struct FilePlaybackSectionView: View {
             .tint(DesignTokens.Status.warning)
             .controlSize(.mini)
             .disabled(!viewModel.canToggleLoop)
-            .keyboardShortcut("l", modifiers: .command)
-            .help("A-B ループをオフにする（⌘L）")
+            .help("A-B ループをオフにする（⌘L / L）")
         } else {
             Button {
                 viewModel.toggleLoopEnabled()
@@ -364,15 +350,13 @@ struct FilePlaybackSectionView: View {
             .buttonStyle(.bordered)
             .controlSize(.mini)
             .disabled(!viewModel.canToggleLoop)
-            .keyboardShortcut("l", modifiers: .command)
-            .help("A-B ループをオンにする（⌘L）")
+            .help("A-B ループをオンにする（⌘L / L）")
         }
     }
 
     private func loopEndpointRow(
         title: String,
         point: TimeInterval?,
-        shortcutKey: KeyEquivalent,
         shortcutHelp: String,
         hasFile: Bool,
         onSet: @escaping () -> Void,
@@ -384,7 +368,6 @@ struct FilePlaybackSectionView: View {
                 .buttonStyle(.bordered)
                 .controlSize(.mini)
                 .disabled(!hasFile)
-                .keyboardShortcut(shortcutKey, modifiers: .command)
                 .help(shortcutHelp)
 
             if let point {

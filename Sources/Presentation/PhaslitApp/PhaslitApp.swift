@@ -31,11 +31,12 @@ struct PhaslitApp: App {
         )
         .windowResizability(.contentMinSize)
         .commands {
-            CommandGroup(replacing: .appInfo) {
-                Button("About Phaslit") {
-                    AboutPanelConfiguration.showStandardAboutPanel()
+            PhaslitAppCommands(
+                viewModel: appDelegate.viewModel,
+                onOpenAudioFile: {
+                    appDelegate.presentAudioFileImporter()
                 }
-            }
+            )
         }
 
         Settings {
@@ -165,6 +166,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func openSettingsWindow(using opener: @MainActor () -> Void) {
         activateApplication()
         opener()
+    }
+
+    /// Presents the audio file importer in the main window (revealing and deminiaturizing it first).
+    func presentAudioFileImporter() {
+        openMainWindow()
+        viewModel.filePlaybackUIState.isImporterPresented = true
     }
 
     func quitApplication() {

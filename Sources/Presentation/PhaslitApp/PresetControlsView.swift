@@ -44,6 +44,7 @@ struct PresetBarView: View {
             .labelsHidden()
             .pickerStyle(.menu)
             .frame(maxWidth: .infinity)
+            .help("プリセットを切り替え（⌘1〜⌘9）")
 
             Button {
                 uiState.presentSaveNew()

@@ -106,6 +106,27 @@ struct AppDelegateTests {
         }
         #expect(settingsOpenCalls == 1)
         #expect(recorder.delegateActivateCount == activateCountBeforeSettings + 1)
+
+        // Presenting audio file importer opens main window when closed and keeps live mode until a file is chosen.
+        #expect(!delegate.lifecycleController.isMainWindowOpen)
+        #expect(delegate.viewModel.inputMode == .liveCapture)
+        let openerCallsBeforeImport = registeredOpenerCalls
+        delegate.presentAudioFileImporter()
+        #expect(registeredOpenerCalls == openerCallsBeforeImport + 1)
+        #expect(delegate.viewModel.filePlaybackUIState.isImporterPresented)
+        #expect(delegate.viewModel.inputMode == .liveCapture)
+
+        // When the main window is attached and miniaturized, presenting the importer deminiaturizes and orders it front.
+        delegate.viewModel.filePlaybackUIState.isImporterPresented = false
+        delegate.handleMainWindowAttached(windowA)
+        windowA.stubIsMiniaturized = true
+        let deminiaturizeBeforeImport = windowA.deminiaturizeCount
+        let orderFrontBeforeImport = windowA.makeKeyAndOrderFrontCount
+        delegate.presentAudioFileImporter()
+        #expect(windowA.deminiaturizeCount == deminiaturizeBeforeImport + 1)
+        #expect(windowA.makeKeyAndOrderFrontCount > orderFrontBeforeImport)
+        #expect(delegate.viewModel.filePlaybackUIState.isImporterPresented)
+        #expect(delegate.viewModel.inputMode == .liveCapture)
     }
 
     @Test("Delegates NSApplicationDelegate hooks and handles system power-off notification and cleanup")
