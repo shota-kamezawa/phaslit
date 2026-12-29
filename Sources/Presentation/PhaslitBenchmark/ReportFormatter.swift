@@ -39,6 +39,7 @@ enum ReportFormatter {
             latencyMs
         )
         lines.append("STFT:        \(stftText)")
+        lines.append("Axis:        \(formatAxisLabel(report.axis))")
         lines.append("")
 
         lines.append("--- Input Metrics ---")
@@ -99,9 +100,10 @@ enum ReportFormatter {
         let grid = dist.gridConfiguration
         let midLow = Int(dist.midBandRangeHz.lowerBound.rounded())
         let midHigh = Int(dist.midBandRangeHz.upperBound.rounded())
+        let axisColumnUnit = report.axis == .motion ? "motion cols" : "pan cols"
         lines.append(
-            "Grid: \(grid.panColumns) pan cols x \(grid.frequencyBands) log-freq bands"
-                + " | Hops: \(dist.analyzedHopCount) | Mid Band: \(midLow)-\(midHigh) Hz"
+            "Grid: \(grid.panColumns) \(axisColumnUnit) x \(grid.frequencyBands) log-freq bands"
+                + " | Axis: \(report.axis.rawValue) | Hops: \(dist.analyzedHopCount) | Mid Band: \(midLow)-\(midHigh) Hz"
         )
 
         if dist.panPositions.count >= 5 {
@@ -110,29 +112,56 @@ enum ReportFormatter {
             let centerCol = lastCol / 2
             let midRightCol = (lastCol * 3) / 4
 
-            let keyFull = String(
-                format: "Key Pan (Full):  L(-1.0)=%.3f | ML(-0.5)=%.3f | C(0.0)=%.3f | MR(+0.5)=%.3f | R(+1.0)=%.3f",
-                dist.fullBandColumnMeans[0],
-                dist.fullBandColumnMeans[midLeftCol],
-                dist.fullBandColumnMeans[centerCol],
-                dist.fullBandColumnMeans[midRightCol],
-                dist.fullBandColumnMeans[lastCol]
-            )
-            let keyMid = String(
-                format: "Key Pan (Mid):   L(-1.0)=%.3f | ML(-0.5)=%.3f | C(0.0)=%.3f | MR(+0.5)=%.3f | R(+1.0)=%.3f",
-                dist.midBandColumnMeans[0],
-                dist.midBandColumnMeans[midLeftCol],
-                dist.midBandColumnMeans[centerCol],
-                dist.midBandColumnMeans[midRightCol],
-                dist.midBandColumnMeans[lastCol]
-            )
+            let keyFull: String
+            let keyMid: String
+            switch report.axis {
+            case .space:
+                keyFull = String(
+                    format:
+                        "Key Pan (Full):  L(-1.0)=%.3f | ML(-0.5)=%.3f | C(0.0)=%.3f | MR(+0.5)=%.3f | R(+1.0)=%.3f",
+                    dist.fullBandColumnMeans[0],
+                    dist.fullBandColumnMeans[midLeftCol],
+                    dist.fullBandColumnMeans[centerCol],
+                    dist.fullBandColumnMeans[midRightCol],
+                    dist.fullBandColumnMeans[lastCol]
+                )
+                keyMid = String(
+                    format:
+                        "Key Pan (Mid):   L(-1.0)=%.3f | ML(-0.5)=%.3f | C(0.0)=%.3f | MR(+0.5)=%.3f | R(+1.0)=%.3f",
+                    dist.midBandColumnMeans[0],
+                    dist.midBandColumnMeans[midLeftCol],
+                    dist.midBandColumnMeans[centerCol],
+                    dist.midBandColumnMeans[midRightCol],
+                    dist.midBandColumnMeans[lastCol]
+                )
+            case .motion:
+                keyFull = String(
+                    format:
+                        "Key Motion (Full): Steady(-1.0)=%.3f | Low(-0.5)=%.3f | Neutral(0.0)=%.3f | High(+0.5)=%.3f | Lead(+1.0)=%.3f",
+                    dist.fullBandColumnMeans[0],
+                    dist.fullBandColumnMeans[midLeftCol],
+                    dist.fullBandColumnMeans[centerCol],
+                    dist.fullBandColumnMeans[midRightCol],
+                    dist.fullBandColumnMeans[lastCol]
+                )
+                keyMid = String(
+                    format:
+                        "Key Motion (Mid):  Steady(-1.0)=%.3f | Low(-0.5)=%.3f | Neutral(0.0)=%.3f | High(+0.5)=%.3f | Lead(+1.0)=%.3f",
+                    dist.midBandColumnMeans[0],
+                    dist.midBandColumnMeans[midLeftCol],
+                    dist.midBandColumnMeans[centerCol],
+                    dist.midBandColumnMeans[midRightCol],
+                    dist.midBandColumnMeans[lastCol]
+                )
+            }
             lines.append(keyFull)
             lines.append(keyMid)
         }
 
+        let axisColHeader = report.axis == .motion ? "Motion" : "Pan"
         let mapHeader =
             padLeft("Col", to: 3)
-            + " " + padLeft("Pan", to: 6)
+            + " " + padLeft(axisColHeader, to: 6)
             + " " + padLeft("Full", to: 6)
             + " " + padLeft("Mid", to: 6)
             + "  Mid Distribution"
@@ -159,10 +188,20 @@ enum ReportFormatter {
 
     // MARK: - Formatting Helpers
 
+    private static func formatAxisLabel(_ axis: SpatialSlitAxis) -> String {
+        switch axis {
+        case .space:
+            return "space (stereo pan)"
+        case .motion:
+            return "motion (temporal contrast)"
+        }
+    }
+
     private static func formatParameterSummary(_ params: SpatialParameters) -> String {
         let modeTag = params.mode == .isolate ? "iso" : "cut"
+        let positionPrefix = params.axis == .motion ? "m" : "p"
         var parts = [
-            String(format: "p=%+.2f", params.pan),
+            String(format: "\(positionPrefix)=%+.2f", params.pan),
             String(format: "w=%.2f", params.width),
             modeTag,
         ]

@@ -30,7 +30,8 @@ struct PhaslitAnalyzeCommand {
             let audio = try AudioFileLoader.load(path: options.inputPath, section: options.section)
             let report = try OfflineDSPAnalyzer.analyze(
                 audio: audio,
-                configuration: options.dspConfiguration
+                configuration: options.dspConfiguration,
+                axis: options.axis
             )
             stdout(ReportFormatter.format(report))
             return 0

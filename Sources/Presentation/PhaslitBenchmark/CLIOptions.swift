@@ -54,6 +54,7 @@ enum CLIParseError: Error, Equatable, LocalizedError, Sendable {
     case invalidHopSize(String)
     case incompatibleDSPConfiguration(fftSize: Int, hopSize: Int)
     case invalidSection(String)
+    case invalidAxis(String)
 
     var errorDescription: String? {
         switch self {
@@ -74,6 +75,8 @@ enum CLIParseError: Error, Equatable, LocalizedError, Sendable {
                 + "hopSize must be a divisor of fftSize/2 or less."
         case .invalidSection(let value):
             return "Invalid --section (\(value)). Use <start>-<end> seconds format (e.g. 10-40, 12.5-30.0, 15-, -20)."
+        case .invalidAxis(let value):
+            return "Invalid --axis (\(value)). Specify either 'space' or 'motion'."
         }
     }
 }
@@ -84,6 +87,7 @@ struct CLIOptions: Equatable, Sendable {
     let fftSize: Int
     let hopSize: Int
     let section: SectionRange?
+    let axis: SpatialSlitAxis
     let showHelp: Bool
 
     var dspConfiguration: DSPConfiguration {
@@ -98,6 +102,7 @@ struct CLIOptions: Equatable, Sendable {
           --fft-size <N>           STFT FFT size (power of two >= 4; default: 2048)
           --hop-size <N>           STFT hop size (divisor of fftSize, <= fftSize/2; default: fftSize/4)
           --section <START>-<END>  Analyze only a time range in seconds (e.g. 10-40, 12.5-30.0, 15-, -20)
+          --axis <space|motion>    Separation axis: space (stereo pan) or motion (temporal contrast; default: space)
           -h, --help               Show this help message
 
         Notes:
@@ -111,6 +116,7 @@ struct CLIOptions: Equatable, Sendable {
         var fftSize = DSPConfiguration.defaultFFTSize
         var explicitHopSize: Int?
         var section: SectionRange?
+        var axis: SpatialSlitAxis = .space
         var showHelp = false
         var treatRemainingAsPositional = false
 
@@ -160,6 +166,14 @@ struct CLIOptions: Equatable, Sendable {
                 throw CLIParseError.missingOptionValue("--section")
             }
 
+            if let value = extractOptionValue(flag: "--axis", from: arguments, index: &index) {
+                axis = try parseAxis(value)
+                continue
+            }
+            if arg == "--axis" {
+                throw CLIParseError.missingOptionValue("--axis")
+            }
+
             if arg.hasPrefix("-") && arg != "-" {
                 throw CLIParseError.unknownOption(arg)
             }
@@ -180,6 +194,7 @@ struct CLIOptions: Equatable, Sendable {
                 fftSize: fftSize,
                 hopSize: resolvedHopSize,
                 section: section,
+                axis: axis,
                 showHelp: true
             )
         }
@@ -193,6 +208,7 @@ struct CLIOptions: Equatable, Sendable {
             fftSize: fftSize,
             hopSize: resolvedHopSize,
             section: section,
+            axis: axis,
             showHelp: false
         )
     }
@@ -232,6 +248,13 @@ struct CLIOptions: Equatable, Sendable {
     private static func parseHopSize(_ rawValue: String) throws -> Int {
         guard let parsed = Int(rawValue), parsed > 0 else {
             throw CLIParseError.invalidHopSize(rawValue)
+        }
+        return parsed
+    }
+
+    private static func parseAxis(_ rawValue: String) throws -> SpatialSlitAxis {
+        guard let parsed = SpatialSlitAxis(rawValue: rawValue) else {
+            throw CLIParseError.invalidAxis(rawValue)
         }
         return parsed
     }

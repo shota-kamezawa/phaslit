@@ -122,6 +122,139 @@ struct AnalysisScenario: Equatable, Sendable {
             activeBandHz: 40.0...250.0
         ),
     ]
+
+    /// Default benchmark scenarios evaluated along the Motion axis (`-1.0` steady backing to `+1.0` moving lead).
+    static let defaultMotionScenarios: [AnalysisScenario] = [
+        AnalysisScenario(
+            name: "Steady Isolate",
+            parameters: SpatialParameters(
+                pan: -1.0,
+                width: SpatialParameters.defaultWidth,
+                mode: .isolate,
+                axis: .motion,
+                depth: 1.0,
+                monoMonitor: false,
+                bypass: false,
+                hpfEnabled: false,
+                hpfFrequencyHz: SpatialParameters.defaultHPFFrequencyHz,
+                lpfEnabled: false,
+                lpfFrequencyHz: SpatialParameters.defaultLPFFrequencyHz
+            ),
+            activeBandHz: 200.0...4_500.0
+        ),
+        AnalysisScenario(
+            name: "Lead Isolate",
+            parameters: SpatialParameters(
+                pan: 1.0,
+                width: SpatialParameters.defaultWidth,
+                mode: .isolate,
+                axis: .motion,
+                depth: 1.0,
+                monoMonitor: false,
+                bypass: false,
+                hpfEnabled: false,
+                hpfFrequencyHz: SpatialParameters.defaultHPFFrequencyHz,
+                lpfEnabled: false,
+                lpfFrequencyHz: SpatialParameters.defaultLPFFrequencyHz
+            ),
+            activeBandHz: 200.0...4_500.0
+        ),
+        AnalysisScenario(
+            name: "Backing Focus",
+            parameters: SpatialParameters(
+                pan: -0.75,
+                width: 0.60,
+                mode: .isolate,
+                axis: .motion,
+                depth: 1.0,
+                monoMonitor: false,
+                bypass: false,
+                hpfEnabled: true,
+                hpfFrequencyHz: 100.0,
+                lpfEnabled: false,
+                lpfFrequencyHz: SpatialParameters.defaultLPFFrequencyHz
+            ),
+            activeBandHz: 200.0...4_500.0
+        ),
+        AnalysisScenario(
+            name: "Riff Focus",
+            parameters: SpatialParameters(
+                pan: 0.75,
+                width: 0.60,
+                mode: .isolate,
+                axis: .motion,
+                depth: 1.0,
+                monoMonitor: false,
+                bypass: false,
+                hpfEnabled: true,
+                hpfFrequencyHz: 100.0,
+                lpfEnabled: false,
+                lpfFrequencyHz: SpatialParameters.defaultLPFFrequencyHz
+            ),
+            activeBandHz: 200.0...4_500.0
+        ),
+        AnalysisScenario(
+            name: "Neutral Isolate",
+            parameters: SpatialParameters(
+                pan: 0.0,
+                width: 0.35,
+                mode: .isolate,
+                axis: .motion,
+                depth: 1.0,
+                monoMonitor: false,
+                bypass: false,
+                hpfEnabled: true,
+                hpfFrequencyHz: 150.0,
+                lpfEnabled: false,
+                lpfFrequencyHz: SpatialParameters.defaultLPFFrequencyHz
+            ),
+            activeBandHz: 200.0...4_500.0
+        ),
+        AnalysisScenario(
+            name: "Lead Cut",
+            parameters: SpatialParameters(
+                pan: 0.75,
+                width: 0.50,
+                mode: .cut,
+                axis: .motion,
+                depth: 1.0,
+                monoMonitor: false,
+                bypass: false,
+                hpfEnabled: true,
+                hpfFrequencyHz: 150.0,
+                lpfEnabled: false,
+                lpfFrequencyHz: SpatialParameters.defaultLPFFrequencyHz
+            ),
+            activeBandHz: 200.0...4_500.0
+        ),
+        AnalysisScenario(
+            name: "Bass Focus",
+            parameters: SpatialParameters(
+                pan: 0.0,
+                width: 0.45,
+                mode: .isolate,
+                axis: .motion,
+                depth: 1.0,
+                monoMonitor: true,
+                bypass: false,
+                hpfEnabled: false,
+                hpfFrequencyHz: SpatialParameters.defaultHPFFrequencyHz,
+                lpfEnabled: true,
+                lpfFrequencyHz: 250.0
+            ),
+            activeBandHz: 40.0...250.0
+        ),
+    ]
+
+    /// Returns the default benchmark scenarios for the given separation `axis`.
+    static func defaultScenarios(for axis: SpatialSlitAxis) -> [AnalysisScenario] {
+        switch axis {
+        case .space:
+            return defaultScenarios
+        case .motion:
+            return defaultMotionScenarios
+        }
+    }
 }
 
 /// Summary statistics of the unprocessed input stereo signal.
@@ -173,6 +306,7 @@ struct AnalysisReport: Equatable, Sendable {
     let sectionEndSeconds: Double
     let analyzedFrameCount: Int
     let dspConfiguration: DSPConfiguration
+    let axis: SpatialSlitAxis
     let inputMetrics: InputSignalMetrics
     let scenarioResults: [ScenarioMetrics]
     let spectrumDistribution: SpectrumDistributionMetrics
@@ -195,7 +329,8 @@ enum OfflineDSPAnalyzer {
     static func analyze(
         audio: LoadedStereoAudio,
         configuration: DSPConfiguration = DSPConfiguration(),
-        scenarios: [AnalysisScenario] = AnalysisScenario.defaultScenarios
+        axis: SpatialSlitAxis = .space,
+        scenarios: [AnalysisScenario]? = nil
     ) throws -> AnalysisReport {
         let frameCount = audio.frameCount
         guard frameCount > 0 else {
@@ -220,9 +355,19 @@ enum OfflineDSPAnalyzer {
         let estimatedHops = frameCount / max(1, configuration.hopSize)
         let warmupHops = min(maxWarmupHops, max(0, estimatedHops / 5))
 
+        let resolvedScenarios = (scenarios ?? AnalysisScenario.defaultScenarios(for: axis)).map { scenario in
+            var params = scenario.parameters
+            params.axis = axis
+            return AnalysisScenario(
+                name: scenario.name,
+                parameters: params,
+                activeBandHz: scenario.activeBandHz
+            )
+        }
+
         var scenarioResults: [ScenarioMetrics] = []
-        scenarioResults.reserveCapacity(scenarios.count)
-        for scenario in scenarios {
+        scenarioResults.reserveCapacity(resolvedScenarios.count)
+        for scenario in resolvedScenarios {
             let result = try analyzeScenario(
                 scenario,
                 audio: audio,
@@ -236,6 +381,7 @@ enum OfflineDSPAnalyzer {
         let spectrumDistribution = try analyzeSpectrumDistribution(
             audio: audio,
             configuration: configuration,
+            axis: axis,
             warmupHops: warmupHops
         )
 
@@ -250,6 +396,7 @@ enum OfflineDSPAnalyzer {
             sectionEndSeconds: audio.sectionEndSeconds,
             analyzedFrameCount: frameCount,
             dspConfiguration: configuration,
+            axis: axis,
             inputMetrics: inputMetrics,
             scenarioResults: scenarioResults,
             spectrumDistribution: spectrumDistribution
@@ -434,6 +581,7 @@ enum OfflineDSPAnalyzer {
     private static func analyzeSpectrumDistribution(
         audio: LoadedStereoAudio,
         configuration: DSPConfiguration,
+        axis: SpatialSlitAxis,
         warmupHops: Int
     ) throws -> SpectrumDistributionMetrics {
         let gridConfig = SpatialSpectrumGridConfiguration()
@@ -444,6 +592,12 @@ enum OfflineDSPAnalyzer {
             fftSize: configuration.fftSize,
             sampleRate: audio.sampleRate,
             buffer: buffer
+        )
+        let processor = SpatialIsolationProcessor(
+            parameters: SpatialParameters(axis: axis, bypass: true),
+            smoothingFactor: 1.0,
+            spectrumAnalyzer: analyzer,
+            fftSize: configuration.fftSize
         )
         let pipeline = try StereoSTFTPipeline(
             configuration: configuration,
@@ -486,7 +640,7 @@ enum OfflineDSPAnalyzer {
                             outputRight: outRBase,
                             frameCount: frameCount
                         ) { spectrum in
-                            analyzer.analyze(spectrum)
+                            processor.processSpectrum(spectrum)
                             if buffer.readLatest(into: &snapshot), hopIndex >= warmupHops {
                                 for col in 0..<panColumns {
                                     var fullSum = 0.0

@@ -14,6 +14,7 @@ struct CLIOptionsTests {
         #expect(options.fftSize == DSPConfiguration.defaultFFTSize)
         #expect(options.hopSize == DSPConfiguration.defaultHopSize)
         #expect(options.section == nil)
+        #expect(options.axis == .space)
         #expect(!options.showHelp)
         #expect(options.dspConfiguration.supportsPerfectReconstruction)
     }
@@ -29,12 +30,13 @@ struct CLIOptionsTests {
         #expect(options4096.hopSize == 1024)
     }
 
-    @Test("Parses explicit --hop-size, --section variants, and -- positional delimiter")
+    @Test("Parses explicit --hop-size, --section variants, --axis, and -- positional delimiter")
     func parsesAllSupportedOptions() throws {
         let bounded = try CLIOptions.parse([
             "--fft-size", "2048",
             "--hop-size", "1024",
             "--section", "12.5-45.25",
+            "--axis", "motion",
             "--",
             "-leading-dash.wav",
         ])
@@ -42,12 +44,15 @@ struct CLIOptionsTests {
         #expect(bounded.fftSize == 2048)
         #expect(bounded.hopSize == 1024)
         #expect(bounded.section == SectionRange(startSeconds: 12.5, endSeconds: 45.25))
+        #expect(bounded.axis == .motion)
 
-        let openEnd = try CLIOptions.parse(["--section=15-", "clip.wav"])
+        let openEnd = try CLIOptions.parse(["--section=15-", "--axis=space", "clip.wav"])
         #expect(openEnd.section == SectionRange(startSeconds: 15.0, endSeconds: nil))
+        #expect(openEnd.axis == .space)
 
-        let openStart = try CLIOptions.parse(["--section=-20.5", "clip.wav"])
+        let openStart = try CLIOptions.parse(["--section=-20.5", "--axis=motion", "clip.wav"])
         #expect(openStart.section == SectionRange(startSeconds: 0.0, endSeconds: 20.5))
+        #expect(openStart.axis == .motion)
     }
 
     @Test("Supports --help and -h without requiring an input file path")
@@ -57,9 +62,11 @@ struct CLIOptionsTests {
 
         let longHelp = try CLIOptions.parse(["--help"])
         #expect(longHelp.showHelp)
+        #expect(CLIOptions.usageText.contains("--axis <space|motion>"))
+        #expect(CLIOptions.usageText.contains("default: space"))
     }
 
-    @Test("Rejects invalid arguments, incompatible STFT sizes, and malformed sections")
+    @Test("Rejects invalid arguments, incompatible STFT sizes, malformed sections, and invalid axes")
     func rejectsInvalidArguments() {
         #expect(throws: CLIParseError.missingInputPath) {
             _ = try CLIOptions.parse([])
@@ -78,6 +85,9 @@ struct CLIOptionsTests {
         }
         #expect(throws: CLIParseError.missingOptionValue("--section")) {
             _ = try CLIOptions.parse(["a.wav", "--section"])
+        }
+        #expect(throws: CLIParseError.missingOptionValue("--axis")) {
+            _ = try CLIOptions.parse(["a.wav", "--axis"])
         }
         #expect(throws: CLIParseError.invalidFFTSize("1500")) {
             _ = try CLIOptions.parse(["a.wav", "--fft-size", "1500"])
@@ -106,6 +116,15 @@ struct CLIOptionsTests {
         #expect(throws: CLIParseError.invalidSection("10")) {
             _ = try CLIOptions.parse(["a.wav", "--section", "10"])
         }
+        #expect(throws: CLIParseError.invalidAxis("foo")) {
+            _ = try CLIOptions.parse(["a.wav", "--axis", "foo"])
+        }
+        #expect(throws: CLIParseError.invalidAxis("MOTION")) {
+            _ = try CLIOptions.parse(["a.wav", "--axis=MOTION"])
+        }
+        #expect(throws: CLIParseError.invalidAxis("")) {
+            _ = try CLIOptions.parse(["a.wav", "--axis="])
+        }
     }
 
     @Test("Formats English error descriptions with embedded argument values")
@@ -119,6 +138,7 @@ struct CLIOptionsTests {
             (.invalidHopSize("0"), "0"),
             (.incompatibleDSPConfiguration(fftSize: 1024, hopSize: 768), "fftSize: 1024, hopSize: 768"),
             (.invalidSection("20-10"), "20-10"),
+            (.invalidAxis("foo"), "foo"),
         ]
 
         let descriptions = cases.map { $0.0.errorDescription }

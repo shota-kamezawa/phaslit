@@ -248,11 +248,201 @@ struct OfflineDSPAnalyzerTests {
         #expect(runStderr.isEmpty)
         let output = runStdout.joined(separator: "\n")
         #expect(output.contains("FFT=1024 | Hop=256"))
+        #expect(output.contains("Axis:        space (stereo pan)"))
         #expect(output.contains("Left Guitar"))
         #expect(output.contains("Vocal Isolate"))
+
+        var invalidAxisStdout: [String] = []
+        var invalidAxisStderr: [String] = []
+        let invalidAxisStatus = PhaslitAnalyzeCommand.run(
+            arguments: [wavURL.path, "--axis", "foo"],
+            stdout: { invalidAxisStdout.append($0) },
+            stderr: { invalidAxisStderr.append($0) }
+        )
+        #expect(invalidAxisStatus == 1)
+        #expect(invalidAxisStdout.isEmpty)
+        let invalidAxisError = invalidAxisStderr.joined(separator: "\n")
+        #expect(invalidAxisError.contains("Error:"))
+        #expect(invalidAxisError.contains("foo"))
+
+        var motionStdout: [String] = []
+        var motionStderr: [String] = []
+        let motionStatus = PhaslitAnalyzeCommand.run(
+            arguments: [wavURL.path, "--fft-size", "1024", "--axis", "motion"],
+            stdout: { motionStdout.append($0) },
+            stderr: { motionStderr.append($0) }
+        )
+        #expect(motionStatus == 0)
+        #expect(motionStderr.isEmpty)
+        let motionOutput = motionStdout.joined(separator: "\n")
+        #expect(motionOutput.contains("Axis:        motion (temporal contrast)"))
+        #expect(motionOutput.contains("Steady Isolate"))
+        #expect(motionOutput.contains("Lead Isolate"))
+        #expect(motionOutput.contains("Key Motion (Mid):"))
+        #expect(!motionOutput.contains("nan"))
+        #expect(!motionOutput.contains("NaN"))
+    }
+
+    @Test("Analyzes mono and stereo WAV inputs along the Motion axis")
+    func analyzesMonoAndStereoInputsOnMotionAxis() throws {
+        let tempDir = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let frameCount = Int(Self.sampleRate * 1.5)
+        let monoSamples = synthesizeMotionContrastSignal(frameCount: frameCount, sampleRate: Self.sampleRate)
+        let monoURL = try writeWAVFile(
+            in: tempDir,
+            name: "motion-mono.wav",
+            sampleRate: Self.sampleRate,
+            channels: [monoSamples]
+        )
+
+        let monoAudio = try AudioFileLoader.load(path: monoURL.path)
+        let config = DSPConfiguration(fftSize: 1024, hopSize: 256)
+        let monoMotionReport = try OfflineDSPAnalyzer.analyze(
+            audio: monoAudio,
+            configuration: config,
+            axis: .motion
+        )
+        let monoSpaceReport = try OfflineDSPAnalyzer.analyze(
+            audio: monoAudio,
+            configuration: config,
+            axis: .space
+        )
+
+        #expect(monoMotionReport.axis == .motion)
+        #expect(monoSpaceReport.axis == .space)
+        #expect(monoMotionReport.scenarioResults.count == AnalysisScenario.defaultMotionScenarios.count)
+        let monoByName = Dictionary(
+            uniqueKeysWithValues: monoMotionReport.scenarioResults.map { ($0.scenario.name, $0) }
+        )
+        for result in monoMotionReport.scenarioResults {
+            #expect(result.scenario.parameters.axis == .motion)
+            #expect(result.activeSamplesL > 0)
+            #expect(result.meanGainL.isFinite && result.meanGainL >= 0.0)
+            #expect(result.meanGainR.isFinite && result.meanGainR >= 0.0)
+        }
+        for scenarioName in ["Steady Isolate", "Lead Isolate", "Lead Cut"] {
+            let result = try #require(monoByName[scenarioName])
+            let dL = try #require(result.deltaLeftDB)
+            let dR = try #require(result.deltaRightDB)
+            #expect(dL.isFinite && dR.isFinite)
+            #expect(abs(dL - dR) < 1e-3, "\(scenarioName) should apply identical L/R gain on mono input")
+        }
+        let leadIsolate = try #require(monoByName["Lead Isolate"])
+        let leadCut = try #require(monoByName["Lead Cut"])
+        let leadIsoDeltaL = try #require(leadIsolate.deltaLeftDB)
+        let leadCutDeltaL = try #require(leadCut.deltaLeftDB)
+        #expect(
+            abs(leadIsoDeltaL - leadCutDeltaL) > 1.0 || abs(leadIsolate.meanGainL - leadCut.meanGainL) > 0.05,
+            "Lead Isolate and Lead Cut should diverge on mono motion-contrast input"
+        )
+
+        let dist = monoMotionReport.spectrumDistribution
+        let spaceDist = monoSpaceReport.spectrumDistribution
+        #expect(dist.analyzedHopCount > 0)
+        for value in dist.fullBandColumnMeans + dist.midBandColumnMeans {
+            #expect(value >= 0.0 && value <= 1.0)
+        }
+        let centerCol = dist.gridConfiguration.panColumns / 2
+        let spaceNonCenterMax =
+            spaceDist.midBandColumnMeans.enumerated()
+            .filter { $0.offset != centerCol }
+            .map(\.element)
+            .max() ?? 0.0
+        let motionNonCenterMax =
+            dist.midBandColumnMeans.enumerated()
+            .filter { $0.offset != centerCol }
+            .map(\.element)
+            .max() ?? 0.0
+        #expect(spaceDist.midBandColumnMeans[centerCol] > spaceNonCenterMax)
+        #expect(
+            motionNonCenterMax > spaceNonCenterMax,
+            "Motion axis should distribute steady/transient energy off center on mono input"
+        )
+
+        let customReport = try OfflineDSPAnalyzer.analyze(
+            audio: monoAudio,
+            configuration: config,
+            axis: .motion,
+            scenarios: [AnalysisScenario.defaultScenarios[0]]
+        )
+        #expect(customReport.axis == .motion)
+        #expect(customReport.scenarioResults.count == 1)
+        #expect(customReport.scenarioResults[0].scenario.parameters.axis == .motion)
+
+        let monoText = ReportFormatter.format(monoMotionReport)
+        #expect(monoText.contains("Axis:        motion (temporal contrast)"))
+        #expect(monoText.contains("mono duplicated to stereo"))
+        #expect(monoText.contains("motion cols"))
+        #expect(monoText.contains("Axis: motion"))
+        #expect(monoText.contains("Steady Isolate"))
+        #expect(monoText.contains("Lead Isolate"))
+        #expect(monoText.contains("m=+1.00"))
+        #expect(!monoText.contains("nan"))
+        #expect(!monoText.contains("NaN"))
+
+        var cliStdout: [String] = []
+        var cliStderr: [String] = []
+        let cliStatus = PhaslitAnalyzeCommand.run(
+            arguments: [monoURL.path, "--fft-size", "1024", "--axis=motion"],
+            stdout: { cliStdout.append($0) },
+            stderr: { cliStderr.append($0) }
+        )
+        #expect(cliStatus == 0)
+        #expect(cliStderr.isEmpty)
+        #expect(cliStdout.joined(separator: "\n").contains("Axis:        motion (temporal contrast)"))
+
+        let (stereoL, stereoR) = synthesizeDoubleTrackMix(frameCount: frameCount, sampleRate: Self.sampleRate)
+        let stereoURL = try writeWAVFile(
+            in: tempDir,
+            name: "motion-stereo.wav",
+            sampleRate: Self.sampleRate,
+            channels: [stereoL, stereoR]
+        )
+        let stereoAudio = try AudioFileLoader.load(path: stereoURL.path)
+        let stereoMotionReport = try OfflineDSPAnalyzer.analyze(
+            audio: stereoAudio,
+            configuration: config,
+            axis: .motion
+        )
+        #expect(stereoMotionReport.axis == .motion)
+        #expect(stereoMotionReport.spectrumDistribution.analyzedHopCount > 0)
+        for result in stereoMotionReport.scenarioResults {
+            let dL = try #require(result.deltaLeftDB)
+            let dR = try #require(result.deltaRightDB)
+            #expect(dL.isFinite && dR.isFinite)
+            if result.scenario.parameters.monoMonitor {
+                let msRatio = try #require(result.outputMidSideRatioDB)
+                #expect(msRatio > 40.0 || msRatio.isInfinite)
+            } else {
+                #expect(
+                    abs(result.meanGainL - result.meanGainR) < 1e-3,
+                    "\(result.scenario.name) should preserve stereo image with identical L/R motion gain"
+                )
+            }
+        }
+        let stereoFormatted = ReportFormatter.format(stereoMotionReport)
+        #expect(stereoFormatted.contains("Axis:        motion (temporal contrast)"))
+        #expect(!stereoFormatted.contains("nan"))
+        #expect(!stereoFormatted.contains("NaN"))
     }
 
     // MARK: - Synthetic Audio Helpers
+
+    /// Synthesizes a deterministic mono signal combining a steady backing tone with periodic lead bursts.
+    private func synthesizeMotionContrastSignal(frameCount: Int, sampleRate: Double) -> [Float] {
+        var samples = [Float](repeating: 0.0, count: frameCount)
+        for index in 0..<frameCount {
+            let t = Double(index) / sampleRate
+            let steady = 0.14 * sin(2.0 * Double.pi * 330.0 * t)
+            let cyclePos = t.truncatingRemainder(dividingBy: 0.45)
+            let burstEnv = cyclePos < 0.08 ? sin(Double.pi * cyclePos / 0.08) : 0.0
+            let lead = 0.28 * burstEnv * sin(2.0 * Double.pi * 1_320.0 * t)
+            samples[index] = Float(steady + lead)
+        }
+        return samples
+    }
 
     private func makeTemporaryDirectory() throws -> URL {
         let dir = FileManager.default.temporaryDirectory

@@ -101,6 +101,9 @@ swift run phaslit-analyze /path/to/local-audio.mp3
 # FFT サイズ・ホップサイズ・解析区間を指定して比較
 swift run phaslit-analyze /path/to/local-audio.mp3 --fft-size 1024 --section 30-60
 
+# Motion 軸（時間対比スリット）で解析
+swift run phaslit-analyze /path/to/local-audio.mp3 --axis motion
+
 # オプション一覧を表示
 swift run phaslit-analyze --help
 ```
