@@ -114,6 +114,19 @@ public final class SpatialSpectrumAnalyzer: @unchecked Sendable {
     ///
     /// Executes with zero heap allocations, zero locks, and zero ARC traffic.
     public func analyze(_ spectrum: StereoSpectrumBuffers) {
+        analyze(spectrum, motionCoordinates: nil, motionBinCount: 0, axis: .space)
+    }
+
+    /// Aggregates one STFT frame into the 2D axis-by-frequency grid for the requested slit `axis`.
+    ///
+    /// When `axis == .motion` and `motionCoordinates` is provided, plots each bin's total energy
+    /// along the shared motion axis coordinates without duplicating estimator state.
+    internal func analyze(
+        _ spectrum: StereoSpectrumBuffers,
+        motionCoordinates: UnsafePointer<Float>?,
+        motionBinCount: Int,
+        axis: SpatialSlitAxis
+    ) {
         guard buffer.isConsumerActive else {
             wasConsumerActive = false
             return
@@ -149,6 +162,7 @@ public final class SpatialSpectrumAnalyzer: @unchecked Sendable {
         let rightImag = spectrum.rightImag
         let cols = panColumns
         let estimator = covarianceEstimator
+        let useMotionAxis = axis == .motion && motionCoordinates != nil
 
         var band = 0
         while band < frequencyBands {
@@ -168,54 +182,105 @@ public final class SpatialSpectrumAnalyzer: @unchecked Sendable {
             let rowOffset = band * cols
             if mapping.isInterpolated {
                 if mapping.primaryWeight > 0.0, mapping.startBin < binCount {
-                    Self.accumulateBin(
-                        mapping.startBin,
-                        binCount: binCount,
-                        weight: mapping.primaryWeight,
-                        invFullScalePower: invFullScalePower,
-                        leftReal: leftReal,
-                        leftImag: leftImag,
-                        rightReal: rightReal,
-                        rightImag: rightImag,
-                        covarianceEstimator: estimator,
-                        panColumns: cols,
-                        rowOffset: rowOffset,
-                        frameGrid: frameGrid
-                    )
+                    if useMotionAxis, let coords = motionCoordinates {
+                        Self.accumulateMotionBin(
+                            mapping.startBin,
+                            motionCoordinates: coords,
+                            motionBinCount: motionBinCount,
+                            weight: mapping.primaryWeight,
+                            invFullScalePower: invFullScalePower,
+                            leftReal: leftReal,
+                            leftImag: leftImag,
+                            rightReal: rightReal,
+                            rightImag: rightImag,
+                            panColumns: cols,
+                            rowOffset: rowOffset,
+                            frameGrid: frameGrid
+                        )
+                    } else {
+                        Self.accumulateBin(
+                            mapping.startBin,
+                            binCount: binCount,
+                            weight: mapping.primaryWeight,
+                            invFullScalePower: invFullScalePower,
+                            leftReal: leftReal,
+                            leftImag: leftImag,
+                            rightReal: rightReal,
+                            rightImag: rightImag,
+                            covarianceEstimator: estimator,
+                            panColumns: cols,
+                            rowOffset: rowOffset,
+                            frameGrid: frameGrid
+                        )
+                    }
                 }
                 if mapping.secondaryWeight > 0.0, mapping.endBin < binCount {
-                    Self.accumulateBin(
-                        mapping.endBin,
-                        binCount: binCount,
-                        weight: mapping.secondaryWeight,
-                        invFullScalePower: invFullScalePower,
-                        leftReal: leftReal,
-                        leftImag: leftImag,
-                        rightReal: rightReal,
-                        rightImag: rightImag,
-                        covarianceEstimator: estimator,
-                        panColumns: cols,
-                        rowOffset: rowOffset,
-                        frameGrid: frameGrid
-                    )
+                    if useMotionAxis, let coords = motionCoordinates {
+                        Self.accumulateMotionBin(
+                            mapping.endBin,
+                            motionCoordinates: coords,
+                            motionBinCount: motionBinCount,
+                            weight: mapping.secondaryWeight,
+                            invFullScalePower: invFullScalePower,
+                            leftReal: leftReal,
+                            leftImag: leftImag,
+                            rightReal: rightReal,
+                            rightImag: rightImag,
+                            panColumns: cols,
+                            rowOffset: rowOffset,
+                            frameGrid: frameGrid
+                        )
+                    } else {
+                        Self.accumulateBin(
+                            mapping.endBin,
+                            binCount: binCount,
+                            weight: mapping.secondaryWeight,
+                            invFullScalePower: invFullScalePower,
+                            leftReal: leftReal,
+                            leftImag: leftImag,
+                            rightReal: rightReal,
+                            rightImag: rightImag,
+                            covarianceEstimator: estimator,
+                            panColumns: cols,
+                            rowOffset: rowOffset,
+                            frameGrid: frameGrid
+                        )
+                    }
                 }
             } else if mapping.startBin < mapping.endBin {
                 var bin = mapping.startBin
                 while bin < mapping.endBin {
-                    Self.accumulateBin(
-                        bin,
-                        binCount: binCount,
-                        weight: 1.0,
-                        invFullScalePower: invFullScalePower,
-                        leftReal: leftReal,
-                        leftImag: leftImag,
-                        rightReal: rightReal,
-                        rightImag: rightImag,
-                        covarianceEstimator: estimator,
-                        panColumns: cols,
-                        rowOffset: rowOffset,
-                        frameGrid: frameGrid
-                    )
+                    if useMotionAxis, let coords = motionCoordinates {
+                        Self.accumulateMotionBin(
+                            bin,
+                            motionCoordinates: coords,
+                            motionBinCount: motionBinCount,
+                            weight: 1.0,
+                            invFullScalePower: invFullScalePower,
+                            leftReal: leftReal,
+                            leftImag: leftImag,
+                            rightReal: rightReal,
+                            rightImag: rightImag,
+                            panColumns: cols,
+                            rowOffset: rowOffset,
+                            frameGrid: frameGrid
+                        )
+                    } else {
+                        Self.accumulateBin(
+                            bin,
+                            binCount: binCount,
+                            weight: 1.0,
+                            invFullScalePower: invFullScalePower,
+                            leftReal: leftReal,
+                            leftImag: leftImag,
+                            rightReal: rightReal,
+                            rightImag: rightImag,
+                            covarianceEstimator: estimator,
+                            panColumns: cols,
+                            rowOffset: rowOffset,
+                            frameGrid: frameGrid
+                        )
+                    }
                     bin &+= 1
                 }
             }
@@ -307,6 +372,49 @@ public final class SpatialSpectrumAnalyzer: @unchecked Sendable {
         let clampedBase = min(max(Double(base), 0.01), 0.999_999)
         let scaled = 1.0 - pow(1.0 - clampedBase, hopRatio)
         return Float(min(max(scaled, 0.005), 1.0))
+    }
+
+    @inline(__always)
+    private static func accumulateMotionBin(
+        _ bin: Int,
+        motionCoordinates: UnsafePointer<Float>,
+        motionBinCount: Int,
+        weight: Float,
+        invFullScalePower: Float,
+        leftReal: UnsafeMutablePointer<Float>,
+        leftImag: UnsafeMutablePointer<Float>,
+        rightReal: UnsafeMutablePointer<Float>,
+        rightImag: UnsafeMutablePointer<Float>,
+        panColumns: Int,
+        rowOffset: Int,
+        frameGrid: UnsafeMutablePointer<Float>
+    ) {
+        let lRe = leftReal[bin]
+        let lIm = leftImag[bin]
+        let rRe = rightReal[bin]
+        let rIm = rightImag[bin]
+
+        let eTotal = lRe * lRe + lIm * lIm + rRe * rRe + rIm * rIm
+        guard eTotal > silenceEnergyFloor else {
+            return
+        }
+
+        let rawCoord: Float = (bin >= 0 && bin < motionBinCount) ? motionCoordinates[bin] : 0.0
+        let coord: Float = rawCoord.isFinite ? rawCoord : 0.0
+        let scaledPower = eTotal * invFullScalePower * weight
+        let maxCol = panColumns - 1
+        let axisNorm = min(max((coord + 1.0) * 0.5, 0.0), 1.0)
+        let colPos = axisNorm * Float(maxCol)
+        let c0 = min(max(Int(colPos), 0), maxCol)
+        let c1 = min(c0 + 1, maxCol)
+        let frac = colPos - Float(c0)
+
+        if c0 == c1 {
+            frameGrid[rowOffset + c0] += scaledPower
+        } else {
+            frameGrid[rowOffset + c0] += scaledPower * (1.0 - frac)
+            frameGrid[rowOffset + c1] += scaledPower * frac
+        }
     }
 
     @inline(__always)

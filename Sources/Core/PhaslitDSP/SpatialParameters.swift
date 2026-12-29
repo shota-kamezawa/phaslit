@@ -9,6 +9,15 @@ public enum SpatialIsolationMode: String, Sendable, Equatable, CaseIterable, Cod
     case cut
 }
 
+/// Separation axis projected onto the horizontal `[-1.0, +1.0]` slit coordinate.
+public enum SpatialSlitAxis: String, Sendable, Equatable, CaseIterable, Codable {
+    /// Stereo spatial pan estimated from L/R covariance (`-1.0` = hard L, `+1.0` = hard R).
+    case space
+    /// Temporal motion contrast comparing short-term energy against a dual-window median background
+    /// (`-1.0` = steady backing, `+1.0` = moving lead/riff; supports both mono and stereo inputs).
+    case motion
+}
+
 /// Real-time controllable parameters for stereo spatial isolation / cutting.
 public struct SpatialParameters: Sendable, Equatable, Codable {
     public static let panRange: ClosedRange<Float> = -1.0...1.0
@@ -40,6 +49,9 @@ public struct SpatialParameters: Sendable, Equatable, Codable {
 
     /// Masking mode (`isolate` extracts the target position; `cut` removes it).
     public var mode: SpatialIsolationMode
+
+    /// Horizontal separation axis (`space` = stereo pan, `motion` = temporal backing-vs-lead contrast).
+    public var axis: SpatialSlitAxis
 
     /// Mask attenuation strength in `[0.0, 1.0]` (`0.0` = no attenuation, `1.0` = full mask).
     public var depth: Float {
@@ -98,6 +110,7 @@ public struct SpatialParameters: Sendable, Equatable, Codable {
         pan: Float = SpatialParameters.defaultPan,
         width: Float = SpatialParameters.defaultWidth,
         mode: SpatialIsolationMode = .isolate,
+        axis: SpatialSlitAxis = .space,
         depth: Float = SpatialParameters.defaultDepth,
         monoMonitor: Bool = false,
         bypass: Bool = false,
@@ -110,6 +123,7 @@ public struct SpatialParameters: Sendable, Equatable, Codable {
         self.pan = Self.sanitize(pan, range: Self.panRange, fallback: Self.defaultPan)
         self.width = Self.sanitize(width, range: Self.widthRange, fallback: Self.defaultWidth)
         self.mode = mode
+        self.axis = axis
         self.depth = Self.sanitize(depth, range: Self.depthRange, fallback: Self.defaultDepth)
         self.monoMonitor = monoMonitor
         self.bypass = bypass
@@ -136,6 +150,7 @@ public struct SpatialParameters: Sendable, Equatable, Codable {
         case pan
         case width
         case mode
+        case axis
         case depth
         case monoMonitor
         case bypass
@@ -158,6 +173,14 @@ public struct SpatialParameters: Sendable, Equatable, Codable {
             decodedMode = parsedMode
         } else {
             decodedMode = .isolate
+        }
+        let decodedAxis: SpatialSlitAxis
+        if let rawAxis = try? container.decodeIfPresent(String.self, forKey: .axis),
+            let parsedAxis = SpatialSlitAxis(rawValue: rawAxis)
+        {
+            decodedAxis = parsedAxis
+        } else {
+            decodedAxis = .space
         }
         let decodedDepth = Self.decodeFloat(from: container, forKey: .depth, fallback: Self.defaultDepth)
         let decodedMonoMonitor = (try? container.decodeIfPresent(Bool.self, forKey: .monoMonitor)) ?? false
@@ -184,6 +207,7 @@ public struct SpatialParameters: Sendable, Equatable, Codable {
             pan: decodedPan,
             width: decodedWidth,
             mode: decodedMode,
+            axis: decodedAxis,
             depth: decodedDepth,
             monoMonitor: decodedMonoMonitor,
             bypass: decodedBypass,
@@ -200,6 +224,7 @@ public struct SpatialParameters: Sendable, Equatable, Codable {
         try container.encode(pan, forKey: .pan)
         try container.encode(width, forKey: .width)
         try container.encode(mode, forKey: .mode)
+        try container.encode(axis, forKey: .axis)
         try container.encode(depth, forKey: .depth)
         try container.encode(monoMonitor, forKey: .monoMonitor)
         try container.encode(bypass, forKey: .bypass)
@@ -216,6 +241,7 @@ public struct SpatialParameters: Sendable, Equatable, Codable {
             pan: pan,
             width: width,
             mode: mode,
+            axis: axis,
             depth: depth,
             monoMonitor: monoMonitor,
             bypass: false,
@@ -233,6 +259,7 @@ public struct SpatialParameters: Sendable, Equatable, Codable {
             pan: presetParameters.pan,
             width: presetParameters.width,
             mode: presetParameters.mode,
+            axis: presetParameters.axis,
             depth: presetParameters.depth,
             monoMonitor: presetParameters.monoMonitor,
             bypass: bypass,
@@ -249,6 +276,7 @@ public struct SpatialParameters: Sendable, Equatable, Codable {
         let normalizedTolerance: Float = 1e-4
         let frequencyToleranceHz: Float = 0.5
         return mode == other.mode
+            && axis == other.axis
             && monoMonitor == other.monoMonitor
             && hpfEnabled == other.hpfEnabled
             && lpfEnabled == other.lpfEnabled
@@ -295,6 +323,9 @@ public struct SpatialParameters: Sendable, Equatable, Codable {
         if lpfEnabled {
             bits |= 1 << 4
         }
+        if axis == .motion {
+            bits |= 1 << 5
+        }
         return bits
     }
 
@@ -303,6 +334,7 @@ public struct SpatialParameters: Sendable, Equatable, Codable {
             pan: Float(bitPattern: w0),
             width: Float(bitPattern: w1),
             mode: (w3 & (1 << 0)) != 0 ? .cut : .isolate,
+            axis: (w3 & (1 << 5)) != 0 ? .motion : .space,
             depth: Float(bitPattern: w2),
             monoMonitor: (w3 & (1 << 1)) != 0,
             bypass: (w3 & (1 << 2)) != 0,
