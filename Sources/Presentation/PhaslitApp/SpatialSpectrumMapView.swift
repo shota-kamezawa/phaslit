@@ -156,6 +156,19 @@ struct SpatialSpectrumMapView: View {
         }
     }
 
+    static func horizontalAxisLabels(for axis: SpatialSlitAxis) -> [String] {
+        PhaslitFormatting.horizontalAxisTickLabels(for: axis)
+    }
+
+    static func interactionHelpText(for axis: SpatialSlitAxis) -> String {
+        switch axis {
+        case .space:
+            return "ドラッグで Pan を調整・ダブルクリックで中央（0.00）にリセット"
+        case .motion:
+            return "ドラッグで Motion 位置を調整・ダブルクリックで 0（0.00）にリセット"
+        }
+    }
+
     private static let leftAxisWidth: CGFloat = 30
     private static let rightPadding: CGFloat = 8
     private static let topPadding: CGFloat = 8
@@ -235,23 +248,11 @@ struct SpatialSpectrumMapView: View {
                 maxHeight: expandsVertically ? .infinity : minPlotHeight
             )
             .reportMainWindowLayoutFrame("spectrumPlotArea")
-            .help("ドラッグで Pan を調整・ダブルクリックで中央（0.00）にリセット")
+            .help(Self.interactionHelpText(for: parameters.axis))
 
-            HStack {
-                Text("L")
-                Spacer()
-                Text("L50")
-                Spacer()
-                Text("C")
-                Spacer()
-                Text("R50")
-                Spacer()
-                Text("R")
-            }
-            .font(.system(size: 10, weight: .medium, design: .monospaced))
-            .foregroundStyle(.secondary)
-            .padding(.leading, Self.leftAxisWidth)
-            .padding(.trailing, Self.rightPadding)
+            HorizontalAxisTicksView(labels: Self.horizontalAxisLabels(for: parameters.axis))
+                .padding(.leading, Self.leftAxisWidth)
+                .padding(.trailing, Self.rightPadding)
         }
         .onAppear {
             onVisibilityAttachedChange(true)

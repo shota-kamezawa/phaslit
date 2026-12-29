@@ -455,6 +455,11 @@ package final class PhaslitViewModel {
         set { updateParameters { $0.mode = newValue } }
     }
 
+    package var axis: SpatialSlitAxis {
+        get { parameters.axis }
+        set { updateParameters { $0.axis = newValue } }
+    }
+
     package var monoMonitor: Bool {
         get { parameters.monoMonitor }
         set { updateParameters { $0.monoMonitor = newValue } }
@@ -525,6 +530,22 @@ package final class PhaslitViewModel {
 
     package var formattedPan: String {
         PhaslitFormatting.formatPan(parameters.pan)
+    }
+
+    package var slitPositionLabel: String {
+        PhaslitFormatting.slitPositionParameterLabel(for: parameters.axis)
+    }
+
+    package var formattedSlitPosition: String {
+        PhaslitFormatting.formatPosition(parameters.pan, axis: parameters.axis)
+    }
+
+    package var slitPositionResetTitle: String {
+        PhaslitFormatting.slitPositionResetTitle(for: parameters.axis)
+    }
+
+    package var slitPositionResetHelp: String {
+        PhaslitFormatting.slitPositionResetHelp(for: parameters.axis)
     }
 
     package var formattedWidth: String {

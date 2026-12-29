@@ -269,6 +269,80 @@ enum OffscreenTestFixtures {
         }
     }
 
+    /// Writes a deterministic, musically structured 2D Motion-axis spectrum frame:
+    /// steady backing harmony on the negative `u_motion` side and moving lead/riff phrases
+    /// on the positive `u_motion` side.
+    static func publishSyntheticMotionSpectrum(to buffer: SpatialSpectrumBuffer) {
+        let config = buffer.configuration
+        let cols = config.panColumns
+        let bands = config.frequencyBands
+
+        buffer.writeRealtime { cells in
+            var peak: Float = 0.0
+
+            for band in 0..<bands {
+                let freqHz = config.bandFrequencyBounds(for: band).centerHz
+                let logFreq = log10(Double(max(freqHz, 20.0)))
+
+                for col in 0..<cols {
+                    let motion = Double(config.pan(forColumn: col))
+
+                    let steadyLowBacking =
+                        0.84
+                        * gaussian(x: motion, mean: -0.52, sigma: 0.22)
+                        * gaussian(x: logFreq, mean: log10(130.0), sigma: 0.28)
+
+                    let steadyPadBacking =
+                        0.72
+                        * gaussian(x: motion, mean: -0.34, sigma: 0.26)
+                        * gaussian(x: logFreq, mean: log10(520.0), sigma: 0.36)
+
+                    let leadPhrase =
+                        0.96
+                        * gaussian(x: motion, mean: 0.68, sigma: 0.16)
+                        * gaussian(x: logFreq, mean: log10(1_250.0), sigma: 0.30)
+
+                    let leadHarmonics =
+                        0.76
+                        * gaussian(x: motion, mean: 0.64, sigma: 0.19)
+                        * gaussian(x: logFreq, mean: log10(3_400.0), sigma: 0.24)
+
+                    let transientAir =
+                        0.48
+                        * gaussian(x: motion, mean: 0.50, sigma: 0.26)
+                        * gaussian(x: logFreq, mean: log10(9_000.0), sigma: 0.25)
+
+                    let neutralBed =
+                        0.18
+                        * gaussian(x: motion, mean: 0.0, sigma: 0.62)
+                        * gaussian(x: logFreq, mean: log10(480.0), sigma: 0.45)
+
+                    let combined = min(
+                        max(
+                            Float(
+                                max(
+                                    steadyLowBacking,
+                                    steadyPadBacking,
+                                    leadPhrase,
+                                    leadHarmonics,
+                                    transientAir
+                                ) + neutralBed * 0.35
+                            ),
+                            0.0
+                        ),
+                        1.0
+                    )
+                    cells[band * cols + col] = combined
+                    if combined > peak {
+                        peak = combined
+                    }
+                }
+            }
+
+            return (sampleRate: 48_000.0, peakNormalizedLevel: peak)
+        }
+    }
+
     static func assertValidPNG(
         _ data: Data,
         expectedSize: CGSize,

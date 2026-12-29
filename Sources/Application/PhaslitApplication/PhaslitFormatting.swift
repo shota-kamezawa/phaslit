@@ -90,6 +90,66 @@ package enum PhaslitFormatting {
         return String(format: "R %.2f", pan)
     }
 
+    package static func formatAxisLabel(_ axis: SpatialSlitAxis) -> String {
+        switch axis {
+        case .space:
+            return "Space"
+        case .motion:
+            return "Motion"
+        }
+    }
+
+    package static func formatPosition(_ position: Float, axis: SpatialSlitAxis) -> String {
+        switch axis {
+        case .space:
+            return formatPan(position)
+        case .motion:
+            guard position.isFinite, abs(position) >= centerSnapTolerance else {
+                return "0 (0.00)"
+            }
+            if position < 0 {
+                return String(format: "Backing -%.2f", abs(position))
+            }
+            return String(format: "Lead +%.2f", position)
+        }
+    }
+
+    package static func slitPositionParameterLabel(for axis: SpatialSlitAxis) -> String {
+        switch axis {
+        case .space:
+            return "Pan"
+        case .motion:
+            return "Motion"
+        }
+    }
+
+    package static func slitPositionResetTitle(for axis: SpatialSlitAxis) -> String {
+        switch axis {
+        case .space:
+            return "中央"
+        case .motion:
+            return "0"
+        }
+    }
+
+    package static func slitPositionResetHelp(for axis: SpatialSlitAxis) -> String {
+        switch axis {
+        case .space:
+            return "Pan を中央（0.00）にリセット"
+        case .motion:
+            return "Motion 位置を 0（0.00）にリセット"
+        }
+    }
+
+    package static func horizontalAxisTickLabels(for axis: SpatialSlitAxis) -> [String] {
+        switch axis {
+        case .space:
+            return ["L", "L50", "C", "R50", "R"]
+        case .motion:
+            return ["Backing", "-0.5", "0", "+0.5", "Lead"]
+        }
+    }
+
     package static func formatWidth(_ width: Float) -> String {
         String(format: "%.2f", width)
     }
@@ -352,6 +412,18 @@ extension PhaslitViewModel {
 
     package static func formatPan(_ pan: Float) -> String {
         PhaslitFormatting.formatPan(pan)
+    }
+
+    package static func formatAxisLabel(_ axis: SpatialSlitAxis) -> String {
+        PhaslitFormatting.formatAxisLabel(axis)
+    }
+
+    package static func formatPosition(_ position: Float, axis: SpatialSlitAxis) -> String {
+        PhaslitFormatting.formatPosition(position, axis: axis)
+    }
+
+    package static func horizontalAxisTickLabels(for axis: SpatialSlitAxis) -> [String] {
+        PhaslitFormatting.horizontalAxisTickLabels(for: axis)
     }
 
     package static func formatWidth(_ width: Float) -> String {

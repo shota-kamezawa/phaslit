@@ -652,29 +652,50 @@ struct ContentView: View {
 
                 Divider()
 
-                HStack {
-                    Text("Mode")
-                        .font(DesignTokens.Typography.parameterLabel)
-                    Spacer()
-                    Picker("Mode", selection: $viewModel.mode) {
-                        Text("Isolate").tag(SpatialIsolationMode.isolate)
-                        Text("Cut").tag(SpatialIsolationMode.cut)
+                HStack(spacing: 0) {
+                    HStack(spacing: DesignTokens.Spacing.xxs) {
+                        Text("Axis")
+                            .font(DesignTokens.Typography.parameterLabel)
+                            .lineLimit(1)
+                            .fixedSize()
+                        Picker("Axis", selection: $viewModel.axis) {
+                            Text("Space").tag(SpatialSlitAxis.space)
+                            Text("Motion").tag(SpatialSlitAxis.motion)
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                        .controlSize(.small)
+                        .frame(maxWidth: 124)
+                        .help("分離軸を切り替え（Space: ステレオ定位 / Motion: 時間対比）")
                     }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .controlSize(.small)
-                    .frame(width: 170)
+
+                    Spacer(minLength: DesignTokens.Spacing.sm)
+
+                    HStack(spacing: DesignTokens.Spacing.xxs) {
+                        Text("Mode")
+                            .font(DesignTokens.Typography.parameterLabel)
+                            .lineLimit(1)
+                            .fixedSize()
+                        Picker("Mode", selection: $viewModel.mode) {
+                            Text("Isolate").tag(SpatialIsolationMode.isolate)
+                            Text("Cut").tag(SpatialIsolationMode.cut)
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                        .controlSize(.small)
+                        .frame(maxWidth: 124)
+                    }
                 }
 
                 ParameterSliderRow(
-                    label: "Pan",
+                    label: viewModel.slitPositionLabel,
                     value: $viewModel.pan,
                     in: SpatialParameters.panRange,
-                    formattedValue: viewModel.formattedPan,
+                    formattedValue: viewModel.formattedSlitPosition,
                     valueMinWidth: DesignTokens.Typography.NumericMinWidth.pan,
                     isDefault: viewModel.isPanCentered,
-                    resetTitle: "中央",
-                    resetHelp: "Pan を中央（0.00）にリセット",
+                    resetTitle: viewModel.slitPositionResetTitle,
+                    resetHelp: viewModel.slitPositionResetHelp,
                     onReset: { viewModel.resetPan() }
                 )
 

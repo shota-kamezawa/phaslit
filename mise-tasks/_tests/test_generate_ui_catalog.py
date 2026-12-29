@@ -25,12 +25,12 @@ class OutputDirFromEnvTests(unittest.TestCase):
 
 
 class HtmlIndexTests(unittest.TestCase):
-    def test_renders_all_14_scenes_with_light_and_dark_images(self) -> None:
-        self.assertEqual(len(ui_catalog.CATALOG_SCENES), 14)
-        self.assertEqual(len(ui_catalog.expected_png_filenames()), 28)
+    def test_renders_all_15_scenes_with_light_and_dark_images(self) -> None:
+        self.assertEqual(len(ui_catalog.CATALOG_SCENES), 15)
+        self.assertEqual(len(ui_catalog.expected_png_filenames()), 30)
 
         rendered = ui_catalog.render_html_index(ui_catalog.CATALOG_SCENES)
-        self.assertIn("Phaslit UI Visual Catalog (14 scenes", rendered)
+        self.assertIn("Phaslit UI Visual Catalog (15 scenes", rendered)
         for scene in ui_catalog.CATALOG_SCENES:
             self.assertIn(f'id="{scene.scene_id}"', rendered)
             self.assertIn(f'src="{scene.scene_id}-light.png"', rendered)
@@ -94,7 +94,7 @@ class MainTests(unittest.TestCase):
             self.assertEqual(env["EXISTING"], "1")
             index_path = out_dir / "index.html"
             self.assertTrue(index_path.is_file())
-            self.assertIn("Generated 28 PNG files and HTML index:", out.getvalue())
+            self.assertIn("Generated 30 PNG files and HTML index:", out.getvalue())
 
     def test_fails_when_expected_catalog_image_is_missing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

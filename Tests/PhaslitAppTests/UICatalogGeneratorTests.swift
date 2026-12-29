@@ -28,6 +28,7 @@ struct UICatalogGeneratorTests {
 
     private enum CatalogSceneID: String, CaseIterable {
         case liveActiveDSP = "live-active-dsp"
+        case liveMotionAxis = "live-motion-axis"
         case liveStoppedDSP = "live-stopped-dsp"
         case liveBypassDSP = "live-bypass-dsp"
         case liveCurve1D = "live-curve-1d"
@@ -76,7 +77,7 @@ struct UICatalogGeneratorTests {
     }
 
     @Test(
-        "Renders deterministic offscreen UI catalog PNGs across all 14 scenes in Light and Dark",
+        "Renders deterministic offscreen UI catalog PNGs across all 15 scenes in Light and Dark",
         .enabled(if: Self.isCatalogGenerationEnabled)
     )
     func generateVisualCatalog() async throws {
@@ -239,7 +240,11 @@ struct UICatalogGeneratorTests {
             scene != .liveStoppedDSP && scene != .fileIdle && scene != .livePermissionDenied
             && scene != .liveErrorOverlay
         if shouldRenderSpectrum {
-            OffscreenTestFixtures.publishSyntheticStereoSpectrum(to: buffer)
+            if scene == .liveMotionAxis {
+                OffscreenTestFixtures.publishSyntheticMotionSpectrum(to: buffer)
+            } else {
+                OffscreenTestFixtures.publishSyntheticStereoSpectrum(to: buffer)
+            }
         }
         viewModel.setWindowVisible(true)
         viewModel.setVisualizationAttached(true)
@@ -261,7 +266,11 @@ struct UICatalogGeneratorTests {
         }
 
         if shouldRenderSpectrum {
-            OffscreenTestFixtures.publishSyntheticStereoSpectrum(to: buffer)
+            if scene == .liveMotionAxis {
+                OffscreenTestFixtures.publishSyntheticMotionSpectrum(to: buffer)
+            } else {
+                OffscreenTestFixtures.publishSyntheticStereoSpectrum(to: buffer)
+            }
             viewModel.spectrumRenderCache.pullLatest(from: buffer, at: Date())
         }
 
@@ -285,6 +294,12 @@ struct UICatalogGeneratorTests {
             viewModel.selectInputMode(.liveCapture)
             viewModel.selectSource(optionID: viewModel.systemAudioSourceOption.id)
             _ = viewModel.applyPreset(id: "builtin.vocal-isolate")
+            viewModel.start()
+
+        case .liveMotionAxis:
+            viewModel.selectInputMode(.liveCapture)
+            viewModel.selectSource(optionID: viewModel.systemAudioSourceOption.id)
+            _ = viewModel.applyPreset(id: "builtin.mono-lead-riff")
             viewModel.start()
 
         case .liveStoppedDSP:

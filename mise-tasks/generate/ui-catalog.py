@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# MISE description="Generate exhaustive UI visual catalog (14 scenes x Light/Dark PNGs + comparison HTML)"
+# MISE description="Generate exhaustive UI visual catalog (15 scenes x Light/Dark PNGs + comparison HTML)"
 # USAGE flag "--output-dir <dir>" help="Destination directory for visual catalog assets (default: build/ui-catalog)"
 """Generate deterministic offscreen UI visual catalog PNGs and a comparison HTML index."""
 
@@ -35,6 +35,11 @@ CATALOG_SCENES: tuple[CatalogSceneSpec, ...] = (
         scene_id="live-active-dsp",
         title="Live Active (2D Map + Spatial DSP)",
         description="Live capture running with 2D spectrum map and expanded frequency filter.",
+    ),
+    CatalogSceneSpec(
+        scene_id="live-motion-axis",
+        title="Live Active (Motion Axis)",
+        description="Live capture running on the Motion axis with Mono Lead / Riff preset.",
     ),
     CatalogSceneSpec(
         scene_id="live-stopped-dsp",

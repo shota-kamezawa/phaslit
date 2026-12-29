@@ -57,7 +57,7 @@ flowchart TB
         end
         subgraph Trailing["右ペイン (固定タブインスペクタ)"]
             TabBar["タブ切替: 空間 DSP | 入力モニター (+ 稼働/警告/CLIP 印)"]
-            Inspector["タブ内領域 (viewport 高に独立一致・狭小時のみ内部スクロール)\n空間 DSP: プリセット・Mode/Pan/Width/Depth/Gain/Mono Monitor・常時展開 HPF/LPF\n入力モニター: ON/OFF・入力デバイス・ch・音量/ミュート・メーター・遅延・固定注意枠"]
+            Inspector["タブ内領域 (viewport 高に独立一致・狭小時のみ内部スクロール)\n空間 DSP: プリセット・Axis/Mode/Pan(Motion)/Width/Depth/Gain/Mono Monitor・常時展開 HPF/LPF\n入力モニター: ON/OFF・入力デバイス・ch・音量/ミュート・メーター・遅延・固定注意枠"]
         end
     end
     Footer["Footer (52pt 固定): Bypass (124pt 固定幅) | 出力先クイック選択 + レイテンシーバッジ | プライマリ実行 (1ボタン 124pt 固定幅)"]
@@ -74,7 +74,7 @@ flowchart TB
 - **ファイルドロップオーバーレイ**:
   - 音声ファイルをメインコンテンツ領域へドラッグ中は、ボディ全体へ非押し出しで `surfaceElevated`＋破線枠のドロップ案内を重ねて表示します。ドロップ時は現在の入力モードに関わらずファイル再生モードへ切り替えてファイルを読み込みます。
 - **右ペインインスペクタ（固定タブ）**:
-  - **`空間 DSP` タブ**: プリセットバー、Mode（`Isolate` / `Cut`）、`Pan`、`Width`、`Depth`、`Gain`、`Mono Monitor`、**常時展開の `周波数帯域フィルタ`（`HPF` / `LPF`、折りたたみなし）**。
+  - **`空間 DSP` タブ**: プリセットバー、`Axis`（`Space` / `Motion`）、`Mode`（`Isolate` / `Cut`）、位置スライダー（`Space` 時は `Pan`、`Motion` 時は `Motion` として `Backing` / `0` / `Lead` を表示）、`Width`、`Depth`、`Gain`、`Mono Monitor`、**常時展開の `周波数帯域フィルタ`（`HPF` / `LPF`、折りたたみなし）**。
   - **`入力モニター` タブ**: 有効スイッチ、入力デバイス選択（＋更新）、チャンネルルーティング、モニター音量・ミュート、レベルメーター（RMS／Peak／dBFS／`CLIP`）、入力レイテンシー、ハウリング注意表示の固定高さスロット。タブ見出し側に稼働ドット・警告アイコン・クリップ赤点を常時表示し、別タブ選択中も状態を把握できるようにします。
 - **フッター**:
   - 左: `Bypass` ボタン（固定幅 `124 pt`）。
@@ -130,6 +130,7 @@ flowchart TB
    - ライブ入力 ↔ ファイル再生の切替
    - 開始（再生）↔ 停止 ↔ 一時停止 ↔ バイパス切替
    - `2D マップ` ↔ `カーブ` 切替
+   - `Space` ↔ `Motion` 軸切替・Motion プリセット適用（`Backing -1.00` / `Lead +1.00` および `カーブ` 表示含む）
    - 右ペイン `空間 DSP` ↔ `入力モニター` タブ切替
    - ファイル再生ドック `速度・キー` ↔ `A-B ループ` タブ切替
    - ステータス通知・エラー・権限案内の表示 ↔ 非表示
@@ -214,7 +215,7 @@ flowchart TB
 
 ### 6.1 日英表記ルールと統一表記
 
-- **英語を維持する領域**: 空間 DSP パラメータ名・音響専門用語・単位・軸ラベル（`Mode`, `Isolate`, `Cut`, `Pan`, `Width`, `Depth`, `Gain`, `Mono Monitor`, `HPF`, `LPF`, `Bypass`, `FFT`, `dB`, `dB/oct`, `Hz`, `kHz`, `ms`, `frames`, `CLIP`, `L`, `L50`, `C`, `R50`, `R`）。
+- **英語を維持する領域**: 空間 DSP パラメータ名・音響専門用語・単位・軸ラベル（`Axis`, `Space`, `Motion`, `Mode`, `Isolate`, `Cut`, `Pan`, `Width`, `Depth`, `Gain`, `Mono Monitor`, `HPF`, `LPF`, `Bypass`, `FFT`, `dB`, `dB/oct`, `Hz`, `kHz`, `ms`, `frames`, `CLIP`, `L`, `L50`, `C`, `R50`, `R`, `Backing`, `Lead`）。
 - **日本語で統一する領域**: シーン／タブ見出し、セクション見出し、操作ボタン、状態ラベル、設定項目名、ツールチップ、権限案内、通知・エラー文言。
 - **表記揺れの統一ルール**:
 
@@ -227,7 +228,7 @@ flowchart TB
 | ファイル再生の主操作 | `再生` / `一時停止` | `開始`（ライブ入力専用） |
 | ファイル再生の巻戻し操作（本体・メニューバー） | `先頭へ戻る` | `停止` ボタン／メニュー項目の重複配置 |
 | ライブ入力の主操作 | `開始` / `停止` | `再生`（ファイル再生専用） |
-| 個別リセットボタン（既定値時も非活性で枠保持） | `Pan`: `中央` / `Gain`: `0 dB` / `再生速度`: `1.0x` / `トランスポーズ`: `0` / `周波数帯域フィルタ`: `リセット` | 状態によるボタン非表示・出現 |
+| 個別リセットボタン（既定値時も非活性で枠保持） | `Pan`: `中央` / `Motion`: `0` / `Gain`: `0 dB` / `再生速度`: `1.0x` / `トランスポーズ`: `0` / `周波数帯域フィルタ`: `リセット` | 状態によるボタン非表示・出現 |
 
 > `Width` / `Depth` には個別リセットボタンを設けず、プリセット適用（`Flat` 等）で初期化します。
 
@@ -274,24 +275,25 @@ flowchart TB
 
 Xcode 本体なし（Command Line Tools のみ）で、アプリを起動せずに全主要 UI 状態の見た目を一覧確認できるよう、`NSHostingView` オフスクリーン描画による状態網羅カタログ生成タスク（`mise run generate:ui-catalog`）を運用します。
 
-### 7.1 必須カタログシーン（全 14 シーン × Light / Dark）
+### 7.1 必須カタログシーン（全 15 シーン × Light / Dark）
 
 | # | シーン ID | 状態内容 |
 | - | - | - |
 | 1 | `live-active-dsp` | ライブ入力・稼働中・2D マップ・`空間 DSP` タブ（既定状態） |
-| 2 | `live-stopped-dsp` | ライブ入力・停止中・待機メッセージ表示 |
-| 3 | `live-bypass-dsp` | ライブ入力・`バイパス中`・`statusBypass` 強調・破線＋`BYPASS` 表示 |
-| 4 | `live-curve-1d` | ライブ入力・稼働中・`カーブ`（1D）表示 |
-| 5 | `live-permission-denied` | ライブ入力・システムオーディオ録音権限未許可案内（ドック枠置換） |
-| 6 | `live-notice-overlay` | ライブ入力・出力デバイスフォールバック通知トースト（右下オーバーレイ） |
-| 7 | `live-error-overlay` | ライブ入力・エラー通知トースト（通知との同時縦積み含む） |
-| 8 | `file-idle` | ファイル再生・ファイル未選択状態 |
-| 9 | `file-playing-speed` | ファイル再生・再生中・`速度・キー` タブ・A-B 区間表示 |
-| 10 | `file-paused-ab-loop` | ファイル再生・一時停止中・`A-B ループ` タブ |
-| 11 | `input-monitor-tab` | 入力モニタータブ（稼働・メーター・ハウリング警告・マイク権限未許可バリエーション含む） |
-| 12 | `narrow-single-column` | 最小幅（`520 × 620`）1 カラムフォールバック |
-| 13 | `settings-general` | `Settings` ウィンドウ・`一般` カテゴリ |
-| 14 | `settings-audio` | `Settings` ウィンドウ・`オーディオ` カテゴリ |
+| 2 | `live-motion-axis` | ライブ入力・稼働中・`Motion` 軸（`Mono Lead / Riff` プリセット） |
+| 3 | `live-stopped-dsp` | ライブ入力・停止中・待機メッセージ表示 |
+| 4 | `live-bypass-dsp` | ライブ入力・`バイパス中`・`statusBypass` 強調・破線＋`BYPASS` 表示 |
+| 5 | `live-curve-1d` | ライブ入力・稼働中・`カーブ`（1D）表示 |
+| 6 | `live-permission-denied` | ライブ入力・システムオーディオ録音権限未許可案内（ドック枠置換） |
+| 7 | `live-notice-overlay` | ライブ入力・出力デバイスフォールバック通知トースト（右下オーバーレイ） |
+| 8 | `live-error-overlay` | ライブ入力・エラー通知トースト（通知との同時縦積み含む） |
+| 9 | `file-idle` | ファイル再生・ファイル未選択状態 |
+| 10 | `file-playing-speed` | ファイル再生・再生中・`速度・キー` タブ・A-B 区間表示 |
+| 11 | `file-paused-ab-loop` | ファイル再生・一時停止中・`A-B ループ` タブ |
+| 12 | `input-monitor-tab` | 入力モニタータブ（稼働・メーター・ハウリング警告・マイク権限未許可バリエーション含む） |
+| 13 | `narrow-single-column` | 最小幅（`520 × 620`）1 カラムフォールバック |
+| 14 | `settings-general` | `Settings` ウィンドウ・`一般` カテゴリ |
+| 15 | `settings-audio` | `Settings` ウィンドウ・`オーディオ` カテゴリ |
 
 ### 7.2 運用・品質制約
 

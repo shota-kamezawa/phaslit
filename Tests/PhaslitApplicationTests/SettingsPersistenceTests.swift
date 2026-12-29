@@ -584,4 +584,114 @@ struct SettingsPersistenceTests {
         #expect(PersistedAppSettings(selectedOutputDeviceUID: "   ").selectedOutputDeviceUID == nil)
         #expect(PersistedAppSettings(selectedOutputDeviceUID: "  dac-1  ").selectedOutputDeviceUID == "dac-1")
     }
+
+    @Test("Built-in presets preserve space axis for existing entries and expose Motion axis presets")
+    func builtInPresetsAxisAssignmentAndParameters() throws {
+        let library = SpatialPresetLibrary()
+
+        let spacePresetIDs = [
+            "builtin.vocal-isolate",
+            "builtin.vocal-cut",
+            "builtin.left-guitar",
+            "builtin.right-guitar",
+            "builtin.bass-focus",
+            "builtin.flat",
+        ]
+        for id in spacePresetIDs {
+            let preset = try #require(library.preset(withID: id))
+            #expect(preset.parameters.axis == .space)
+        }
+
+        let monoLead = try #require(library.preset(withID: "builtin.mono-lead-riff"))
+        #expect(monoLead.name == "Mono Lead / Riff")
+        #expect(monoLead.isBuiltIn)
+        #expect(monoLead.parameters.axis == .motion)
+        #expect(monoLead.parameters.mode == .isolate)
+        #expect(abs(monoLead.parameters.pan - 0.68) < 1e-4)
+        #expect(abs(monoLead.parameters.width - 0.68) < 1e-4)
+        #expect(abs(monoLead.parameters.depth - 0.95) < 1e-4)
+        #expect(monoLead.parameters.hpfEnabled)
+        #expect(abs(monoLead.parameters.hpfFrequencyHz - 180.0) < 0.5)
+
+        let monoBacking = try #require(library.preset(withID: "builtin.mono-backing"))
+        #expect(monoBacking.name == "Mono Backing")
+        #expect(monoBacking.isBuiltIn)
+        #expect(monoBacking.parameters.axis == .motion)
+        #expect(monoBacking.parameters.mode == .cut)
+        #expect(abs(monoBacking.parameters.pan - 0.68) < 1e-4)
+        #expect(abs(monoBacking.parameters.width - 0.72) < 1e-4)
+        #expect(abs(monoBacking.parameters.depth - 0.95) < 1e-4)
+        #expect(!monoBacking.parameters.hpfEnabled)
+    }
+
+    @Test("PersistedAppSettings round-trips Motion axis and decodes legacy payloads without axis as space")
+    func persistedAxisRoundTripAndLegacyCompatibility() throws {
+        let suiteName = "io.github.shota-kamezawa.phaslit.tests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = UserDefaultsSettingsStore(userDefaults: defaults)
+        let motionParams = SpatialParameters(
+            pan: 0.68,
+            width: 0.68,
+            mode: .isolate,
+            axis: .motion,
+            depth: 0.95,
+            hpfEnabled: true,
+            hpfFrequencyHz: 180.0
+        )
+        let motionPreset = SpatialPreset(
+            id: "user.motion-riff",
+            name: "Custom Motion Riff",
+            parameters: motionParams,
+            isBuiltIn: false
+        )
+        let saved = PersistedAppSettings(
+            parameters: motionParams,
+            selectedPresetID: motionPreset.id,
+            userPresets: [motionPreset]
+        )
+        store.save(saved)
+
+        let loaded = store.load()
+        #expect(loaded.parameters.axis == .motion)
+        #expect(loaded.selectedPresetID == motionPreset.id)
+        #expect(loaded.userPresets.first?.parameters.axis == .motion)
+
+        // Legacy payload without axis key defaults to .space for both parameters and user presets.
+        let legacyJSON = Data(
+            """
+            {
+                "schemaVersion": 1,
+                "parameters": {
+                    "pan": 0.25,
+                    "width": 0.4,
+                    "mode": "isolate",
+                    "depth": 0.9
+                },
+                "userPresets": [
+                    {
+                        "id": "user.legacy-space",
+                        "name": "Legacy Space Preset",
+                        "parameters": {
+                            "pan": -0.5,
+                            "width": 0.35,
+                            "mode": "cut",
+                            "depth": 1.0
+                        },
+                        "isBuiltIn": false
+                    }
+                ]
+            }
+            """.utf8
+        )
+        let decodedLegacy = try JSONDecoder().decode(PersistedAppSettings.self, from: legacyJSON)
+        #expect(decodedLegacy.parameters.axis == .space)
+        #expect(decodedLegacy.userPresets.first?.parameters.axis == .space)
+
+        // Invalid axis value safely falls back to .space.
+        let invalidAxisJSON = Data(#"{"schemaVersion":1,"parameters":{"axis":"invalidAxis"}}"#.utf8)
+        let decodedInvalid = try JSONDecoder().decode(PersistedAppSettings.self, from: invalidAxisJSON)
+        #expect(decodedInvalid.parameters.axis == .space)
+    }
 }

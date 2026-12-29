@@ -323,6 +323,25 @@ struct SpatialSpectrumMapViewTests {
         )
     }
 
+    @Test("2D map and 1D curve horizontal axis labels and help texts switch between Space and Motion axes")
+    func horizontalAxisLabelsAndHelpTextSwitchByAxis() {
+        #expect(SpatialSpectrumMapView.horizontalAxisLabels(for: .space) == ["L", "L50", "C", "R50", "R"])
+        #expect(
+            SpatialSpectrumMapView.horizontalAxisLabels(for: .motion)
+                == ["Backing", "-0.5", "0", "+0.5", "Lead"]
+        )
+        #expect(SpatialSpectrumMapView.interactionHelpText(for: .space).contains("Pan"))
+        #expect(SpatialSpectrumMapView.interactionHelpText(for: .motion).contains("Motion"))
+
+        #expect(SpatialFieldMeterView.horizontalAxisLabels(for: .space) == ["L", "L50", "C", "R50", "R"])
+        #expect(
+            SpatialFieldMeterView.horizontalAxisLabels(for: .motion)
+                == ["Backing", "-0.5", "0", "+0.5", "Lead"]
+        )
+        #expect(SpatialFieldMeterView.interactionHelpText(for: .space).contains("Pan"))
+        #expect(SpatialFieldMeterView.interactionHelpText(for: .motion).contains("Motion"))
+    }
+
     private static func publishFrame(to buffer: SpatialSpectrumBuffer, level: Float) {
         buffer.writeRealtime { cells in
             for index in cells.indices {

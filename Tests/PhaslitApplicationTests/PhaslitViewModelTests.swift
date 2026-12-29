@@ -1926,6 +1926,102 @@ struct PhaslitViewModelTests {
         #expect(unregisteredSlot <= 9)
         #expect(!smallViewModel.applyPreset(atShortcutSlot: unregisteredSlot))
     }
+
+    @Test(
+        "Axis switching publishes to DSP store, updates axis-aware labels, applies Motion presets, and persists across restarts"
+    )
+    func axisSwitchingFormattingPresetsAndPersistence() throws {
+        let suiteName = "io.github.shota-kamezawa.phaslit.tests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let settingsStore = UserDefaultsSettingsStore(userDefaults: defaults)
+        let parameterStore = SpatialParameterStore()
+        let viewModel = PhaslitViewModel(
+            engine: ProcessTapAudioEngine(backend: MockAudioBackend()),
+            parameterStore: parameterStore,
+            settingsStore: settingsStore,
+            restorePersistedParameters: true,
+            processFetcher: { [] },
+            observerStarter: { _ in {} }
+        )
+        defer { viewModel.shutdown() }
+
+        // Default axis is .space with Pan labels.
+        #expect(viewModel.axis == .space)
+        #expect(viewModel.slitPositionLabel == "Pan")
+        #expect(viewModel.slitPositionResetTitle == "中央")
+        #expect(viewModel.formattedSlitPosition == "C (0.00)")
+        #expect(PhaslitViewModel.horizontalAxisTickLabels(for: .space) == ["L", "L50", "C", "R50", "R"])
+        #expect(
+            PhaslitViewModel.horizontalAxisTickLabels(for: .motion)
+                == ["Backing", "-0.5", "0", "+0.5", "Lead"]
+        )
+
+        // Switching axis to .motion publishes lock-free and updates labels/formatting.
+        viewModel.axis = .motion
+        #expect(viewModel.axis == .motion)
+        #expect(parameterStore.tryLoadRealtime()?.axis == .motion)
+        #expect(viewModel.slitPositionLabel == "Motion")
+        #expect(viewModel.slitPositionResetTitle == "0")
+        #expect(viewModel.formattedSlitPosition == "0 (0.00)")
+
+        viewModel.pan = 0.68
+        #expect(viewModel.formattedSlitPosition == "Lead +0.68")
+        viewModel.pan = -0.45
+        #expect(viewModel.formattedSlitPosition == "Backing -0.45")
+        viewModel.resetPan()
+        #expect(viewModel.formattedSlitPosition == "0 (0.00)")
+        #expect(PhaslitViewModel.formatPosition(.nan, axis: .motion) == "0 (0.00)")
+        #expect(PhaslitViewModel.formatAxisLabel(.space) == "Space")
+        #expect(PhaslitViewModel.formatAxisLabel(.motion) == "Motion")
+
+        // Applying Motion built-in presets updates axis and DSP parameters while preserving bypass.
+        viewModel.bypass = true
+        #expect(viewModel.applyPreset(id: "builtin.mono-lead-riff"))
+        #expect(viewModel.axis == .motion)
+        #expect(viewModel.mode == .isolate)
+        #expect(abs(viewModel.pan - 0.68) < 1e-4)
+        #expect(abs(viewModel.width - 0.68) < 1e-4)
+        #expect(abs(viewModel.depth - 0.95) < 1e-4)
+        #expect(viewModel.hpfEnabled)
+        #expect(abs(viewModel.hpfFrequencyHz - 180.0) < 0.5)
+        #expect(viewModel.bypass)
+        #expect(parameterStore.tryLoadRealtime()?.axis == .motion)
+        #expect(viewModel.selectedPresetID == "builtin.mono-lead-riff")
+
+        // Manual axis switch diverges from the active Motion preset.
+        viewModel.axis = .space
+        #expect(viewModel.selectedPresetID == nil)
+
+        // Apply Mono Backing preset, then save a custom Motion user preset and simulate app restart.
+        #expect(viewModel.applyPreset(id: "builtin.mono-backing"))
+        #expect(viewModel.axis == .motion)
+        #expect(viewModel.mode == .cut)
+        #expect(abs(viewModel.width - 0.72) < 1e-4)
+        #expect(viewModel.selectedPresetID == "builtin.mono-backing")
+
+        let restartedStore = SpatialParameterStore()
+        let restarted = PhaslitViewModel(
+            engine: ProcessTapAudioEngine(backend: MockAudioBackend()),
+            parameterStore: restartedStore,
+            settingsStore: settingsStore,
+            restorePersistedParameters: true,
+            processFetcher: { [] },
+            observerStarter: { _ in {} }
+        )
+        defer { restarted.shutdown() }
+
+        #expect(restarted.axis == .motion)
+        #expect(restarted.mode == .cut)
+        #expect(restarted.selectedPresetID == "builtin.mono-backing")
+        #expect(restartedStore.tryLoadRealtime()?.axis == .motion)
+
+        // Existing Space built-in preset switches back to .space cleanly.
+        #expect(restarted.applyPreset(id: "builtin.vocal-isolate"))
+        #expect(restarted.axis == .space)
+        #expect(restartedStore.tryLoadRealtime()?.axis == .space)
+    }
 }
 
 // MARK: - Test Doubles
