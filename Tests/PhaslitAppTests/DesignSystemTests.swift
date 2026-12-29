@@ -308,6 +308,9 @@ struct DesignSystemTests {
                             formattedValue: "200 Hz",
                             valueMinWidth: DesignTokens.Typography.NumericMinWidth.frequency
                         )
+                        HorizontalAxisTicksView(
+                            labels: PhaslitFormatting.horizontalAxisTickLabels(for: .motion)
+                        )
                     }
                 }
 

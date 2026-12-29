@@ -374,12 +374,22 @@ internal struct PresetManagerSheet: View {
 
     internal static func summaryText(for parameters: SpatialParameters) -> String {
         let modeText = parameters.mode == .isolate ? "Isolate" : "Cut"
-        var parts: [String] = [
-            modeText,
-            "Pan \(PhaslitViewModel.formatPan(parameters.pan))",
-            "W \(PhaslitViewModel.formatWidth(parameters.width))",
-            "D \(PhaslitViewModel.formatDepth(parameters.depth))",
-        ]
+        var parts: [String]
+        switch parameters.axis {
+        case .space:
+            parts = [
+                modeText,
+                "Pan \(PhaslitViewModel.formatPan(parameters.pan))",
+            ]
+        case .motion:
+            parts = [
+                "Motion",
+                modeText,
+                PhaslitViewModel.formatPosition(parameters.pan, axis: .motion),
+            ]
+        }
+        parts.append("W \(PhaslitViewModel.formatWidth(parameters.width))")
+        parts.append("D \(PhaslitViewModel.formatDepth(parameters.depth))")
         if abs(parameters.makeupGainDb - SpatialParameters.defaultMakeupGainDb)
             >= PhaslitFormatting.makeupGainDefaultTolerance
         {

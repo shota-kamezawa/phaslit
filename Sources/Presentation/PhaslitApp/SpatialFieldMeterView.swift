@@ -1,4 +1,5 @@
 import Foundation
+import PhaslitApplication
 import PhaslitDSP
 import SwiftUI
 
@@ -15,6 +16,19 @@ struct SpatialFieldMeterView: View {
 
     nonisolated private static let ln2: Double = 0.6931471805599453
     private static let curveSamples = 96
+
+    static func horizontalAxisLabels(for axis: SpatialSlitAxis) -> [String] {
+        PhaslitFormatting.horizontalAxisTickLabels(for: axis)
+    }
+
+    static func interactionHelpText(for axis: SpatialSlitAxis) -> String {
+        switch axis {
+        case .space:
+            return "ダブルクリックで Pan を中央（0.00）にリセット"
+        case .motion:
+            return "ダブルクリックで Motion 位置を 0（0.00）にリセット"
+        }
+    }
 
     var body: some View {
         VStack(spacing: DesignTokens.Spacing.xxs) {
@@ -54,22 +68,10 @@ struct SpatialFieldMeterView: View {
                 onResetPan()
             }
             .reportMainWindowLayoutFrame("spectrumPlotArea")
-            .help("ダブルクリックで Pan を中央（0.00）にリセット")
+            .help(Self.interactionHelpText(for: parameters.axis))
 
-            HStack {
-                Text("L")
-                Spacer()
-                Text("L50")
-                Spacer()
-                Text("C")
-                Spacer()
-                Text("R50")
-                Spacer()
-                Text("R")
-            }
-            .font(.system(size: 10, weight: .medium, design: .monospaced))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 2)
+            HorizontalAxisTicksView(labels: Self.horizontalAxisLabels(for: parameters.axis))
+                .padding(.horizontal, 10)
         }
     }
 

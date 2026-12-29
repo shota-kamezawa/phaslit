@@ -237,6 +237,23 @@ struct MainWindowLayoutTests {
         assertFramesMatch(try #require(host.elementFrame(for: "spectrumSection")), liveSpectrumFrame)
         assertFramesMatch(try #require(host.elementFrame(for: "headerSection")), liveHeaderFrame)
         assertFramesMatch(try #require(host.elementFrame(for: "footerSection")), liveFooterFrame)
+
+        // 5. Motion axis with widest readout ("Backing -1.00") fits without vertical scrolling.
+        viewModel.bypass = false
+        viewModel.axis = .motion
+        viewModel.pan = -1.0
+        host.layoutAndPump()
+        for scroll in host.allScrollViews() {
+            let docHeight = try #require(scroll.documentView).frame.height
+            let viewportHeight = scroll.contentView.bounds.height
+            #expect(
+                docHeight <= viewportHeight + 1.0,
+                "Motion axis (Backing -1.00) overflowed vertically: doc=\(docHeight), viewport=\(viewportHeight)"
+            )
+        }
+        assertFramesMatch(try #require(host.elementFrame(for: "spectrumSection")), liveSpectrumFrame)
+        assertFramesMatch(try #require(host.elementFrame(for: "headerSection")), liveHeaderFrame)
+        assertFramesMatch(try #require(host.elementFrame(for: "footerSection")), liveFooterFrame)
     }
 
     @Test("Window resize between two-column and single-column preserves spectrum attachment and avoids clipping")
@@ -623,6 +640,28 @@ struct MainWindowLayoutTests {
         viewModel.lpfEnabled = true
         host.layoutAndPump()
         try assertMatchesBaseline(baseline, context: "live transpose + HPF/LPF enabled")
+
+        // Switching axis to Motion and applying a Motion preset must preserve all layout frames.
+        _ = viewModel.applyPreset(id: "builtin.mono-lead-riff")
+        host.layoutAndPump()
+        try assertMatchesBaseline(baseline, context: "live motion axis preset")
+
+        viewModel.pan = -1.0
+        host.layoutAndPump()
+        try assertMatchesBaseline(baseline, context: "live motion axis Backing -1.00")
+
+        viewModel.pan = 1.0
+        host.layoutAndPump()
+        try assertMatchesBaseline(baseline, context: "live motion axis Lead +1.00")
+
+        viewModel.visualizationMode = .curve1D
+        host.layoutAndPump()
+        try assertMatchesBaseline(baseline, context: "live motion axis 1D curve")
+
+        viewModel.visualizationMode = .map2D
+        viewModel.axis = .space
+        host.layoutAndPump()
+        try assertMatchesBaseline(baseline, context: "live space axis restored")
 
         viewModel.stop()
         host.layoutAndPump()

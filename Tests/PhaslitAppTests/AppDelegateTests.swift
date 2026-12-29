@@ -231,6 +231,21 @@ struct AppDelegateTests {
         #expect(filteredText.contains("Gain +4.5 dB"))
         #expect(filteredText.contains("HPF"))
         #expect(filteredText.contains("LPF"))
+
+        let motionLead = SpatialParameters(
+            pan: 0.68,
+            width: 0.68,
+            mode: .isolate,
+            axis: .motion,
+            depth: 0.95,
+            hpfEnabled: true,
+            hpfFrequencyHz: 180.0
+        )
+        let motionText = PresetManagerSheet.summaryText(for: motionLead)
+        #expect(motionText.hasPrefix("Motion / Isolate / Lead +0.68"))
+        #expect(motionText.contains("W 0.68"))
+        #expect(motionText.contains("D 95%"))
+        #expect(motionText.contains("HPF 180 Hz"))
     }
 
     @Test("ContentView.handleFileDrop rejects non-file providers and loads valid file URLs")

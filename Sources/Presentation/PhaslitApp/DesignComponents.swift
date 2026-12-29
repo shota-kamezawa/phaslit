@@ -162,6 +162,7 @@ struct ParameterSliderRow<Value: BinaryFloatingPoint>: View where Value.Stride: 
                 Text(formattedValue)
                     .font(DesignTokens.Typography.numericCaption)
                     .foregroundStyle(isDefault ? .secondary : .primary)
+                    .lineLimit(1)
                     .frame(minWidth: valueMinWidth, alignment: .trailing)
 
                 if let resetTitle, let onReset {
@@ -189,6 +190,55 @@ struct ParameterSliderRow<Value: BinaryFloatingPoint>: View where Value.Stride: 
             Slider(value: $value, in: range, step: step)
         } else {
             Slider(value: $value, in: range)
+        }
+    }
+}
+
+// MARK: - HorizontalAxisTicksView
+
+/// Positions horizontal axis tick labels so intermediate ticks (including center `0`/`C`)
+/// align strictly to their fractional plot coordinates even when edge labels have unequal widths.
+struct HorizontalAxisTicksView: View {
+    let labels: [String]
+
+    var body: some View {
+        Text(labels.first ?? "0")
+            .lineLimit(1)
+            .hidden()
+            .frame(maxWidth: .infinity)
+            .overlay {
+                GeometryReader { proxy in
+                    let width = proxy.size.width
+                    let height = proxy.size.height
+                    let count = labels.count
+                    ForEach(Array(labels.enumerated()), id: \.offset) { index, label in
+                        tickLabel(label, index: index, count: count, width: width, height: height)
+                    }
+                }
+            }
+            .font(.system(size: 10, weight: .medium, design: .monospaced))
+            .foregroundStyle(.secondary)
+    }
+
+    @ViewBuilder
+    private func tickLabel(_ label: String, index: Int, count: Int, width: CGFloat, height: CGFloat) -> some View {
+        if count <= 1 {
+            Text(label)
+                .lineLimit(1)
+                .position(x: width * 0.5, y: height * 0.5)
+        } else if index == 0 {
+            Text(label)
+                .lineLimit(1)
+                .frame(width: width, height: height, alignment: .leading)
+        } else if index == count - 1 {
+            Text(label)
+                .lineLimit(1)
+                .frame(width: width, height: height, alignment: .trailing)
+        } else {
+            let fraction = CGFloat(index) / CGFloat(count - 1)
+            Text(label)
+                .lineLimit(1)
+                .position(x: width * fraction, y: height * 0.5)
         }
     }
 }

@@ -167,6 +167,42 @@ package struct SpatialPreset: Identifiable, Codable, Equatable, Sendable {
             ),
             isBuiltIn: true
         ),
+        SpatialPreset(
+            id: "builtin.mono-lead-riff",
+            name: "Mono Lead / Riff",
+            parameters: SpatialParameters(
+                pan: 0.68,
+                width: 0.68,
+                mode: .isolate,
+                axis: .motion,
+                depth: 0.95,
+                monoMonitor: false,
+                bypass: false,
+                hpfEnabled: true,
+                hpfFrequencyHz: 180.0,
+                lpfEnabled: false,
+                lpfFrequencyHz: SpatialParameters.defaultLPFFrequencyHz
+            ),
+            isBuiltIn: true
+        ),
+        SpatialPreset(
+            id: "builtin.mono-backing",
+            name: "Mono Backing",
+            parameters: SpatialParameters(
+                pan: 0.68,
+                width: 0.72,
+                mode: .cut,
+                axis: .motion,
+                depth: 0.95,
+                monoMonitor: false,
+                bypass: false,
+                hpfEnabled: false,
+                hpfFrequencyHz: SpatialParameters.defaultHPFFrequencyHz,
+                lpfEnabled: false,
+                lpfFrequencyHz: SpatialParameters.defaultLPFFrequencyHz
+            ),
+            isBuiltIn: true
+        ),
     ]
 
     package static let builtInPresetIDs: Set<String> = Set(builtInPresets.map(\.id))
