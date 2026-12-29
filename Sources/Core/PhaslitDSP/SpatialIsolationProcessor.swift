@@ -36,8 +36,9 @@ public final class SpatialIsolationProcessor: StereoSpectralProcessor, @unchecke
     /// at the next STFT frame boundary.
     public let smoothingFactor: Float
 
-    // Pre-allocated real-time safe stereo covariance estimator.
+    // Pre-allocated real-time safe stereo covariance and temporal motion estimators.
     private let covarianceEstimator: StereoCovarianceEstimator
+    private let motionEstimator: MotionAxisEstimator
 
     // Audio-thread-owned state (only primitive value types; zero allocations, zero locks, zero ARC).
     private var targetParameters: SpatialParameters
@@ -45,6 +46,7 @@ public final class SpatialIsolationProcessor: StereoSpectralProcessor, @unchecke
     private var smoothedWidth: Float
     private var smoothedDepth: Float
     private var smoothedModeMix: Float
+    private var smoothedMotionAxisMix: Float
     private var smoothedMonoMix: Float
     private var smoothedBypassMix: Float
     private var smoothedHPFMix: Float
@@ -88,6 +90,7 @@ public final class SpatialIsolationProcessor: StereoSpectralProcessor, @unchecke
 
         let validBinCount = max(4, fftSize) / 2 + 1
         self.covarianceEstimator = StereoCovarianceEstimator(maxBinCount: validBinCount)
+        self.motionEstimator = MotionAxisEstimator(maxBinCount: validBinCount)
 
         let initial = parameterStore.load()
         self.targetParameters = initial
@@ -95,6 +98,7 @@ public final class SpatialIsolationProcessor: StereoSpectralProcessor, @unchecke
         self.smoothedWidth = initial.width
         self.smoothedDepth = initial.depth
         self.smoothedModeMix = initial.mode == .cut ? 1.0 : 0.0
+        self.smoothedMotionAxisMix = initial.axis == .motion ? 1.0 : 0.0
         self.smoothedMonoMix = initial.monoMonitor ? 1.0 : 0.0
         self.smoothedBypassMix = initial.bypass ? 1.0 : 0.0
         self.smoothedHPFMix = initial.hpfEnabled ? 1.0 : 0.0
@@ -134,6 +138,7 @@ public final class SpatialIsolationProcessor: StereoSpectralProcessor, @unchecke
         smoothedWidth = latest.width
         smoothedDepth = latest.depth
         smoothedModeMix = latest.mode == .cut ? 1.0 : 0.0
+        smoothedMotionAxisMix = latest.axis == .motion ? 1.0 : 0.0
         smoothedMonoMix = latest.monoMonitor ? 1.0 : 0.0
         smoothedBypassMix = latest.bypass ? 1.0 : 0.0
         smoothedHPFMix = latest.hpfEnabled ? 1.0 : 0.0
@@ -142,6 +147,7 @@ public final class SpatialIsolationProcessor: StereoSpectralProcessor, @unchecke
         smoothedLogLPFFrequency = log(latest.lpfFrequencyHz)
         smoothedMakeupGain = Self.linearGain(fromDb: latest.makeupGainDb)
         covarianceEstimator.reset()
+        motionEstimator.reset()
         spectrumAnalyzer?.reset()
     }
 
@@ -223,11 +229,18 @@ public final class SpatialIsolationProcessor: StereoSpectralProcessor, @unchecke
             targetParameters = latest
         }
 
-        // Analyze the unmodified input spectrum so the 2D map reflects incoming audio even during bypass.
-        spectrumAnalyzer?.analyze(spectrum)
-
-        // Continuously track input stereo covariance so bypass/depth transitions engage seamlessly.
+        // Continuously track input stereo covariance and motion statistics so axis/bypass/depth
+        // transitions engage seamlessly without cold-start artifacts.
         covarianceEstimator.update(from: spectrum)
+        motionEstimator.update(from: spectrum)
+
+        // Analyze the unmodified input spectrum so the 2D map reflects incoming audio even during bypass.
+        spectrumAnalyzer?.analyze(
+            spectrum,
+            motionCoordinates: motionEstimator.coordinateBuffer,
+            motionBinCount: motionEstimator.activeCount,
+            axis: targetParameters.axis
+        )
 
         let alpha = smoothingFactor
         smoothedPan = Self.smooth(current: smoothedPan, target: targetParameters.pan, alpha: alpha)
@@ -236,6 +249,11 @@ public final class SpatialIsolationProcessor: StereoSpectralProcessor, @unchecke
         smoothedModeMix = Self.smooth(
             current: smoothedModeMix,
             target: targetParameters.mode == .cut ? 1.0 : 0.0,
+            alpha: alpha
+        )
+        smoothedMotionAxisMix = Self.smooth(
+            current: smoothedMotionAxisMix,
+            target: targetParameters.axis == .motion ? 1.0 : 0.0,
             alpha: alpha
         )
         smoothedMonoMix = Self.smooth(
@@ -304,6 +322,8 @@ public final class SpatialIsolationProcessor: StereoSpectralProcessor, @unchecke
         let depth = smoothedDepth
         let cutWeight = smoothedModeMix
         let isolateWeight = 1.0 - cutWeight
+        let motionWeight = smoothedMotionAxisMix
+        let spaceWeight = 1.0 - motionWeight
         let monoMix = smoothedMonoMix
         let halfMonoMix = monoMix * 0.5
         let makeupGain = smoothedMakeupGain
@@ -346,18 +366,6 @@ public final class SpatialIsolationProcessor: StereoSpectralProcessor, @unchecke
             let gainL: Float
             let gainR: Float
             if depth > 0.0 {
-                let (coherence, correlatedPan) = covarianceEstimator.decompose(
-                    bin: bin,
-                    binCount: binCount,
-                    fallbackLeftReal: lRe,
-                    fallbackLeftImag: lIm,
-                    fallbackRightReal: rRe,
-                    fallbackRightImag: rIm
-                )
-
-                let corrDist = correlatedPan - targetPan
-                let corrSpatialMask = exp(negGaussianCoeff * corrDist * corrDist)
-
                 let bandMask: Float
                 if hasActiveBandFilter {
                     let freqHz = Float(bin) * binFrequencyStepHz
@@ -375,21 +383,50 @@ public final class SpatialIsolationProcessor: StereoSpectralProcessor, @unchecke
                     bandMask = 1.0
                 }
 
-                let corrMask = corrSpatialMask * bandMask
-                let leftMask = leftSpatialMask * bandMask
-                let rightMask = rightSpatialMask * bandMask
+                var spaceGainL: Float = 0.0
+                var spaceGainR: Float = 0.0
+                if spaceWeight > 0.0 {
+                    let (coherence, correlatedPan) = covarianceEstimator.decompose(
+                        bin: bin,
+                        binCount: binCount,
+                        fallbackLeftReal: lRe,
+                        fallbackLeftImag: lIm,
+                        fallbackRightReal: rRe,
+                        fallbackRightImag: rIm
+                    )
 
-                let corrAttenuation = isolateWeight * (1.0 - corrMask) + cutWeight * corrMask
-                let leftAttenuation = isolateWeight * (1.0 - leftMask) + cutWeight * leftMask
-                let rightAttenuation = isolateWeight * (1.0 - rightMask) + cutWeight * rightMask
+                    let corrDist = correlatedPan - targetPan
+                    let corrSpatialMask = exp(negGaussianCoeff * corrDist * corrDist)
 
-                let hCorr = 1.0 - depth * corrAttenuation
-                let hLeft = 1.0 - depth * leftAttenuation
-                let hRight = 1.0 - depth * rightAttenuation
+                    let corrMask = corrSpatialMask * bandMask
+                    let leftMask = leftSpatialMask * bandMask
+                    let rightMask = rightSpatialMask * bandMask
 
-                let uncorrelatedWeight = 1.0 - coherence
-                gainL = coherence * hCorr + uncorrelatedWeight * hLeft
-                gainR = coherence * hCorr + uncorrelatedWeight * hRight
+                    let corrAttenuation = isolateWeight * (1.0 - corrMask) + cutWeight * corrMask
+                    let leftAttenuation = isolateWeight * (1.0 - leftMask) + cutWeight * leftMask
+                    let rightAttenuation = isolateWeight * (1.0 - rightMask) + cutWeight * rightMask
+
+                    let hCorr = 1.0 - depth * corrAttenuation
+                    let hLeft = 1.0 - depth * leftAttenuation
+                    let hRight = 1.0 - depth * rightAttenuation
+
+                    let uncorrelatedWeight = 1.0 - coherence
+                    spaceGainL = coherence * hCorr + uncorrelatedWeight * hLeft
+                    spaceGainR = coherence * hCorr + uncorrelatedWeight * hRight
+                }
+
+                var motionGain: Float = 0.0
+                if motionWeight > 0.0 {
+                    let motionCoord = motionEstimator.coordinate(at: bin)
+                    let motionDist = motionCoord - targetPan
+                    let motionSpatialMask = exp(negGaussianCoeff * motionDist * motionDist)
+                    let motionMask = motionSpatialMask * bandMask
+                    let motionAttenuation = isolateWeight * (1.0 - motionMask) + cutWeight * motionMask
+                    motionGain = 1.0 - depth * motionAttenuation
+                }
+
+                gainL = spaceWeight * spaceGainL + motionWeight * motionGain
+                gainR = spaceWeight * spaceGainR + motionWeight * motionGain
             } else {
                 gainL = 1.0
                 gainR = 1.0

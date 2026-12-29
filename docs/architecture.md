@@ -74,7 +74,7 @@ flowchart TB
 | ファイル再生 | `PhaslitFilePlayback` | `AudioFilePlaybackEngine`, `SpatialIsolationAudioUnit`（調整: `FilePlaybackController`） | `PhaslitFilePlaybackTests` |
 | 入力モニター | `PhaslitInputMonitor` | `InputMonitorAudioEngine`, `CoreAudioInputMonitorBackend`（調整: `InputMonitorViewModel`） | `PhaslitInputMonitorTests`, `PhaslitApplicationTests` |
 | 共通 HAL | `PhaslitCoreAudioHAL` | `CoreAudioHAL`, `AggregateDeviceConfiguration`, `AudioLatencyMetrics` | `PhaslitCoreAudioHALTests` |
-| DSP・2D スペクトル解析 | `PhaslitDSP`, `CPhaslitAtomics` | `StereoSTFTPipeline`, `SpatialIsolationProcessor`, `SpatialSpectrumBuffer` | `PhaslitDSPTests` |
+| DSP・2D スペクトル解析 | `PhaslitDSP`, `CPhaslitAtomics` | `StereoSTFTPipeline`, `SpatialIsolationProcessor`, `MotionAxisEstimator`, `SpatialSpectrumBuffer` | `PhaslitDSPTests` |
 | プリセット・設定永続化 | `PhaslitApplication` | `PhaslitViewModel`, `AudioInputCoordinator`, `UserDefaultsSettingsStore` | `PhaslitApplicationTests` |
 | UI・メニューバー | `PhaslitApp` | `PhaslitApp`, `ContentView`, `MenuBarMenuContentView`（常駐制御: `AppLifecycleController`） | `PhaslitAppTests`, `PhaslitApplicationTests` |
 | オフライン解析 CLI | `PhaslitBenchmark` | `PhaslitAnalyzeCommand`, `OfflineDSPAnalyzer`（製品名: `phaslit-analyze`） | `PhaslitBenchmarkTests` |
@@ -114,5 +114,6 @@ flowchart TB
 - **STFT / ISTFT**: `vDSP` ベースの周期 Hann 分析窓と COLA 正規化 Hann 合成窓（デフォルト FFT 2048 / Hop 512、75% オーバーラップ、定遅延 `fftSize` サンプル）で処理します。
 - **ステレオ共分散推定とコヒーレンス分解**: 各周波数ビンで時間（EMA）と周波数（隣接 3 ビン）に平滑化したステレオ共分散から同相コヒーレンスを算出し、定電力パン推定位置の相関成分と硬 L/R の無相関成分へ分解します。
 - **MMSE Wiener ゲインと空間ソフトマスク**: ガウス型空間ソフトマスク（Isolate / Cut・Width・Depth）と per-hop 1-pole パラメータ平滑化を用いてチャネル独立の MMSE Wiener ゲインを適用し、ミュージカルノイズやジッパーノイズを抑制します。
+- **Motion 軸（時間対比スリット）**: `MotionAxisEstimator` が各ビンの合計パワー $|L|^2 + |R|^2$ から短時間 EMA（約 35 ms）と因果的 Dual-Window 50% メディアン背景（約 400 ms / 約 1.2 s、Running Insertion Median で事前確保バッファ上に厳密保持）および隣接 3 ビン平滑化を算出し、`tanh(ratioDb / 5.5)` で `[-1, +1]` へ写像します。`SpatialSlitAxis.motion` 選択時は L/R へ同一ゲインを適用してステレオ音像を保ち、軸座標バッファを `SpatialSpectrumAnalyzer` と共有します。`Space` ↔ `Motion` 切替は per-hop 1-pole クロスフェードで行います。
 - **ゼロ位相帯域フィルタ**: ゼロパディングなし STFT 上で 4 次 Butterworth（24 dB/oct）の周波数領域ゼロ位相応答（HPF / LPF）を乗算します。二重 Hann 窓と 75% オーバーラップにより時間領域エイリアシングを実用上抑制しており、`.lowLatency`（1024 点）における極低域の遷移幅制約は仕様として許容します。
 - **メイクアップゲイン・クリップ保護**: Wet 側（`Bypass` 内側）へ per-hop 平滑化メイクアップゲインを乗算し、出力段のゼロ遅延ステレオリンク型ピークリミッター（`StereoClipProtector`、`0 dBFS` 以下はビット完全透過）で超過ピークを抑制します。

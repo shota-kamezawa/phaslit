@@ -401,6 +401,125 @@ struct DSPRealtimeZeroAllocationTests {
         #expect(spectrumBuffer.latestSnapshot().frameSequence > 0)
     }
 
+    @Test("StereoSTFTPipeline with Motion axis and live axis switching performs zero allocations")
+    func stftPipelineWithMotionAxisZeroAllocations() throws {
+        let sampleRate = 48_000.0
+        let blockSize = 512
+        let parameterStore = SpatialParameterStore(
+            initial: SpatialParameters(
+                pan: 0.68,
+                width: 0.68,
+                mode: .isolate,
+                axis: .motion,
+                depth: 0.95,
+                monoMonitor: false,
+                bypass: false,
+                hpfEnabled: true,
+                hpfFrequencyHz: 180.0
+            )
+        )
+        let spectrumBuffer = SpatialSpectrumBuffer()
+        spectrumBuffer.setConsumerActive(true)
+        let analyzer = SpatialSpectrumAnalyzer(
+            fftSize: DSPConfiguration.defaultFFTSize,
+            sampleRate: sampleRate,
+            buffer: spectrumBuffer
+        )
+        let processor: any StereoSpectralProcessor = SpatialIsolationProcessor(
+            parameterStore: parameterStore,
+            smoothingFactor: SpatialIsolationProcessor.defaultSmoothingFactor,
+            spectrumAnalyzer: analyzer,
+            fftSize: DSPConfiguration.defaultFFTSize
+        )
+        let pipeline = try StereoSTFTPipeline(
+            configuration: DSPConfiguration(),
+            sampleRate: sampleRate,
+            spectralProcessor: processor
+        )
+
+        let inLeft = UnsafeMutablePointer<Float>.allocate(capacity: blockSize)
+        let inRight = UnsafeMutablePointer<Float>.allocate(capacity: blockSize)
+        let outLeft = UnsafeMutablePointer<Float>.allocate(capacity: blockSize)
+        let outRight = UnsafeMutablePointer<Float>.allocate(capacity: blockSize)
+        defer {
+            inLeft.deallocate()
+            inRight.deallocate()
+            outLeft.deallocate()
+            outRight.deallocate()
+        }
+
+        var sampleIndex = 0
+        while sampleIndex < blockSize {
+            let t = Double(sampleIndex) / sampleRate
+            let value = Float(0.5 * sin(2.0 * Double.pi * 440.0 * t))
+            inLeft[sampleIndex] = value
+            inRight[sampleIndex] = value
+            outLeft[sampleIndex] = 0.0
+            outRight[sampleIndex] = 0.0
+            sampleIndex &+= 1
+        }
+
+        // Warm up caches and fill sliding median windows.
+        var warmup = 0
+        while warmup < 8 {
+            pipeline.process(
+                inputLeft: UnsafePointer(inLeft),
+                inputRight: UnsafePointer(inRight),
+                outputLeft: outLeft,
+                outputRight: outRight,
+                frameCount: blockSize
+            )
+            warmup &+= 1
+        }
+
+        let motionMetrics = RealtimeAllocationTracker.measure {
+            var block = 0
+            while block < 16 {
+                pipeline.process(
+                    inputLeft: UnsafePointer(inLeft),
+                    inputRight: UnsafePointer(inRight),
+                    outputLeft: outLeft,
+                    outputRight: outRight,
+                    frameCount: blockSize
+                )
+                block &+= 1
+            }
+        }
+
+        #expect(motionMetrics.allocations == 0)
+        #expect(motionMetrics.deallocations == 0)
+        #expect(motionMetrics.allocatedBytes == 0)
+
+        // Toggle axis back to space and reset inside zero-allocation scope.
+        parameterStore.update { $0.axis = .space }
+        let switchMetrics = RealtimeAllocationTracker.measure {
+            var block = 0
+            while block < 8 {
+                pipeline.process(
+                    inputLeft: UnsafePointer(inLeft),
+                    inputRight: UnsafePointer(inRight),
+                    outputLeft: outLeft,
+                    outputRight: outRight,
+                    frameCount: blockSize
+                )
+                block &+= 1
+            }
+            pipeline.reset()
+            pipeline.process(
+                inputLeft: UnsafePointer(inLeft),
+                inputRight: UnsafePointer(inRight),
+                outputLeft: outLeft,
+                outputRight: outRight,
+                frameCount: blockSize
+            )
+        }
+
+        #expect(switchMetrics.allocations == 0)
+        #expect(switchMetrics.deallocations == 0)
+        #expect(switchMetrics.allocatedBytes == 0)
+        #expect(spectrumBuffer.latestSnapshot().frameSequence > 0)
+    }
+
     @Test("StereoClipProtector.process performs zero allocations across transparent, limiting, and non-finite inputs")
     func clipProtectorZeroAllocations() {
         let blockSize = 512
