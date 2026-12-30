@@ -28,11 +28,10 @@ README_ICON_SPECS: tuple[tuple[str, str], ...] = (
     ("phaslit-app-icon-light.png", "Default"),
     ("phaslit-app-icon-dark.png", "Dark"),
 )
-README_ICON_POINT_SIZE = 128
-README_ICON_SCALE = 2
+README_ICON_PIXEL_SIZE = 512
 
-ICNS_SOURCE_POINT_SIZE = 512
-ICNS_SOURCE_SCALE = 2
+MASTER_ICON_POINT_SIZE = 512
+MASTER_ICON_SCALE = 2
 
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 ICNS_SIGNATURE = b"icns"
@@ -42,6 +41,68 @@ FALLBACK_ICTOOL_PATHS: tuple[Path, ...] = (
     Path("/Applications/Icon Composer.app/Contents/Executables/ictool"),
     Path("/Applications/Xcode.app/Contents") / ICON_COMPOSER_RELATIVE_ICTOOL,
 )
+
+RENDER_README_ICON_SWIFT = """\
+import CoreGraphics
+import Foundation
+import ImageIO
+import UniformTypeIdentifiers
+
+let args = CommandLine.arguments
+guard args.count == 4, let pixelSize = Int(args[3]), pixelSize > 0 else {
+    fputs("Usage: render_readme_icon <source.png> <output.png> <pixel_size>\\n", stderr)
+    exit(2)
+}
+
+let srcURL = URL(fileURLWithPath: args[1])
+let destURL = URL(fileURLWithPath: args[2])
+
+guard let src = CGImageSourceCreateWithURL(srcURL as CFURL, nil),
+      let srcImage = CGImageSourceCreateImageAtIndex(src, 0, nil) else {
+    fputs("Error: Failed to load source PNG at \\(srcURL.path)\\n", stderr)
+    exit(1)
+}
+
+let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue
+
+guard let ctx = CGContext(
+    data: nil,
+    width: pixelSize,
+    height: pixelSize,
+    bitsPerComponent: 8,
+    bytesPerRow: 0,
+    space: colorSpace,
+    bitmapInfo: bitmapInfo
+) else {
+    fputs("Error: Failed to create CGContext for README icon\\n", stderr)
+    exit(1)
+}
+
+ctx.interpolationQuality = .high
+ctx.draw(srcImage, in: CGRect(x: 0, y: 0, width: pixelSize, height: pixelSize))
+
+guard let resized = ctx.makeImage() else {
+    fputs("Error: Failed to render README icon\\n", stderr)
+    exit(1)
+}
+
+guard let dest = CGImageDestinationCreateWithURL(
+    destURL as CFURL,
+    UTType.png.identifier as CFString,
+    1,
+    nil
+) else {
+    fputs("Error: Failed to create PNG destination at \\(destURL.path)\\n", stderr)
+    exit(1)
+}
+
+CGImageDestinationAddImage(dest, resized, nil)
+guard CGImageDestinationFinalize(dest) else {
+    fputs("Error: Failed to write README icon at \\(destURL.path)\\n", stderr)
+    exit(1)
+}
+"""
 
 RENDER_ICONSET_SWIFT = """\
 import CoreGraphics
@@ -272,42 +333,84 @@ def export_icon_png(
     return 0
 
 
+def export_master_icon_png(
+    ictool_path: Path,
+    icon_bundle: Path,
+    output_path: Path,
+    *,
+    rendition: str,
+    runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+) -> int:
+    code = export_icon_png(
+        ictool_path,
+        icon_bundle,
+        output_path,
+        rendition=rendition,
+        width=MASTER_ICON_POINT_SIZE,
+        height=MASTER_ICON_POINT_SIZE,
+        scale=MASTER_ICON_SCALE,
+        runner=runner,
+    )
+    if code != 0:
+        return code
+    if not output_path.is_file():
+        print(
+            f"Error: ictool succeeded but did not create {output_path}",
+            file=sys.stderr,
+        )
+        return 1
+    return 0
+
+
+def render_readme_icon_png(
+    source_png: Path,
+    output_path: Path,
+    *,
+    pixel_size: int = README_ICON_PIXEL_SIZE,
+    runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+) -> int:
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        render_script = Path(tmp_dir) / "render_readme_icon.swift"
+        render_script.write_text(RENDER_README_ICON_SWIFT, encoding="utf-8")
+        swift_res = runner(
+            ["swift", str(render_script), str(source_png), str(output_path), str(pixel_size)],
+        )
+        if swift_res.returncode != 0:
+            return int(swift_res.returncode)
+    return 0
+
+
 def build_compatibility_icns(
     ictool_path: Path,
     icon_bundle: Path,
     icns_output: Path,
     *,
+    master_png: Path | None = None,
     runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
 ) -> int:
     icns_output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp_dir:
         tmp_path = Path(tmp_dir)
-        master_png = tmp_path / "AppIcon-1024.png"
-        export_code = export_icon_png(
-            ictool_path,
-            icon_bundle,
-            master_png,
-            rendition="Default",
-            width=ICNS_SOURCE_POINT_SIZE,
-            height=ICNS_SOURCE_POINT_SIZE,
-            scale=ICNS_SOURCE_SCALE,
-            runner=runner,
-        )
-        if export_code != 0:
-            return export_code
-        if not master_png.is_file():
-            print(
-                f"Error: ictool succeeded but did not create {master_png}",
-                file=sys.stderr,
+        source_master = master_png
+        if source_master is None:
+            source_master = tmp_path / "AppIcon-1024.png"
+            export_code = export_master_icon_png(
+                ictool_path,
+                icon_bundle,
+                source_master,
+                rendition="Default",
+                runner=runner,
             )
-            return 1
+            if export_code != 0:
+                return export_code
 
         render_script = tmp_path / "render_iconset.swift"
         render_script.write_text(RENDER_ICONSET_SWIFT, encoding="utf-8")
         iconset_dir = tmp_path / "AppIcon.iconset"
         iconset_dir.mkdir()
 
-        swift_res = runner(["swift", str(render_script), str(master_png), str(iconset_dir)])
+        swift_res = runner(["swift", str(render_script), str(source_master), str(iconset_dir)])
         if swift_res.returncode != 0:
             return int(swift_res.returncode)
 
@@ -359,35 +462,49 @@ def main(
 
     generated: list[tuple[Path, bytes]] = []
 
-    if options.generate_readme:
-        print(f"==> Generating README icon PNGs into {options.readme_dir}...")
-        for filename, rendition in README_ICON_SPECS:
-            target = options.readme_dir / filename
-            code = export_icon_png(
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        tmp_path = Path(tmp_dir)
+        default_master_png: Path | None = None
+
+        if options.generate_readme:
+            print(f"==> Generating README icon PNGs into {options.readme_dir}...")
+            for filename, rendition in README_ICON_SPECS:
+                master_png = tmp_path / f"AppIcon-{rendition}-1024.png"
+                code = export_master_icon_png(
+                    ictool_path,
+                    options.icon_bundle,
+                    master_png,
+                    rendition=rendition,
+                    runner=runner,
+                )
+                if code != 0:
+                    return code
+                if rendition == "Default":
+                    default_master_png = master_png
+
+                target = options.readme_dir / filename
+                code = render_readme_icon_png(
+                    master_png,
+                    target,
+                    pixel_size=README_ICON_PIXEL_SIZE,
+                    runner=runner,
+                )
+                if code != 0:
+                    return code
+                generated.append((target, PNG_SIGNATURE))
+
+        if options.generate_icns:
+            print(f"==> Generating compatibility .icns at {options.icns_output}...")
+            code = build_compatibility_icns(
                 ictool_path,
                 options.icon_bundle,
-                target,
-                rendition=rendition,
-                width=README_ICON_POINT_SIZE,
-                height=README_ICON_POINT_SIZE,
-                scale=README_ICON_SCALE,
+                options.icns_output,
+                master_png=default_master_png,
                 runner=runner,
             )
             if code != 0:
                 return code
-            generated.append((target, PNG_SIGNATURE))
-
-    if options.generate_icns:
-        print(f"==> Generating compatibility .icns at {options.icns_output}...")
-        code = build_compatibility_icns(
-            ictool_path,
-            options.icon_bundle,
-            options.icns_output,
-            runner=runner,
-        )
-        if code != 0:
-            return code
-        generated.append((options.icns_output, ICNS_SIGNATURE))
+            generated.append((options.icns_output, ICNS_SIGNATURE))
 
     print("==> Generated files:")
     try:
