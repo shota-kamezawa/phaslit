@@ -8,7 +8,7 @@ Non-Goals: 個別関数カタログ、細かい実装手続き、時系列の変
 
 Phaslit は、依存方向を機械強制するレイヤードアーキテクチャ（`Core` / `Audio` / `Application` / `Presentation`）をベースとし、`Audio` 層を機能スライス（`LiveCapture` / `FilePlayback` / `InputMonitor`）と共通 HAL に垂直分割した構成（上位層から `PhaslitDSP` の純粋な値型ドメインモデルへの参照のみ許容する実務的な Relaxed 規則）を採用しています。
 
-## レイヤー・9 ターゲット依存図
+## レイヤー・10 ターゲット依存図
 
 ```mermaid
 flowchart TB
@@ -30,11 +30,13 @@ flowchart TB
 
     subgraph Core["Core Layer (Sources/Core/)"]
         PhaslitDSP["PhaslitDSP"]
+        PhaslitLocalization["PhaslitLocalization"]
         CPhaslitAtomics["CPhaslitAtomics (C11)"]
     end
 
     PhaslitApp --> PhaslitApplication
     PhaslitApp --> PhaslitDSP
+    PhaslitApp --> PhaslitLocalization
     PhaslitBenchmark --> PhaslitDSP
 
     PhaslitApplication --> PhaslitLiveCapture
@@ -42,24 +44,29 @@ flowchart TB
     PhaslitApplication --> PhaslitInputMonitor
     PhaslitApplication --> PhaslitCoreAudioHAL
     PhaslitApplication --> PhaslitDSP
+    PhaslitApplication -.-> PhaslitLocalization
 
     PhaslitLiveCapture --> PhaslitCoreAudioHAL
     PhaslitLiveCapture --> PhaslitDSP
     PhaslitLiveCapture --> CPhaslitAtomics
+    PhaslitLiveCapture -.-> PhaslitLocalization
 
     PhaslitFilePlayback --> PhaslitCoreAudioHAL
     PhaslitFilePlayback --> PhaslitDSP
     PhaslitFilePlayback --> CPhaslitAtomics
+    PhaslitFilePlayback -.-> PhaslitLocalization
 
     PhaslitInputMonitor --> PhaslitCoreAudioHAL
     PhaslitInputMonitor --> CPhaslitAtomics
     PhaslitInputMonitor -.-> PhaslitDSP
+    PhaslitInputMonitor -.-> PhaslitLocalization
 
     PhaslitCoreAudioHAL --> CPhaslitAtomics
+    PhaslitCoreAudioHAL -.-> PhaslitLocalization
     PhaslitDSP --> CPhaslitAtomics
 ```
 
-> 実線は現行依存、破線は検査上許可される依存（`PhaslitInputMonitor` は低遅延ダイレクトパス構成のため現行未使用）。
+> 実線は現行依存、破線は検査上許可される依存（`PhaslitDSP`・`PhaslitBenchmark` は `PhaslitLocalization` 非依存を維持）。
 
 ### 機械強制される境界規則
 
@@ -75,6 +82,7 @@ flowchart TB
 | 入力モニター | `PhaslitInputMonitor` | `InputMonitorAudioEngine`, `CoreAudioInputMonitorBackend`（調整: `InputMonitorViewModel`） | `PhaslitInputMonitorTests`, `PhaslitApplicationTests` |
 | 共通 HAL | `PhaslitCoreAudioHAL` | `CoreAudioHAL`, `AggregateDeviceConfiguration`, `AudioLatencyMetrics` | `PhaslitCoreAudioHALTests` |
 | DSP・2D スペクトル解析 | `PhaslitDSP`, `CPhaslitAtomics` | `StereoSTFTPipeline`, `SpatialIsolationProcessor`, `MotionAxisEstimator`, `SpatialSpectrumBuffer` | `PhaslitDSPTests` |
+| ローカライズ | `PhaslitLocalization` | `PhaslitL10n`, `PhaslitLanguage` | `PhaslitLocalizationTests` |
 | プリセット・設定永続化 | `PhaslitApplication` | `PhaslitViewModel`, `AudioInputCoordinator`, `UserDefaultsSettingsStore` | `PhaslitApplicationTests` |
 | UI・メニューバー | `PhaslitApp` | `PhaslitApp`, `ContentView`, `MenuBarMenuContentView`（常駐制御: `AppLifecycleController`） | `PhaslitAppTests`, `PhaslitApplicationTests` |
 | オフライン解析 CLI | `PhaslitBenchmark` | `PhaslitAnalyzeCommand`, `OfflineDSPAnalyzer`（製品名: `phaslit-analyze`） | `PhaslitBenchmarkTests` |

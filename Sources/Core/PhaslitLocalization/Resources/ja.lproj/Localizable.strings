@@ -1,0 +1,5 @@
+"app.name" = "Phaslit";
+"common.cancel" = "キャンセル";
+"common.format.semitones" = "%1$d 半音";
+"common.format.summary" = "%1$@ (%2$@)";
+"common.ok" = "OK";
