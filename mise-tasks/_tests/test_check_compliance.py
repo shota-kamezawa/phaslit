@@ -46,11 +46,22 @@ class OptionsFromEnvTests(unittest.TestCase):
 
 class PatternAndExtensionTests(unittest.TestCase):
     def test_private_api_pattern_respects_identifier_boundaries(self) -> None:
-        self.assertIsNotNone(compliance.PRIVATE_API_PATTERN.search("/System/Library/PrivateFrameworks/Foo"))
-        self.assertIsNotNone(compliance.PRIVATE_API_PATTERN.search("let h = dlopen(path, 0)"))
-        self.assertIsNotNone(compliance.PRIVATE_API_PATTERN.search("dlsym(h, name)"))
-        self.assertIsNone(compliance.PRIVATE_API_PATTERN.search("let my_dlopen_wrapper = 1"))
-        self.assertIsNone(compliance.PRIVATE_API_PATTERN.search("func customdlsym() {}"))
+        # Given
+        cases = (
+            ("PrivateFrameworks path matches", "/System/Library/PrivateFrameworks/Foo", True),
+            ("dlopen call matches", "let h = dlopen(path, 0)", True),
+            ("dlsym call matches", "dlsym(h, name)", True),
+            ("identifier containing dlopen ignored", "let my_dlopen_wrapper = 1", False),
+            ("identifier suffixed with dlsym ignored", "func customdlsym() {}", False),
+        )
+
+        for label, sample, should_match in cases:
+            with self.subTest(case=label):
+                # When
+                matched = compliance.PRIVATE_API_PATTERN.search(sample) is not None
+
+                # Then
+                self.assertEqual(matched, should_match)
 
     def test_audio_extension_detection_is_case_insensitive(self) -> None:
         for name in (

@@ -188,38 +188,48 @@ def _make_clean_disasm_and_demangle() -> tuple[str, dict[str, str]]:
 
 class OptionsFromEnvTests(unittest.TestCase):
     def test_defaults_and_flags(self) -> None:
-        self.assertEqual(
-            crs.options_from_env({}),
-            crs.CheckOptions(binary=None, configuration="release", no_build=False, verbose=False),
-        )
-        self.assertEqual(
-            crs.options_from_env(
+        # Given
+        cases = (
+            (
+                "empty env uses release defaults",
+                {},
+                crs.CheckOptions(binary=None, configuration="release", no_build=False, verbose=False),
+            ),
+            (
+                "explicit debug/no_build/scratch_path/verbose flags",
                 {
                     "usage_binary": "/build/App",
                     "usage_configuration": "debug",
                     "usage_no_build": "true",
                     "usage_scratch_path": ".build/release",
                     "usage_verbose": "true",
-                }
+                },
+                crs.CheckOptions(
+                    binary=Path("/build/App"),
+                    configuration="debug",
+                    no_build=True,
+                    scratch_path=".build/release",
+                    verbose=True,
+                ),
             ),
-            crs.CheckOptions(
-                binary=Path("/build/App"),
-                configuration="debug",
-                no_build=True,
-                scratch_path=".build/release",
-                verbose=True,
-            ),
-        )
-        self.assertEqual(
-            crs.options_from_env(
+            (
+                "numeric verbose=1 with release binary",
                 {
                     "usage_binary": "/build/App2",
                     "usage_configuration": "release",
                     "usage_verbose": "1",
-                }
+                },
+                crs.CheckOptions(binary=Path("/build/App2"), configuration="release", no_build=False, verbose=True),
             ),
-            crs.CheckOptions(binary=Path("/build/App2"), configuration="release", no_build=False, verbose=True),
         )
+
+        for label, environ, expected in cases:
+            with self.subTest(case=label):
+                # When
+                actual = crs.options_from_env(environ)
+
+                # Then
+                self.assertEqual(actual, expected)
 
     def test_invalid_configuration_exits_two(self) -> None:
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as ctx:
@@ -271,10 +281,21 @@ _func:
         self.assertEqual(graph.call_graph, {"_func": set()})
 
     def test_strips_only_one_leading_underscore(self) -> None:
-        self.assertEqual(crs.strip_one_leading_underscore("_malloc"), "malloc")
-        self.assertEqual(crs.strip_one_leading_underscore("__Block_copy"), "_Block_copy")
-        self.assertEqual(crs.strip_one_leading_underscore("___stack_chk_fail"), "__stack_chk_fail")
-        self.assertEqual(crs.strip_one_leading_underscore("malloc"), "malloc")
+        # Given
+        cases = (
+            ("single underscore", "_malloc", "malloc"),
+            ("double underscore", "__Block_copy", "_Block_copy"),
+            ("triple underscore", "___stack_chk_fail", "__stack_chk_fail"),
+            ("no leading underscore", "malloc", "malloc"),
+        )
+
+        for label, raw, expected in cases:
+            with self.subTest(case=label):
+                # When
+                actual = crs.strip_one_leading_underscore(raw)
+
+                # Then
+                self.assertEqual(actual, expected)
 
 
 class ClassificationTests(unittest.TestCase):
@@ -310,19 +331,30 @@ class ClassificationTests(unittest.TestCase):
                 self.assertEqual(crs.classify_forbidden_symbol(sym), expected)
 
     def test_allowed_external_boundaries(self) -> None:
-        self.assertTrue(crs.is_allowed_external_symbol("_AudioUnitRender", "AudioUnitRender"))
-        self.assertTrue(crs.is_allowed_external_symbol("_vDSP_vmul", "vDSP_vmul"))
-        self.assertTrue(crs.is_allowed_external_symbol("_memcpy", "memcpy"))
-        self.assertTrue(crs.is_allowed_external_symbol("___exp10f", "__exp10f"))
-        self.assertTrue(crs.is_allowed_external_symbol("___stack_chk_fail", "__stack_chk_fail"))
-        self.assertTrue(crs.is_allowed_external_symbol("_swift_getObjectType", "swift_getObjectType"))
-        self.assertTrue(
-            crs.is_allowed_external_symbol(
+        # Given
+        cases = (
+            ("AudioUnitRender allowed", "_AudioUnitRender", "AudioUnitRender", True),
+            ("vDSP_vmul allowed", "_vDSP_vmul", "vDSP_vmul", True),
+            ("memcpy allowed", "_memcpy", "memcpy", True),
+            ("__exp10f allowed", "___exp10f", "__exp10f", True),
+            ("__stack_chk_fail allowed", "___stack_chk_fail", "__stack_chk_fail", True),
+            ("swift_getObjectType allowed", "_swift_getObjectType", "swift_getObjectType", True),
+            (
+                "CoreAudio buffer pointer getter allowed",
                 "_$s9CoreAudio...",
                 "CoreAudio.UnsafeMutableAudioBufferListPointer.count.getter : Swift.Int",
-            )
+                True,
+            ),
+            ("unknown C function rejected", "_some_unknown_c_fn", "some_unknown_c_fn", False),
         )
-        self.assertFalse(crs.is_allowed_external_symbol("_some_unknown_c_fn", "some_unknown_c_fn"))
+
+        for label, raw, demangled, expected in cases:
+            with self.subTest(case=label):
+                # When
+                actual = crs.is_allowed_external_symbol(raw, demangled)
+
+                # Then
+                self.assertEqual(actual, expected)
 
 
 class CallGraphAnalysisTests(unittest.TestCase):

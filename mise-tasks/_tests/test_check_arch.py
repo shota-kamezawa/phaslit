@@ -468,12 +468,13 @@ class ParseTargetsDumpPackageTests(unittest.TestCase):
         ):
             arch.parse_targets_dump_package("/work/repo")
 
-        for bad_stdout in (
-            "{not-json",
-            json.dumps({"targets": [{"type": "regular"}]}),
-            json.dumps({"targets": [{"name": "A", "dependencies": ["bad"]}]}),
-            json.dumps({"targets": [{"name": "A", "dependencies": [{"unknown": []}]}]}),
-        ):
+        bad_payload_cases = (
+            ("invalid JSON", "{not-json"),
+            ("missing target name", json.dumps({"targets": [{"type": "regular"}]})),
+            ("non-dict dependency", json.dumps({"targets": [{"name": "A", "dependencies": ["bad"]}]})),
+            ("unknown dependency kind", json.dumps({"targets": [{"name": "A", "dependencies": [{"unknown": []}]}]})),
+        )
+        for label, bad_stdout in bad_payload_cases:
             completed = subprocess.CompletedProcess(
                 args=["swift", "package", "dump-package"],
                 returncode=0,
@@ -481,6 +482,7 @@ class ParseTargetsDumpPackageTests(unittest.TestCase):
                 stderr="",
             )
             with (
+                self.subTest(case=label),
                 mock.patch.object(arch.subprocess, "run", return_value=completed),
                 self.assertRaises(arch.PackageParseError),
             ):

@@ -21,16 +21,33 @@ class BacktickAndDetectorTests(unittest.TestCase):
                 self.assertIsNotNone(lang.JAPANESE_CHAR_PATTERN.search(sample))
 
     def test_strip_backtick_spans_exempts_quoted_ui_labels_only(self) -> None:
-        self.assertEqual(lang.strip_backtick_spans("Uses `システムデフォルト` mode"), "Uses  mode")
-        self.assertEqual(lang.strip_backtick_spans("Uses ``a `日本語` b`` label"), "Uses  label")
-        self.assertEqual(lang.strip_backtick_spans("Unclosed `日本語 text"), "Unclosed `日本語 text")
-        self.assertIsNotNone(
-            lang._find_japanese_excerpt("Uses `システムデフォルト` と説明", allow_backtick_quotes=True)
+        # Given
+        strip_cases = (
+            ("single backtick span", "Uses `システムデフォルト` mode", "Uses  mode"),
+            ("double backtick span", "Uses ``a `日本語` b`` label", "Uses  label"),
+            ("unclosed backtick preserved", "Unclosed `日本語 text", "Unclosed `日本語 text"),
         )
-        self.assertIsNone(lang._find_japanese_excerpt("Uses `システムデフォルト` label", allow_backtick_quotes=True))
-        self.assertIsNotNone(
-            lang._find_japanese_excerpt("Uses `システムデフォルト` label", allow_backtick_quotes=False)
+        excerpt_cases = (
+            ("japanese outside backticks detected", "Uses `システムデフォルト` と説明", True, True),
+            ("japanese inside backticks exempted when allowed", "Uses `システムデフォルト` label", True, False),
+            ("japanese inside backticks detected when disallowed", "Uses `システムデフォルト` label", False, True),
         )
+
+        for label, sample, expected in strip_cases:
+            with self.subTest(kind="strip", case=label):
+                # When
+                actual = lang.strip_backtick_spans(sample)
+
+                # Then
+                self.assertEqual(actual, expected)
+
+        for label, sample, allow_backtick_quotes, expect_match in excerpt_cases:
+            with self.subTest(kind="excerpt", case=label):
+                # When
+                actual = lang._find_japanese_excerpt(sample, allow_backtick_quotes=allow_backtick_quotes) is not None
+
+                # Then
+                self.assertEqual(actual, expect_match)
 
     def test_long_excerpt_is_truncated(self) -> None:
         text = "あ" * 100

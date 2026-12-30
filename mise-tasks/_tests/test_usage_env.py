@@ -15,30 +15,77 @@ class UsageEnvTests(unittest.TestCase):
         self.assertFalse(reloaded.usage_bool("force", environ={}))
 
     def test_usage_bool_parses_truthy_falsy_and_default(self) -> None:
-        self.assertFalse(usage_env.usage_bool("force", environ={}))
-        self.assertTrue(usage_env.usage_bool("force", environ={}, default=True))
-        self.assertFalse(usage_env.usage_bool("force", environ={"usage_force": ""}))
-        self.assertTrue(usage_env.usage_bool("force", environ={"usage_force": "true"}))
-        self.assertTrue(usage_env.usage_bool("force", environ={"usage_force": "TRUE"}))
-        self.assertTrue(usage_env.usage_bool("force", environ={"usage_force": "1"}))
-        self.assertFalse(usage_env.usage_bool("force", environ={"usage_force": "false"}))
-        self.assertFalse(usage_env.usage_bool("force", environ={"usage_force": "0"}))
+        # Given
+        cases = (
+            ("missing with default False", {}, False, False),
+            ("missing with default True", {}, True, True),
+            ("empty string -> False", {"usage_force": ""}, False, False),
+            ("lowercase true -> True", {"usage_force": "true"}, False, True),
+            ("uppercase TRUE -> True", {"usage_force": "TRUE"}, False, True),
+            ("numeric 1 -> True", {"usage_force": "1"}, False, True),
+            ("lowercase false -> False", {"usage_force": "false"}, False, False),
+            ("numeric 0 -> False", {"usage_force": "0"}, False, False),
+        )
+
+        for label, environ, default, expected in cases:
+            with self.subTest(case=label):
+                # When
+                actual = usage_env.usage_bool("force", environ=environ, default=default)
+
+                # Then
+                self.assertEqual(actual, expected)
 
     def test_usage_str_and_path(self) -> None:
-        self.assertIsNone(usage_env.usage_str("spec", environ={}))
-        self.assertEqual(usage_env.usage_str("spec", environ={}, default="all"), "all")
-        self.assertEqual(usage_env.usage_str("spec", environ={"usage_spec": ""}, default="all"), "all")
-        self.assertEqual(usage_env.usage_str("spec", environ={"usage_spec": "Swap"}), "Swap")
-        self.assertEqual(usage_env.usage_str("spec", environ={"usage_spec": "  "}), "  ")
+        # Given
+        str_cases = (
+            ("missing without default -> None", {}, None, None),
+            ("missing with default -> default", {}, "all", "all"),
+            ("empty string falls back to default", {"usage_spec": ""}, "all", "all"),
+            ("non-empty value returned verbatim", {"usage_spec": "Swap"}, None, "Swap"),
+            ("whitespace value preserved", {"usage_spec": "  "}, None, "  "),
+        )
+        path_cases = (
+            ("missing without default -> None", {}, None, None),
+            ("missing with default -> default", {}, Path("/repo"), Path("/repo")),
+            ("explicit path converted to Path", {"usage_root": "/work/repo"}, None, Path("/work/repo")),
+        )
 
-        self.assertIsNone(usage_env.usage_path("root", environ={}))
-        self.assertEqual(usage_env.usage_path("root", environ={}, default=Path("/repo")), Path("/repo"))
-        self.assertEqual(usage_env.usage_path("root", environ={"usage_root": "/work/repo"}), Path("/work/repo"))
+        for label, environ, default, expected in str_cases:
+            with self.subTest(kind="str", case=label):
+                # When
+                actual = usage_env.usage_str("spec", environ=environ, default=default)
+
+                # Then
+                self.assertEqual(actual, expected)
+
+        for label, environ, default, expected in path_cases:
+            with self.subTest(kind="path", case=label):
+                # When
+                actual = usage_env.usage_path("root", environ=environ, default=default)
+
+                # Then
+                self.assertEqual(actual, expected)
 
     def test_usage_int_parses_and_validates_minimum(self) -> None:
-        self.assertIsNone(usage_env.usage_int("max_samples", environ={}))
-        self.assertEqual(usage_env.usage_int("max_samples", environ={}, default=25), 25)
-        self.assertEqual(usage_env.usage_int("max_samples", environ={"usage_max_samples": "50"}, minimum=1), 50)
+        # Given
+        valid_cases = (
+            ("missing without default -> None", {}, None, None, None),
+            ("missing with default -> default", {}, 25, None, 25),
+            ("valid integer above minimum", {"usage_max_samples": "50"}, None, 1, 50),
+        )
+
+        for label, environ, default, minimum, expected in valid_cases:
+            with self.subTest(kind="valid", case=label):
+                # When
+                actual = usage_env.usage_int(
+                    "max_samples",
+                    environ=environ,
+                    default=default,
+                    minimum=minimum,
+                )
+
+                # Then
+                self.assertEqual(actual, expected)
 
         with self.assertRaisesRegex(ValueError, "--max-samples must be an integer"):
             usage_env.usage_int("max_samples", environ={"usage_max_samples": "abc"})
@@ -46,12 +93,20 @@ class UsageEnvTests(unittest.TestCase):
             usage_env.usage_int("max_samples", environ={"usage_max_samples": "0"}, minimum=1)
 
     def test_usage_list_splits_shell_quoted_values(self) -> None:
-        self.assertEqual(usage_env.usage_list("paths", environ={}), [])
-        self.assertEqual(usage_env.usage_list("paths", environ={"usage_paths": "   "}), [])
-        self.assertEqual(
-            usage_env.usage_list("paths", environ={"usage_paths": "'a b.py' c.py"}),
-            ["a b.py", "c.py"],
+        # Given
+        cases = (
+            ("missing -> empty list", {}, []),
+            ("whitespace only -> empty list", {"usage_paths": "   "}, []),
+            ("shell-quoted tokens preserved", {"usage_paths": "'a b.py' c.py"}, ["a b.py", "c.py"]),
         )
+
+        for label, environ, expected in cases:
+            with self.subTest(case=label):
+                # When
+                actual = usage_env.usage_list("paths", environ=environ)
+
+                # Then
+                self.assertEqual(actual, expected)
 
 
 if __name__ == "__main__":

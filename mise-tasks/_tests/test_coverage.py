@@ -59,13 +59,24 @@ class OptionsFromEnvTests(unittest.TestCase):
         )
 
     def test_has_partial_test_filter_detection(self) -> None:
-        self.assertTrue(cov.has_partial_test_filter(["--filter", "DSP"]))
-        self.assertTrue(cov.has_partial_test_filter(["--filter=DSP"]))
-        self.assertTrue(cov.has_partial_test_filter(["--skip", "Slow"]))
-        self.assertTrue(cov.has_partial_test_filter(["--skip=Slow"]))
-        self.assertFalse(cov.has_partial_test_filter(["--skip-build", "--parallel"]))
-        self.assertFalse(cov.has_partial_test_filter(["--skip-update"]))
-        self.assertFalse(cov.has_partial_test_filter([]))
+        # Given
+        cases = (
+            ("--filter separate arg", ["--filter", "DSP"], True),
+            ("--filter= inline arg", ["--filter=DSP"], True),
+            ("--skip separate arg", ["--skip", "Slow"], True),
+            ("--skip= inline arg", ["--skip=Slow"], True),
+            ("--skip-build and --parallel are not filters", ["--skip-build", "--parallel"], False),
+            ("--skip-update is not a filter", ["--skip-update"], False),
+            ("empty args", [], False),
+        )
+
+        for label, args, expected in cases:
+            with self.subTest(case=label):
+                # When
+                actual = cov.has_partial_test_filter(args)
+
+                # Then
+                self.assertEqual(actual, expected)
 
 
 class DiscoverTestBinariesTests(unittest.TestCase):
