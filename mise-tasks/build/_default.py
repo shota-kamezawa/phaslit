@@ -3,6 +3,7 @@
 # USAGE flag "--configuration <config>" help="Build configuration" default="release" {
 # USAGE   choices "debug" "release"
 # USAGE }
+# USAGE flag "--scratch-path <path>" help="Override SwiftPM scratch directory"
 """Build and assemble the ad-hoc signed Phaslit.app macOS bundle."""
 
 from __future__ import annotations
@@ -35,6 +36,13 @@ def configuration_from_env(environ: Mapping[str, str] | None = None) -> str:
         print(f"Error: Invalid build configuration '{configuration}'. Expected debug or release.", file=sys.stderr)
         raise SystemExit(1)
     return configuration
+
+
+def resolve_scratch_path(root_dir: Path, scratch_path: str | None) -> str | None:
+    if not scratch_path:
+        return None
+    candidate = Path(scratch_path)
+    return str(candidate if candidate.is_absolute() else root_dir / candidate)
 
 
 def is_actool_available(
@@ -189,12 +197,18 @@ def main(
         return 1
 
     print(f"==> Building {PRODUCT_NAME} ({configuration})...")
+    scratch_args: list[str] = []
+    resolved_scratch = resolve_scratch_path(resolved_root, usage_str("scratch_path", environ=environ))
+    if resolved_scratch is not None:
+        scratch_args = ["--scratch-path", resolved_scratch]
+
     build_res = runner(
         [
             "swift",
             "build",
             "--package-path",
             str(resolved_root),
+            *scratch_args,
             "-c",
             configuration,
             "--product",
@@ -210,6 +224,7 @@ def main(
             "build",
             "--package-path",
             str(resolved_root),
+            *scratch_args,
             "-c",
             configuration,
             "--show-bin-path",

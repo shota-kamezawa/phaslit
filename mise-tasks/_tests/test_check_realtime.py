@@ -198,10 +198,17 @@ class OptionsFromEnvTests(unittest.TestCase):
                     "usage_binary": "/build/App",
                     "usage_configuration": "debug",
                     "usage_no_build": "true",
+                    "usage_scratch_path": ".build/release",
                     "usage_verbose": "true",
                 }
             ),
-            crs.CheckOptions(binary=Path("/build/App"), configuration="debug", no_build=True, verbose=True),
+            crs.CheckOptions(
+                binary=Path("/build/App"),
+                configuration="debug",
+                no_build=True,
+                scratch_path=".build/release",
+                verbose=True,
+            ),
         )
         self.assertEqual(
             crs.options_from_env(
@@ -477,6 +484,78 @@ class SubprocessAndMainTests(unittest.TestCase):
 
             with self.assertRaisesRegex(crs.RealtimeSafetyError, "Failed to execute 'otool'"):
                 crs.disassemble_binary(root / "App", runner=otool_os_err)
+
+    def test_resolve_binary_path_forwards_scratch_path(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            exe = bin_dir / "PhaslitApp"
+            exe.write_bytes(b"mach-o")
+            abs_scratch = root / "abs-release"
+
+            for raw_scratch, expected_scratch in (
+                (".build/release", str(root / ".build" / "release")),
+                (str(abs_scratch), str(abs_scratch)),
+            ):
+                for no_build in (False, True):
+                    commands: list[list[str]] = []
+
+                    def fake_runner(
+                        args: list[str],
+                        *,
+                        _cmds: list[list[str]] = commands,
+                        _bin_dir: Path = bin_dir,
+                        **_kwargs: object,
+                    ) -> subprocess.CompletedProcess[str]:
+                        _cmds.append(args)
+                        stdout = f"{_bin_dir}\n" if "--show-bin-path" in args else ""
+                        return _completed(args, returncode=0, stdout=stdout)
+
+                    with redirect_stdout(io.StringIO()):
+                        resolved = crs.resolve_binary_path(
+                            crs.CheckOptions(
+                                configuration="release",
+                                no_build=no_build,
+                                scratch_path=raw_scratch,
+                            ),
+                            root_dir=root,
+                            runner=fake_runner,
+                        )
+
+                    self.assertEqual(resolved, exe)
+                    expected_show = [
+                        "swift",
+                        "build",
+                        "--package-path",
+                        str(root),
+                        "--scratch-path",
+                        expected_scratch,
+                        "-c",
+                        "release",
+                        "--show-bin-path",
+                    ]
+                    if no_build:
+                        self.assertEqual(commands, [expected_show])
+                    else:
+                        self.assertEqual(
+                            commands,
+                            [
+                                [
+                                    "swift",
+                                    "build",
+                                    "--package-path",
+                                    str(root),
+                                    "--scratch-path",
+                                    expected_scratch,
+                                    "-c",
+                                    "release",
+                                    "--product",
+                                    "PhaslitApp",
+                                ],
+                                expected_show,
+                            ],
+                        )
 
     def test_main_end_to_end_success_and_failure(self) -> None:
         disasm, dem_map = _make_clean_disasm_and_demangle()
