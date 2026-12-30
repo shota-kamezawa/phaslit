@@ -9,75 +9,129 @@ import Testing
 struct InputMonitorModelsAndAtomicsTests {
     // MARK: - InputMonitorChannelRouting
 
-    @Test("availableOptions generates expected mono and stereo choices for 0, 1, 2, 3, and 4 channels")
-    func channelRoutingAvailableOptions() {
-        #expect(InputMonitorChannelRouting.availableOptions(forInputChannelCount: 0).isEmpty)
-        #expect(InputMonitorChannelRouting.availableOptions(forInputChannelCount: -2).isEmpty)
+    struct AvailableOptionsCase: Sendable, CustomTestStringConvertible {
+        let label: String
+        let channelCount: Int
+        let expected: [InputMonitorChannelRouting]
 
-        #expect(
-            InputMonitorChannelRouting.availableOptions(forInputChannelCount: 1) == [
-                .mono(channelIndex: 0)
-            ]
-        )
-
-        #expect(
-            InputMonitorChannelRouting.availableOptions(forInputChannelCount: 2) == [
-                .mono(channelIndex: 0),
-                .mono(channelIndex: 1),
-                .stereo(leftChannelIndex: 0, rightChannelIndex: 1),
-            ]
-        )
-
-        #expect(
-            InputMonitorChannelRouting.availableOptions(forInputChannelCount: 3) == [
-                .mono(channelIndex: 0),
-                .mono(channelIndex: 1),
-                .mono(channelIndex: 2),
-                .stereo(leftChannelIndex: 0, rightChannelIndex: 1),
-            ]
-        )
-
-        #expect(
-            InputMonitorChannelRouting.availableOptions(forInputChannelCount: 4) == [
-                .mono(channelIndex: 0),
-                .mono(channelIndex: 1),
-                .mono(channelIndex: 2),
-                .mono(channelIndex: 3),
-                .stereo(leftChannelIndex: 0, rightChannelIndex: 1),
-                .stereo(leftChannelIndex: 2, rightChannelIndex: 3),
-            ]
-        )
+        var testDescription: String { label }
     }
 
-    @Test("resolved safely falls back when channel routing exceeds input device channels")
-    func channelRoutingFallbackResolution() {
-        // 1-channel device always falls back to Ch 1 Mono.
-        #expect(InputMonitorChannelRouting.ch1Mono.resolved(forInputChannelCount: 1) == .ch1Mono)
-        #expect(InputMonitorChannelRouting.ch2Mono.resolved(forInputChannelCount: 1) == .ch1Mono)
-        #expect(InputMonitorChannelRouting.ch1And2Stereo.resolved(forInputChannelCount: 1) == .ch1Mono)
-        #expect(InputMonitorChannelRouting.mono(channelIndex: -1).resolved(forInputChannelCount: 1) == .ch1Mono)
-        #expect(InputMonitorChannelRouting.ch1And2Stereo.resolved(forInputChannelCount: 0) == .ch1Mono)
+    @Test(
+        "availableOptions generates expected mono and stereo choices for 0, 1, 2, 3, and 4 channels",
+        arguments: [
+            AvailableOptionsCase(label: "0 channels -> empty", channelCount: 0, expected: []),
+            AvailableOptionsCase(label: "-2 channels -> empty", channelCount: -2, expected: []),
+            AvailableOptionsCase(label: "1 channel -> Ch 1 Mono", channelCount: 1, expected: [.mono(channelIndex: 0)]),
+            AvailableOptionsCase(
+                label: "2 channels -> Ch 1/2 Mono + Ch 1-2 Stereo",
+                channelCount: 2,
+                expected: [
+                    .mono(channelIndex: 0), .mono(channelIndex: 1), .stereo(leftChannelIndex: 0, rightChannelIndex: 1),
+                ]
+            ),
+            AvailableOptionsCase(
+                label: "3 channels -> Ch 1/2/3 Mono + Ch 1-2 Stereo",
+                channelCount: 3,
+                expected: [
+                    .mono(channelIndex: 0),
+                    .mono(channelIndex: 1),
+                    .mono(channelIndex: 2),
+                    .stereo(leftChannelIndex: 0, rightChannelIndex: 1),
+                ]
+            ),
+            AvailableOptionsCase(
+                label: "4 channels -> Ch 1..4 Mono + Ch 1-2/3-4 Stereo",
+                channelCount: 4,
+                expected: [
+                    .mono(channelIndex: 0),
+                    .mono(channelIndex: 1),
+                    .mono(channelIndex: 2),
+                    .mono(channelIndex: 3),
+                    .stereo(leftChannelIndex: 0, rightChannelIndex: 1),
+                    .stereo(leftChannelIndex: 2, rightChannelIndex: 3),
+                ]
+            ),
+        ]
+    )
+    func channelRoutingAvailableOptions(testCase: AvailableOptionsCase) {
+        // When
+        let actual = InputMonitorChannelRouting.availableOptions(forInputChannelCount: testCase.channelCount)
 
-        // 2-channel device preserves valid choices and falls back out-of-range choices safely.
-        #expect(InputMonitorChannelRouting.ch2Mono.resolved(forInputChannelCount: 2) == .ch2Mono)
-        #expect(InputMonitorChannelRouting.ch1And2Stereo.resolved(forInputChannelCount: 2) == .ch1And2Stereo)
-        #expect(InputMonitorChannelRouting.mono(channelIndex: 3).resolved(forInputChannelCount: 2) == .ch1Mono)
-        #expect(InputMonitorChannelRouting.mono(channelIndex: -2).resolved(forInputChannelCount: 2) == .ch1Mono)
-        #expect(
-            InputMonitorChannelRouting.stereo(leftChannelIndex: 2, rightChannelIndex: 3)
-                .resolved(forInputChannelCount: 2) == .ch1And2Stereo
-        )
-        #expect(
-            InputMonitorChannelRouting.stereo(leftChannelIndex: -1, rightChannelIndex: 1)
-                .resolved(forInputChannelCount: 2) == .ch1And2Stereo
-        )
+        // Then
+        #expect(actual == testCase.expected)
+    }
 
-        // 4-channel device preserves Ch 3-4 stereo and Ch 4 mono.
+    struct RoutingFallbackCase: Sendable, CustomTestStringConvertible {
+        let label: String
+        let routing: InputMonitorChannelRouting
+        let channelCount: Int
+        let expected: InputMonitorChannelRouting
+
+        var testDescription: String { label }
+    }
+
+    @Test(
+        "resolved safely falls back when channel routing exceeds input device channels",
+        arguments: [
+            // 1-channel and 0-channel devices always fall back to Ch 1 Mono.
+            RoutingFallbackCase(
+                label: "1ch: ch1Mono preserved", routing: .ch1Mono, channelCount: 1, expected: .ch1Mono),
+            RoutingFallbackCase(
+                label: "1ch: ch2Mono -> ch1Mono", routing: .ch2Mono, channelCount: 1, expected: .ch1Mono),
+            RoutingFallbackCase(
+                label: "1ch: ch1And2Stereo -> ch1Mono", routing: .ch1And2Stereo, channelCount: 1, expected: .ch1Mono),
+            RoutingFallbackCase(
+                label: "1ch: negative mono -> ch1Mono", routing: .mono(channelIndex: -1), channelCount: 1,
+                expected: .ch1Mono),
+            RoutingFallbackCase(
+                label: "0ch: ch1And2Stereo -> ch1Mono", routing: .ch1And2Stereo, channelCount: 0, expected: .ch1Mono),
+            // 2-channel device preserves valid choices and falls back out-of-range choices safely.
+            RoutingFallbackCase(
+                label: "2ch: ch2Mono preserved", routing: .ch2Mono, channelCount: 2, expected: .ch2Mono),
+            RoutingFallbackCase(
+                label: "2ch: ch1And2Stereo preserved", routing: .ch1And2Stereo, channelCount: 2,
+                expected: .ch1And2Stereo),
+            RoutingFallbackCase(
+                label: "2ch: mono(3) -> ch1Mono", routing: .mono(channelIndex: 3), channelCount: 2, expected: .ch1Mono),
+            RoutingFallbackCase(
+                label: "2ch: mono(-2) -> ch1Mono", routing: .mono(channelIndex: -2), channelCount: 2, expected: .ch1Mono
+            ),
+            RoutingFallbackCase(
+                label: "2ch: stereo(2,3) -> ch1And2Stereo",
+                routing: .stereo(leftChannelIndex: 2, rightChannelIndex: 3),
+                channelCount: 2,
+                expected: .ch1And2Stereo
+            ),
+            RoutingFallbackCase(
+                label: "2ch: stereo(-1,1) -> ch1And2Stereo",
+                routing: .stereo(leftChannelIndex: -1, rightChannelIndex: 1),
+                channelCount: 2,
+                expected: .ch1And2Stereo
+            ),
+            // 4-channel device preserves Ch 3-4 stereo.
+            RoutingFallbackCase(
+                label: "4ch: stereo(2,3) preserved",
+                routing: .stereo(leftChannelIndex: 2, rightChannelIndex: 3),
+                channelCount: 4,
+                expected: .stereo(leftChannelIndex: 2, rightChannelIndex: 3)
+            ),
+        ]
+    )
+    func channelRoutingFallbackResolution(testCase: RoutingFallbackCase) {
+        // When
+        let resolved = testCase.routing.resolved(forInputChannelCount: testCase.channelCount)
+
+        // Then
+        #expect(resolved == testCase.expected)
+    }
+
+    @Test("InputMonitorChannelRouting exposes validity, 1-based display names, and distinct IDs")
+    func channelRoutingMetadataAndValidity() {
         let ch34 = InputMonitorChannelRouting.stereo(leftChannelIndex: 2, rightChannelIndex: 3)
         #expect(ch34.isValid(forInputChannelCount: 4))
         #expect(!ch34.isValid(forInputChannelCount: 2))
         #expect(!ch34.isValid(forInputChannelCount: 0))
-        #expect(ch34.resolved(forInputChannelCount: 4) == ch34)
 
         // Display names and identifiers are 1-based and distinct.
         #expect(InputMonitorChannelRouting.ch1Mono.displayName == "Ch 1 (Mono → 両耳)")
@@ -91,36 +145,115 @@ struct InputMonitorModelsAndAtomicsTests {
         #expect(InputMonitorChannelRouting.ch1Mono.id != InputMonitorChannelRouting.ch1And2Stereo.id)
     }
 
-    @Test("InputMonitorChannelRouting Codable round-trips and sanitizes corrupted payloads")
-    func channelRoutingCodable() throws {
-        let cases: [InputMonitorChannelRouting] = [
-            .mono(channelIndex: 0),
+    @Test(
+        "InputMonitorChannelRouting Codable round-trips valid routings accurately",
+        arguments: [
+            InputMonitorChannelRouting.mono(channelIndex: 0),
             .mono(channelIndex: 3),
             .stereo(leftChannelIndex: 0, rightChannelIndex: 1),
             .stereo(leftChannelIndex: 2, rightChannelIndex: 3),
         ]
-        for original in cases {
-            let encoded = try JSONEncoder().encode(original)
-            let decoded = try JSONDecoder().decode(InputMonitorChannelRouting.self, from: encoded)
-            #expect(decoded == original)
-        }
+    )
+    func channelRoutingCodableRoundTrip(original: InputMonitorChannelRouting) throws {
+        // When
+        let encoded = try JSONEncoder().encode(original)
+        let decoded = try JSONDecoder().decode(InputMonitorChannelRouting.self, from: encoded)
 
-        let corruptedKind = Data(#"{"kind":"surround","channelIndex":5}"#.utf8)
-        let fallback = try JSONDecoder().decode(InputMonitorChannelRouting.self, from: corruptedKind)
-        #expect(fallback == .default)
+        // Then
+        #expect(decoded == original)
+    }
 
-        let negativeMono = Data(#"{"kind":"mono","channelIndex":-4}"#.utf8)
-        let clampedMono = try JSONDecoder().decode(InputMonitorChannelRouting.self, from: negativeMono)
-        #expect(clampedMono == .mono(channelIndex: 0))
+    struct CorruptedRoutingJSONCase: Sendable, CustomTestStringConvertible {
+        let label: String
+        let json: String
+        let expected: InputMonitorChannelRouting
 
-        let negativeStereo = Data(#"{"kind":"stereo","leftChannelIndex":-2,"rightChannelIndex":-1}"#.utf8)
-        let clampedStereo = try JSONDecoder().decode(InputMonitorChannelRouting.self, from: negativeStereo)
-        #expect(clampedStereo == .stereo(leftChannelIndex: 0, rightChannelIndex: 0))
+        var testDescription: String { label }
+    }
+
+    @Test(
+        "InputMonitorChannelRouting Codable sanitizes corrupted and negative payloads",
+        arguments: [
+            CorruptedRoutingJSONCase(
+                label: "unknown kind -> default",
+                json: #"{"kind":"surround","channelIndex":5}"#,
+                expected: .default
+            ),
+            CorruptedRoutingJSONCase(
+                label: "negative mono index -> 0",
+                json: #"{"kind":"mono","channelIndex":-4}"#,
+                expected: .mono(channelIndex: 0)
+            ),
+            CorruptedRoutingJSONCase(
+                label: "negative stereo indices -> (0, 0)",
+                json: #"{"kind":"stereo","leftChannelIndex":-2,"rightChannelIndex":-1}"#,
+                expected: .stereo(leftChannelIndex: 0, rightChannelIndex: 0)
+            ),
+        ]
+    )
+    func channelRoutingCodableSanitization(testCase: CorruptedRoutingJSONCase) throws {
+        // When
+        let decoded = try JSONDecoder().decode(InputMonitorChannelRouting.self, from: Data(testCase.json.utf8))
+
+        // Then
+        #expect(decoded == testCase.expected)
     }
 
     // MARK: - InputMonitorBufferSize
 
-    @Test("InputMonitorBufferSize exposes 64/128/256/512 presets with duration and clamping helpers")
+    struct BufferSizeClampCase: Sendable, CustomTestStringConvertible {
+        let label: String
+        let size: InputMonitorBufferSize
+        let range: ClosedRange<UInt32>
+        let expected: UInt32
+
+        var testDescription: String { label }
+    }
+
+    @Test(
+        "InputMonitorBufferSize clamps preset frame sizes within hardware range",
+        arguments: [
+            BufferSizeClampCase(label: "64 within 128...512 -> 128", size: .frames64, range: 128...512, expected: 128),
+            BufferSizeClampCase(
+                label: "256 within 128...512 -> 256", size: .frames256, range: 128...512, expected: 256),
+            BufferSizeClampCase(label: "512 within 64...256 -> 256", size: .frames512, range: 64...256, expected: 256),
+        ]
+    )
+    func bufferSizeClampsWithinHardwareRange(testCase: BufferSizeClampCase) {
+        // When
+        let actual = testCase.size.clampedFrameSize(within: testCase.range)
+
+        // Then
+        #expect(actual == testCase.expected)
+    }
+
+    struct NearestBufferSizeCase: Sendable, CustomTestStringConvertible {
+        let label: String
+        let frameSize: UInt32
+        let expected: InputMonitorBufferSize
+
+        var testDescription: String { label }
+    }
+
+    @Test(
+        "InputMonitorBufferSize.nearest selects the closest preset for arbitrary frame counts",
+        arguments: [
+            NearestBufferSizeCase(label: "32 -> frames64", frameSize: 32, expected: .frames64),
+            NearestBufferSizeCase(label: "96 -> frames64", frameSize: 96, expected: .frames64),
+            NearestBufferSizeCase(label: "120 -> frames128", frameSize: 120, expected: .frames128),
+            NearestBufferSizeCase(label: "200 -> frames256", frameSize: 200, expected: .frames256),
+            NearestBufferSizeCase(label: "1024 -> frames512", frameSize: 1024, expected: .frames512),
+        ]
+    )
+    func bufferSizeNearestSelection(testCase: NearestBufferSizeCase) {
+        // When
+        let actual = InputMonitorBufferSize.nearest(to: testCase.frameSize)
+
+        // Then
+        #expect(actual == testCase.expected)
+    }
+
+    @Test("InputMonitorBufferSize exposes 64/128/256/512 presets with duration and Codable support")
     func bufferSizePresetsAndHelpers() throws {
         #expect(InputMonitorBufferSize.allCases.map(\.rawValue) == [64, 128, 256, 512])
         #expect(InputMonitorBufferSize.default == .frames128)
@@ -132,16 +265,6 @@ struct InputMonitorModelsAndAtomicsTests {
         #expect(abs(duration - (128.0 / 48_000.0)) < 1e-9)
         #expect(InputMonitorBufferSize.frames128.durationSeconds(atSampleRate: 0) == 0)
         #expect(InputMonitorBufferSize.frames128.durationSeconds(atSampleRate: .nan) == 0)
-
-        #expect(InputMonitorBufferSize.frames64.clampedFrameSize(within: 128...512) == 128)
-        #expect(InputMonitorBufferSize.frames256.clampedFrameSize(within: 128...512) == 256)
-        #expect(InputMonitorBufferSize.frames512.clampedFrameSize(within: 64...256) == 256)
-
-        #expect(InputMonitorBufferSize.nearest(to: 32) == .frames64)
-        #expect(InputMonitorBufferSize.nearest(to: 96) == .frames64)
-        #expect(InputMonitorBufferSize.nearest(to: 120) == .frames128)
-        #expect(InputMonitorBufferSize.nearest(to: 200) == .frames256)
-        #expect(InputMonitorBufferSize.nearest(to: 1024) == .frames512)
 
         let encoded = try JSONEncoder().encode(InputMonitorBufferSize.frames256)
         let decoded = try JSONDecoder().decode(InputMonitorBufferSize.self, from: encoded)

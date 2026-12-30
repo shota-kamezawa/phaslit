@@ -199,53 +199,79 @@ struct AppDelegateTests {
         center.post(name: NSWorkspace.willPowerOffNotification, object: nil)
     }
 
-    @Test("PresetManagerSheet.summaryText formats isolate/cut modes and optional HPF/LPF filters")
-    func presetSummaryTextFormatting() {
-        let isolatePlain = SpatialParameters(
-            pan: 0.0,
-            width: 0.35,
-            mode: .isolate,
-            depth: 1.0,
-            hpfEnabled: false,
-            lpfEnabled: false
-        )
-        let plainText = PresetManagerSheet.summaryText(for: isolatePlain)
-        #expect(plainText.hasPrefix("Isolate / Pan "))
-        #expect(!plainText.contains("Gain"))
-        #expect(!plainText.contains("HPF"))
-        #expect(!plainText.contains("LPF"))
+    struct PresetSummaryCase: Sendable, CustomTestStringConvertible {
+        let label: String
+        let parameters: SpatialParameters
+        let expectedPrefix: String
+        let expectedSubstrings: [String]
+        let forbiddenSubstrings: [String]
 
-        let cutWithFilters = SpatialParameters(
-            pan: -0.5,
-            width: 0.2,
-            mode: .cut,
-            depth: 0.8,
-            hpfEnabled: true,
-            hpfFrequencyHz: 120.0,
-            lpfEnabled: true,
-            lpfFrequencyHz: 8_000.0,
-            makeupGainDb: 4.5
-        )
-        let filteredText = PresetManagerSheet.summaryText(for: cutWithFilters)
-        #expect(filteredText.hasPrefix("Cut / Pan "))
-        #expect(filteredText.contains("Gain +4.5 dB"))
-        #expect(filteredText.contains("HPF"))
-        #expect(filteredText.contains("LPF"))
+        var testDescription: String { label }
+    }
 
-        let motionLead = SpatialParameters(
-            pan: 0.68,
-            width: 0.68,
-            mode: .isolate,
-            axis: .motion,
-            depth: 0.95,
-            hpfEnabled: true,
-            hpfFrequencyHz: 180.0
-        )
-        let motionText = PresetManagerSheet.summaryText(for: motionLead)
-        #expect(motionText.hasPrefix("Motion / Isolate / Lead +0.68"))
-        #expect(motionText.contains("W 0.68"))
-        #expect(motionText.contains("D 95%"))
-        #expect(motionText.contains("HPF 180 Hz"))
+    @Test(
+        "PresetManagerSheet.summaryText formats isolate/cut modes and optional HPF/LPF filters",
+        arguments: [
+            PresetSummaryCase(
+                label: "isolate plain without filters or gain",
+                parameters: SpatialParameters(
+                    pan: 0.0,
+                    width: 0.35,
+                    mode: .isolate,
+                    depth: 1.0,
+                    hpfEnabled: false,
+                    lpfEnabled: false
+                ),
+                expectedPrefix: "Isolate / Pan ",
+                expectedSubstrings: [],
+                forbiddenSubstrings: ["Gain", "HPF", "LPF"]
+            ),
+            PresetSummaryCase(
+                label: "cut with makeup gain and HPF/LPF",
+                parameters: SpatialParameters(
+                    pan: -0.5,
+                    width: 0.2,
+                    mode: .cut,
+                    depth: 0.8,
+                    hpfEnabled: true,
+                    hpfFrequencyHz: 120.0,
+                    lpfEnabled: true,
+                    lpfFrequencyHz: 8_000.0,
+                    makeupGainDb: 4.5
+                ),
+                expectedPrefix: "Cut / Pan ",
+                expectedSubstrings: ["Gain +4.5 dB", "HPF", "LPF"],
+                forbiddenSubstrings: []
+            ),
+            PresetSummaryCase(
+                label: "motion axis isolate lead with HPF",
+                parameters: SpatialParameters(
+                    pan: 0.68,
+                    width: 0.68,
+                    mode: .isolate,
+                    axis: .motion,
+                    depth: 0.95,
+                    hpfEnabled: true,
+                    hpfFrequencyHz: 180.0
+                ),
+                expectedPrefix: "Motion / Isolate / Lead +0.68",
+                expectedSubstrings: ["W 0.68", "D 95%", "HPF 180 Hz"],
+                forbiddenSubstrings: []
+            ),
+        ]
+    )
+    func presetSummaryTextFormatting(testCase: PresetSummaryCase) {
+        // When
+        let text = PresetManagerSheet.summaryText(for: testCase.parameters)
+
+        // Then
+        #expect(text.hasPrefix(testCase.expectedPrefix))
+        for substring in testCase.expectedSubstrings {
+            #expect(text.contains(substring))
+        }
+        for substring in testCase.forbiddenSubstrings {
+            #expect(!text.contains(substring))
+        }
     }
 
     @Test("ContentView.handleFileDrop rejects non-file providers and loads valid file URLs")
@@ -272,39 +298,85 @@ struct AppDelegateTests {
         #expect(loadedURL == expectedURL)
     }
 
-    @Test("InputMonitorCompactLevelBar.meterFillColor maps normal, warning, and clip thresholds")
-    func inputMonitorCompactLevelBarColors() {
-        #expect(InputMonitorCompactLevelBar.meterFillColor(for: 0.2) == .green)
-        #expect(
-            InputMonitorCompactLevelBar.meterFillColor(
-                for: InputMonitorLevelMeterMath.warningThresholdNormalized
-            ) == .orange
-        )
-        #expect(
-            InputMonitorCompactLevelBar.meterFillColor(
-                for: InputMonitorLevelMeterMath.clipThresholdNormalized
-            ) == .red
-        )
+    struct MeterFillColorCase: Sendable, CustomTestStringConvertible {
+        let label: String
+        let level: Double
+        let expected: Color
+
+        var testDescription: String { label }
     }
 
-    @Test("TransposeControlView.toggleHelpText matches enabled state and preserved semitones")
-    func transposeControlToggleHelpText() {
-        #expect(
-            TransposeControlView.toggleHelpText(transpose: .zero, isTransposeEnabled: true)
-                == "トランスポーズを無効にする（ピッチシフトをバイパス）"
+    @Test(
+        "InputMonitorCompactLevelBar.meterFillColor maps normal, warning, and clip thresholds",
+        arguments: [
+            MeterFillColorCase(label: "normal level -> green", level: 0.2, expected: .green),
+            MeterFillColorCase(
+                label: "warning threshold -> orange",
+                level: InputMonitorLevelMeterMath.warningThresholdNormalized,
+                expected: .orange
+            ),
+            MeterFillColorCase(
+                label: "clip threshold -> red",
+                level: InputMonitorLevelMeterMath.clipThresholdNormalized,
+                expected: .red
+            ),
+        ]
+    )
+    func inputMonitorCompactLevelBarColors(testCase: MeterFillColorCase) {
+        // When
+        let actual = InputMonitorCompactLevelBar.meterFillColor(for: testCase.level)
+
+        // Then
+        #expect(actual == testCase.expected)
+    }
+
+    struct TransposeHelpTextCase: Sendable, CustomTestStringConvertible {
+        let label: String
+        let transpose: PitchTranspose
+        let isEnabled: Bool
+        let expected: String
+
+        var testDescription: String { label }
+    }
+
+    @Test(
+        "TransposeControlView.toggleHelpText matches enabled state and preserved semitones",
+        arguments: [
+            TransposeHelpTextCase(
+                label: "enabled with 0 semitones",
+                transpose: .zero,
+                isEnabled: true,
+                expected: "トランスポーズを無効にする（ピッチシフトをバイパス）"
+            ),
+            TransposeHelpTextCase(
+                label: "enabled with +3 semitones",
+                transpose: PitchTranspose(semitones: 3),
+                isEnabled: true,
+                expected: "トランスポーズを無効にする（ピッチシフトをバイパス）"
+            ),
+            TransposeHelpTextCase(
+                label: "disabled with 0 semitones",
+                transpose: .zero,
+                isEnabled: false,
+                expected: "トランスポーズを有効にする（0 半音のままピッチシフト処理を維持）"
+            ),
+            TransposeHelpTextCase(
+                label: "disabled with -2 semitones",
+                transpose: PitchTranspose(semitones: -2),
+                isEnabled: false,
+                expected: "トランスポーズを有効にする（-2 半音を適用）"
+            ),
+        ]
+    )
+    func transposeControlToggleHelpText(testCase: TransposeHelpTextCase) {
+        // When
+        let actual = TransposeControlView.toggleHelpText(
+            transpose: testCase.transpose,
+            isTransposeEnabled: testCase.isEnabled
         )
-        #expect(
-            TransposeControlView.toggleHelpText(transpose: PitchTranspose(semitones: 3), isTransposeEnabled: true)
-                == "トランスポーズを無効にする（ピッチシフトをバイパス）"
-        )
-        #expect(
-            TransposeControlView.toggleHelpText(transpose: .zero, isTransposeEnabled: false)
-                == "トランスポーズを有効にする（0 半音のままピッチシフト処理を維持）"
-        )
-        #expect(
-            TransposeControlView.toggleHelpText(transpose: PitchTranspose(semitones: -2), isTransposeEnabled: false)
-                == "トランスポーズを有効にする（-2 半音を適用）"
-        )
+
+        // Then
+        #expect(actual == testCase.expected)
     }
 }
 

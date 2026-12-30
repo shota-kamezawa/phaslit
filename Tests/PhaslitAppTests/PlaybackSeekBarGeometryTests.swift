@@ -5,27 +5,98 @@ import Testing
 
 @Suite("PlaybackSeekBarGeometry Tests")
 struct PlaybackSeekBarGeometryTests {
-    @Test("PlaybackSeekBarGeometry maps times, x coordinates, and A-B highlight segments accurately")
-    func seekBarGeometryMapping() throws {
-        #expect(PlaybackSeekBarGeometry.fraction(for: 30, duration: 120) == 0.25)
-        #expect(PlaybackSeekBarGeometry.fraction(for: -5, duration: 120) == 0)
-        #expect(PlaybackSeekBarGeometry.fraction(for: 200, duration: 120) == 1)
-        #expect(PlaybackSeekBarGeometry.fraction(for: 10, duration: 0) == 0)
-        #expect(PlaybackSeekBarGeometry.fraction(for: .nan, duration: 120) == 0)
+    struct FractionCase: Sendable, CustomTestStringConvertible {
+        let label: String
+        let time: TimeInterval
+        let duration: TimeInterval
+        let expected: Double
 
-        #expect(PlaybackSeekBarGeometry.time(forX: 50, width: 200, duration: 100) == 25)
-        #expect(PlaybackSeekBarGeometry.time(forX: -20, width: 200, duration: 100) == 0)
-        #expect(PlaybackSeekBarGeometry.time(forX: 250, width: 200, duration: 100) == 100)
-        #expect(PlaybackSeekBarGeometry.time(forX: 50, width: 0, duration: 100) == 0)
+        var testDescription: String { label }
+    }
 
-        #expect(PlaybackSeekBarGeometry.xPosition(for: 25, width: 200, duration: 100) == 50)
+    @Test(
+        "Maps playback time to normalized fraction with clamping and guards",
+        arguments: [
+            FractionCase(label: "normal 30/120 -> 0.25", time: 30, duration: 120, expected: 0.25),
+            FractionCase(label: "negative time clamps to 0", time: -5, duration: 120, expected: 0),
+            FractionCase(label: "overflow time clamps to 1", time: 200, duration: 120, expected: 1),
+            FractionCase(label: "zero duration -> 0", time: 10, duration: 0, expected: 0),
+            FractionCase(label: "NaN time -> 0", time: .nan, duration: 120, expected: 0),
+        ]
+    )
+    func mapsTimeToFraction(testCase: FractionCase) {
+        // When
+        let actual = PlaybackSeekBarGeometry.fraction(for: testCase.time, duration: testCase.duration)
 
-        // Missing or inverted endpoints produce no segment.
-        #expect(PlaybackSeekBarGeometry.loopSegment(pointA: nil, pointB: 20, width: 200, duration: 100) == nil)
-        #expect(PlaybackSeekBarGeometry.loopSegment(pointA: 20, pointB: nil, width: 200, duration: 100) == nil)
-        #expect(PlaybackSeekBarGeometry.loopSegment(pointA: 40, pointB: 40, width: 200, duration: 100) == nil)
-        #expect(PlaybackSeekBarGeometry.loopSegment(pointA: 50, pointB: 30, width: 200, duration: 100) == nil)
+        // Then
+        #expect(actual == testCase.expected)
+    }
 
+    struct TimeForXCase: Sendable, CustomTestStringConvertible {
+        let label: String
+        let x: Double
+        let width: Double
+        let duration: TimeInterval
+        let expected: TimeInterval
+
+        var testDescription: String { label }
+    }
+
+    @Test(
+        "Maps horizontal x coordinate to playback time with clamping and guards",
+        arguments: [
+            TimeForXCase(label: "normal x=50/200 -> 25s", x: 50, width: 200, duration: 100, expected: 25),
+            TimeForXCase(label: "negative x clamps to 0", x: -20, width: 200, duration: 100, expected: 0),
+            TimeForXCase(label: "overflow x clamps to duration", x: 250, width: 200, duration: 100, expected: 100),
+            TimeForXCase(label: "zero width -> 0", x: 50, width: 0, duration: 100, expected: 0),
+        ]
+    )
+    func mapsXToTime(testCase: TimeForXCase) {
+        // When
+        let actual = PlaybackSeekBarGeometry.time(forX: testCase.x, width: testCase.width, duration: testCase.duration)
+
+        // Then
+        #expect(actual == testCase.expected)
+    }
+
+    @Test("Maps playback time to proportional x position")
+    func mapsTimeToXPosition() {
+        let x = PlaybackSeekBarGeometry.xPosition(for: 25, width: 200, duration: 100)
+        #expect(x == 50)
+    }
+
+    struct InvalidLoopSegmentCase: Sendable, CustomTestStringConvertible {
+        let label: String
+        let pointA: TimeInterval?
+        let pointB: TimeInterval?
+
+        var testDescription: String { label }
+    }
+
+    @Test(
+        "Returns nil loop segment for missing, zero-width, or inverted endpoints",
+        arguments: [
+            InvalidLoopSegmentCase(label: "missing pointA", pointA: nil, pointB: 20),
+            InvalidLoopSegmentCase(label: "missing pointB", pointA: 20, pointB: nil),
+            InvalidLoopSegmentCase(label: "equal endpoints", pointA: 40, pointB: 40),
+            InvalidLoopSegmentCase(label: "inverted endpoints", pointA: 50, pointB: 30),
+        ]
+    )
+    func rejectsInvalidLoopSegments(testCase: InvalidLoopSegmentCase) {
+        // When
+        let segment = PlaybackSeekBarGeometry.loopSegment(
+            pointA: testCase.pointA,
+            pointB: testCase.pointB,
+            width: 200,
+            duration: 100
+        )
+
+        // Then
+        #expect(segment == nil)
+    }
+
+    @Test("Maps valid A-B loop ranges to proportional segments with minimum 2 pt visibility")
+    func mapsValidLoopSegments() throws {
         // Valid A-B range maps directly to proportional x and width.
         let segment = try #require(
             PlaybackSeekBarGeometry.loopSegment(pointA: 25, pointB: 75, width: 200, duration: 100)

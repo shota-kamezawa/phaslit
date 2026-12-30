@@ -497,25 +497,58 @@ struct AudioOutputDeviceTests {
         #expect(lateRecorder.events.isEmpty)
     }
 
-    @Test("AudioOutputDeviceSelection normalizes raw UIDs and exposes convenience accessors")
-    func selectionNormalizationAndAccessors() {
-        let nilSelection = AudioOutputDeviceSelection(deviceUID: nil)
-        #expect(nilSelection == .systemDefault)
-        #expect(nilSelection.isSystemDefault)
-        #expect(nilSelection.deviceUID == nil)
+    struct SelectionNormalizationCase: Sendable, CustomTestStringConvertible {
+        let label: String
+        let rawUID: String?
+        let expectedSelection: AudioOutputDeviceSelection
+        let expectedIsSystemDefault: Bool
+        let expectedUID: String?
 
-        let blankSelection = AudioOutputDeviceSelection(deviceUID: "   \n ")
-        #expect(blankSelection == .systemDefault)
+        var testDescription: String { label }
+    }
 
-        let trimmedSelection = AudioOutputDeviceSelection(deviceUID: "  usb-dac-uid  ")
-        #expect(trimmedSelection == .device(uid: "usb-dac-uid"))
-        #expect(!trimmedSelection.isSystemDefault)
-        #expect(trimmedSelection.deviceUID == "usb-dac-uid")
+    @Test(
+        "AudioOutputDeviceSelection normalizes raw UIDs and exposes convenience accessors",
+        arguments: [
+            SelectionNormalizationCase(
+                label: "nil -> systemDefault",
+                rawUID: nil,
+                expectedSelection: .systemDefault,
+                expectedIsSystemDefault: true,
+                expectedUID: nil
+            ),
+            SelectionNormalizationCase(
+                label: "whitespace -> systemDefault",
+                rawUID: "   \n ",
+                expectedSelection: .systemDefault,
+                expectedIsSystemDefault: true,
+                expectedUID: nil
+            ),
+            SelectionNormalizationCase(
+                label: "padded UID -> trimmed device selection",
+                rawUID: "  usb-dac-uid  ",
+                expectedSelection: .device(uid: "usb-dac-uid"),
+                expectedIsSystemDefault: false,
+                expectedUID: "usb-dac-uid"
+            ),
+        ]
+    )
+    func selectionNormalizationAndAccessors(testCase: SelectionNormalizationCase) {
+        // When
+        let selection = AudioOutputDeviceSelection(deviceUID: testCase.rawUID)
 
+        // Then
+        #expect(selection == testCase.expectedSelection)
+        #expect(selection.isSystemDefault == testCase.expectedIsSystemDefault)
+        #expect(selection.deviceUID == testCase.expectedUID)
+    }
+
+    @Test("AudioOutputDeviceSelection supports Hashable deduplication")
+    func selectionHashableDeduplication() {
         let selectionSet: Set<AudioOutputDeviceSelection> = [
-            nilSelection,
-            blankSelection,
-            trimmedSelection,
+            AudioOutputDeviceSelection(deviceUID: nil),
+            AudioOutputDeviceSelection(deviceUID: "   \n "),
+            AudioOutputDeviceSelection(deviceUID: "  usb-dac-uid  "),
             .device(uid: "usb-dac-uid"),
         ]
         #expect(selectionSet.count == 2)
@@ -561,8 +594,44 @@ struct AudioOutputDeviceTests {
         #expect(explicitResolution.unavailableDeviceUID == nil)
     }
 
-    @Test("Falls back to system default when explicit UID is missing, blank, or not alive")
-    func fallsBackToSystemDefaultWhenExplicitDeviceUnavailable() throws {
+    struct UnavailableFallbackCase: Sendable, CustomTestStringConvertible {
+        let label: String
+        let selection: AudioOutputDeviceSelection
+        let deadDeviceID: AudioDeviceID?
+        let expectedFallback: Bool
+        let expectedUnavailableUID: String?
+
+        var testDescription: String { label }
+    }
+
+    @Test(
+        "Falls back to system default when explicit UID is missing, blank, or not alive",
+        arguments: [
+            UnavailableFallbackCase(
+                label: "missing UID falls back with unavailable UID",
+                selection: .device(uid: "removed-headphones"),
+                deadDeviceID: nil,
+                expectedFallback: true,
+                expectedUnavailableUID: "removed-headphones"
+            ),
+            UnavailableFallbackCase(
+                label: "dead explicit device falls back with unavailable UID",
+                selection: .device(uid: "usb-dac"),
+                deadDeviceID: 20,
+                expectedFallback: true,
+                expectedUnavailableUID: "usb-dac"
+            ),
+            UnavailableFallbackCase(
+                label: "blank UID falls back to system default with nil unavailable UID",
+                selection: .device(uid: "   "),
+                deadDeviceID: nil,
+                expectedFallback: true,
+                expectedUnavailableUID: nil
+            ),
+        ]
+    )
+    func fallsBackToSystemDefaultWhenExplicitDeviceUnavailable(testCase: UnavailableFallbackCase) throws {
+        // Given
         let speakers = AudioOutputDevice(
             id: 10,
             uid: "builtin-speakers",
@@ -582,30 +651,17 @@ struct AudioOutputDeviceTests {
             isDefault: false
         )
 
-        let missingResolution = try AudioOutputDeviceCatalog.resolveOutputDevice(
-            for: .device(uid: "removed-headphones"),
-            in: [speakers, dac]
-        )
-        #expect(missingResolution.device == speakers)
-        #expect(missingResolution.didFallbackToSystemDefault)
-        #expect(missingResolution.unavailableDeviceUID == "removed-headphones")
-
-        let deadResolution = try AudioOutputDeviceCatalog.resolveOutputDevice(
-            for: .device(uid: "usb-dac"),
+        // When
+        let resolution = try AudioOutputDeviceCatalog.resolveOutputDevice(
+            for: testCase.selection,
             in: [speakers, dac],
-            isAlive: { $0 != dac.id }
+            isAlive: { id in id != testCase.deadDeviceID }
         )
-        #expect(deadResolution.device == speakers)
-        #expect(deadResolution.didFallbackToSystemDefault)
-        #expect(deadResolution.unavailableDeviceUID == "usb-dac")
 
-        let blankResolution = try AudioOutputDeviceCatalog.resolveOutputDevice(
-            for: .device(uid: "   "),
-            in: [speakers, dac]
-        )
-        #expect(blankResolution.device == speakers)
-        #expect(blankResolution.didFallbackToSystemDefault)
-        #expect(blankResolution.unavailableDeviceUID == nil)
+        // Then
+        #expect(resolution.device == speakers)
+        #expect(resolution.didFallbackToSystemDefault == testCase.expectedFallback)
+        #expect(resolution.unavailableDeviceUID == testCase.expectedUnavailableUID)
     }
 
     @Test("Throws noDefaultOutputDevice when no alive default output device exists")

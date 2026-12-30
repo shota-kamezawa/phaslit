@@ -17,21 +17,60 @@ struct DSPConfigurationTests {
         #expect(config.preset == .standard)
     }
 
-    @Test("Invalid configurations are rejected")
-    func invalidConfigurations() {
-        #expect(!DSPConfiguration(fftSize: 1000, hopSize: 256).isValid)
-        #expect(!DSPConfiguration(fftSize: 2048, hopSize: 0).isValid)
-        #expect(!DSPConfiguration(fftSize: 2048, hopSize: 4096).isValid)
+    struct ConfigValidationCase: Sendable, CustomTestStringConvertible {
+        let label: String
+        let fftSize: Int
+        let hopSize: Int
+        let expected: Bool
+
+        var testDescription: String { label }
     }
 
-    @Test("Perfect reconstruction validation enforces overlap and divisibility")
-    func perfectReconstructionValidation() {
-        #expect(DSPConfiguration(fftSize: 2048, hopSize: 512).supportsPerfectReconstruction)
-        #expect(DSPConfiguration(fftSize: 1024, hopSize: 512).supportsPerfectReconstruction)
-        #expect(DSPConfiguration(fftSize: 1024, hopSize: 128).supportsPerfectReconstruction)
-        #expect(!DSPConfiguration(fftSize: 2048, hopSize: 2048).supportsPerfectReconstruction)
-        #expect(!DSPConfiguration(fftSize: 2048, hopSize: 300).supportsPerfectReconstruction)
-        #expect(!DSPConfiguration(fftSize: 2, hopSize: 1).supportsPerfectReconstruction)
+    @Test(
+        "Invalid configurations are rejected",
+        arguments: [
+            ConfigValidationCase(
+                label: "non-power-of-two FFT (1000/256)", fftSize: 1000, hopSize: 256, expected: false),
+            ConfigValidationCase(label: "zero hopSize (2048/0)", fftSize: 2048, hopSize: 0, expected: false),
+            ConfigValidationCase(label: "hopSize > fftSize (2048/4096)", fftSize: 2048, hopSize: 4096, expected: false),
+        ]
+    )
+    func invalidConfigurations(testCase: ConfigValidationCase) {
+        // When
+        let config = DSPConfiguration(fftSize: testCase.fftSize, hopSize: testCase.hopSize)
+
+        // Then
+        #expect(config.isValid == testCase.expected)
+    }
+
+    @Test(
+        "Perfect reconstruction validation enforces overlap and divisibility",
+        arguments: [
+            ConfigValidationCase(label: "2048/512 (75% overlap) -> valid", fftSize: 2048, hopSize: 512, expected: true),
+            ConfigValidationCase(label: "1024/512 (50% overlap) -> valid", fftSize: 1024, hopSize: 512, expected: true),
+            ConfigValidationCase(
+                label: "1024/128 (87.5% overlap) -> valid", fftSize: 1024, hopSize: 128, expected: true),
+            ConfigValidationCase(
+                label: "2048/2048 (0% overlap) -> invalid", fftSize: 2048, hopSize: 2048, expected: false),
+            ConfigValidationCase(
+                label: "2048/300 (non-divisor) -> invalid", fftSize: 2048, hopSize: 300, expected: false),
+            ConfigValidationCase(label: "2/1 (too small FFT) -> invalid", fftSize: 2, hopSize: 1, expected: false),
+        ]
+    )
+    func perfectReconstructionValidation(testCase: ConfigValidationCase) {
+        // When
+        let config = DSPConfiguration(fftSize: testCase.fftSize, hopSize: testCase.hopSize)
+
+        // Then
+        #expect(config.supportsPerfectReconstruction == testCase.expected)
+    }
+
+    @Test(
+        "Invalid sample rates yield 0 latency safely",
+        arguments: [0.0, -48_000.0, Double.nan]
+    )
+    func invalidSampleRatesYieldZeroLatency(sampleRate: Double) {
+        #expect(DSPFFTPreset.standard.latencySeconds(at: sampleRate) == 0)
     }
 
     @Test("DSPFFTPreset exposes standard and low-latency presets with accurate STFT latency")
@@ -58,11 +97,6 @@ struct DSPConfigurationTests {
         #expect(abs(standard48k - (2048.0 / 48_000.0)) < 1e-9)
         #expect(abs(low48k - (1024.0 / 48_000.0)) < 1e-9)
         #expect(abs((standard48k - low48k) * 1_000.0 - 21.333_333) < 1e-3)
-
-        // Invalid sample rates yield 0 latency safely.
-        #expect(DSPFFTPreset.standard.latencySeconds(at: 0) == 0)
-        #expect(DSPFFTPreset.standard.latencySeconds(at: -48_000) == 0)
-        #expect(DSPFFTPreset.standard.latencySeconds(at: .nan) == 0)
 
         // Codable round-trip.
         let encoded = try JSONEncoder().encode(DSPFFTPreset.lowLatency)

@@ -35,27 +35,57 @@ private final class MutableStatusBox: @unchecked Sendable {
 
 @Suite("MicrophonePermission Tests")
 struct MicrophonePermissionTests {
-    @Test("Maps AVAuthorizationStatus values to MicrophonePermissionStatus accurately")
-    func mapsAuthorizationStatuses() {
-        let notDetermined = MicrophonePermissionStatus(authorizationStatus: .notDetermined)
-        #expect(notDetermined == .notDetermined)
-        #expect(!notDetermined.isAuthorized)
-        #expect(!notDetermined.needsSystemSettingsGuidance)
+    struct AuthorizationStatusCase: Sendable, CustomTestStringConvertible {
+        let label: String
+        let avStatus: AVAuthorizationStatus
+        let expected: MicrophonePermissionStatus
+        let isAuthorized: Bool
+        let needsSystemSettingsGuidance: Bool
 
-        let authorized = MicrophonePermissionStatus(authorizationStatus: .authorized)
-        #expect(authorized == .authorized)
-        #expect(authorized.isAuthorized)
-        #expect(!authorized.needsSystemSettingsGuidance)
+        var testDescription: String { label }
+    }
 
-        let denied = MicrophonePermissionStatus(authorizationStatus: .denied)
-        #expect(denied == .denied)
-        #expect(!denied.isAuthorized)
-        #expect(denied.needsSystemSettingsGuidance)
+    @Test(
+        "Maps AVAuthorizationStatus values to MicrophonePermissionStatus accurately",
+        arguments: [
+            AuthorizationStatusCase(
+                label: "notDetermined",
+                avStatus: .notDetermined,
+                expected: .notDetermined,
+                isAuthorized: false,
+                needsSystemSettingsGuidance: false
+            ),
+            AuthorizationStatusCase(
+                label: "authorized",
+                avStatus: .authorized,
+                expected: .authorized,
+                isAuthorized: true,
+                needsSystemSettingsGuidance: false
+            ),
+            AuthorizationStatusCase(
+                label: "denied",
+                avStatus: .denied,
+                expected: .denied,
+                isAuthorized: false,
+                needsSystemSettingsGuidance: true
+            ),
+            AuthorizationStatusCase(
+                label: "restricted",
+                avStatus: .restricted,
+                expected: .restricted,
+                isAuthorized: false,
+                needsSystemSettingsGuidance: true
+            ),
+        ]
+    )
+    func mapsAuthorizationStatuses(testCase: AuthorizationStatusCase) {
+        // When
+        let actual = MicrophonePermissionStatus(authorizationStatus: testCase.avStatus)
 
-        let restricted = MicrophonePermissionStatus(authorizationStatus: .restricted)
-        #expect(restricted == .restricted)
-        #expect(!restricted.isAuthorized)
-        #expect(restricted.needsSystemSettingsGuidance)
+        // Then
+        #expect(actual == testCase.expected)
+        #expect(actual.isAuthorized == testCase.isAuthorized)
+        #expect(actual.needsSystemSettingsGuidance == testCase.needsSystemSettingsGuidance)
     }
 
     @Test("Exposes macOS Microphone privacy settings deep link")
@@ -67,73 +97,84 @@ struct MicrophonePermissionTests {
         )
     }
 
-    @Test("Returns existing authorized/denied/restricted status without invoking access prompt")
-    func skipsPromptWhenStatusIsAlreadyDetermined() async {
-        for initialStatus: MicrophonePermissionStatus in [.authorized, .denied, .restricted] {
-            let box = MutableStatusBox(initialStatus)
-            let checker = AVFoundationMicrophonePermissionChecker(
-                statusProvider: { box.current() },
-                accessRequester: {
-                    box.recordRequest()
-                    return true
-                }
-            )
-
-            #expect(checker.checkStatus() == initialStatus)
-            let result = await checker.requestAccess()
-            #expect(result == initialStatus)
-            #expect(box.requestCount == 0)
-        }
-    }
-
-    @Test("Prompts when status is notDetermined and returns authorized when user grants access")
-    func requestsAccessWhenNotDeterminedAndGranted() async {
-        let box = MutableStatusBox(.notDetermined)
+    @Test(
+        "Returns existing authorized/denied/restricted status without invoking access prompt",
+        arguments: [MicrophonePermissionStatus.authorized, .denied, .restricted]
+    )
+    func skipsPromptWhenStatusIsAlreadyDetermined(initialStatus: MicrophonePermissionStatus) async {
+        // Given
+        let box = MutableStatusBox(initialStatus)
         let checker = AVFoundationMicrophonePermissionChecker(
             statusProvider: { box.current() },
             accessRequester: {
                 box.recordRequest()
-                box.set(.authorized)
                 return true
             }
         )
 
-        #expect(checker.checkStatus() == .notDetermined)
+        // When
+        let checked = checker.checkStatus()
         let result = await checker.requestAccess()
-        #expect(result == .authorized)
-        #expect(box.requestCount == 1)
+
+        // Then
+        #expect(checked == initialStatus)
+        #expect(result == initialStatus)
+        #expect(box.requestCount == 0)
     }
 
-    @Test("Prompts when status is notDetermined and falls back to denied when user declines access")
-    func requestsAccessWhenNotDeterminedAndDenied() async {
+    struct NotDeterminedPromptCase: Sendable, CustomTestStringConvertible {
+        let label: String
+        let granted: Bool
+        let postPromptStatus: MicrophonePermissionStatus?
+        let expectedResult: MicrophonePermissionStatus
+
+        var testDescription: String { label }
+    }
+
+    @Test(
+        "Prompts when status is notDetermined and resolves granted, denied, or restricted outcomes",
+        arguments: [
+            NotDeterminedPromptCase(
+                label: "user grants access -> authorized",
+                granted: true,
+                postPromptStatus: .authorized,
+                expectedResult: .authorized
+            ),
+            NotDeterminedPromptCase(
+                label: "user declines access -> denied",
+                granted: false,
+                postPromptStatus: nil,
+                expectedResult: .denied
+            ),
+            NotDeterminedPromptCase(
+                label: "system policy restricts during request -> restricted",
+                granted: false,
+                postPromptStatus: .restricted,
+                expectedResult: .restricted
+            ),
+        ]
+    )
+    func requestsAccessWhenNotDetermined(testCase: NotDeterminedPromptCase) async {
+        // Given
         let box = MutableStatusBox(.notDetermined)
         let checker = AVFoundationMicrophonePermissionChecker(
             statusProvider: { box.current() },
             accessRequester: {
                 box.recordRequest()
-                return false
+                if let nextStatus = testCase.postPromptStatus {
+                    box.set(nextStatus)
+                }
+                return testCase.granted
             }
         )
 
+        // When
+        let initialStatus = checker.checkStatus()
         let result = await checker.requestAccess()
-        #expect(result == .denied)
-        #expect(box.requestCount == 1)
-    }
 
-    @Test("Preserves restricted status if system policy restricts access during request")
-    func preservesRestrictedAfterDeclinedRequest() async {
-        let box = MutableStatusBox(.notDetermined)
-        let checker = AVFoundationMicrophonePermissionChecker(
-            statusProvider: { box.current() },
-            accessRequester: {
-                box.recordRequest()
-                box.set(.restricted)
-                return false
-            }
-        )
-
-        let result = await checker.requestAccess()
-        #expect(result == .restricted)
+        // Then
+        #expect(initialStatus == .notDetermined)
+        #expect(result == testCase.expectedResult)
         #expect(box.requestCount == 1)
     }
 }
