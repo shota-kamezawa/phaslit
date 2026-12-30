@@ -77,11 +77,11 @@ jobs:
         run: mise run --skip-tools test --sanitizer tsan --skip PhaslitAppTests --skip PhaslitBenchmarkTests
 
       - name: Save source mtimes manifest into build cache
-        if: ${{ (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.swiftpm-cache.outputs.cache-hit != 'true' }}
+        if: ${{ github.ref == 'refs/heads/main' && steps.swiftpm-cache.outputs.cache-hit != 'true' }}
         run: mise run --skip-tools ci:source-mtimes save
 
       - name: Save SwiftPM build cache
-        if: ${{ (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.swiftpm-cache.outputs.cache-hit != 'true' }}
+        if: ${{ github.ref == 'refs/heads/main' && steps.swiftpm-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v6.1.0
         with:
           path: .build
