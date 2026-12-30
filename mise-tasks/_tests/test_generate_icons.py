@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import stat
+import struct
 import subprocess
 import tempfile
 import unittest
@@ -260,6 +261,54 @@ class ExportAndIcnsTests(unittest.TestCase):
                 6,
             )
 
+    def test_render_readme_icon_png_success_and_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src_png = root / "master.png"
+            src_png.write_bytes(icons.PNG_SIGNATURE + b"MASTER")
+            out_png = root / "docs" / "images" / "icon.png"
+            captured: dict[str, list[str]] = {}
+
+            def ok_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+                captured["cmd"] = cmd
+                out_png.write_bytes(icons.PNG_SIGNATURE + b"RESIZED")
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            code = icons.render_readme_icon_png(src_png, out_png, runner=ok_runner)
+            self.assertEqual(code, 0)
+            self.assertEqual(captured["cmd"][0], "swift")
+            self.assertEqual(captured["cmd"][2:], [str(src_png), str(out_png), str(icons.README_ICON_PIXEL_SIZE)])
+
+            def fail_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+                return subprocess.CompletedProcess(cmd, 7, stdout="", stderr="swift err\n")
+
+            self.assertEqual(icons.render_readme_icon_png(src_png, out_png, runner=fail_runner), 7)
+
+    def test_build_compatibility_icns_reuses_provided_master_png(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            master_png = root / "Default-1024.png"
+            master_png.write_bytes(icons.PNG_SIGNATURE + b"MASTER")
+            icns_out = root / "Resources" / "AppIcon.icns"
+            calls: list[list[str]] = []
+
+            def ok_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+                calls.append(cmd)
+                if cmd[0] == "iconutil":
+                    Path(cmd[cmd.index("-o") + 1]).write_bytes(icons.ICNS_SIGNATURE + b"ICNS")
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            code = icons.build_compatibility_icns(
+                Path("/ictool"),
+                root / "AppIcon.icon",
+                icns_out,
+                master_png=master_png,
+                runner=ok_runner,
+            )
+            self.assertEqual(code, 0)
+            self.assertEqual([cmd[0] for cmd in calls], ["swift", "iconutil"])
+            self.assertEqual(calls[0][2], str(master_png))
+
 
 class VerifyGeneratedFileTests(unittest.TestCase):
     def test_valid_missing_and_corrupt_files(self) -> None:
@@ -295,6 +344,9 @@ class MainTests(unittest.TestCase):
                 calls.append(cmd)
                 if cmd[0] == str(ictool_exe):
                     out_path = Path(cmd[cmd.index("--output-file") + 1])
+                    out_path.write_bytes(icons.PNG_SIGNATURE + b"MASTER")
+                elif cmd[0] == "swift" and len(cmd) == 5:
+                    out_path = Path(cmd[3])
                     out_path.write_bytes(icons.PNG_SIGNATURE + b"PNGDATA")
                 elif cmd[0] == "iconutil":
                     out_path = Path(cmd[cmd.index("-o") + 1])
@@ -311,7 +363,17 @@ class MainTests(unittest.TestCase):
                 )
 
             self.assertEqual(code, 0, msg=err.getvalue())
-            self.assertEqual(len(calls), 5)  # 2 README PNG + 1 master PNG + swift + iconutil
+            # 2 master PNGs (Default reused by .icns, Dark) + 2 README downsamples + iconset swift + iconutil
+            self.assertEqual(len(calls), 6)
+            ictool_calls = [cmd for cmd in calls if cmd[0] == str(ictool_exe)]
+            self.assertEqual(len(ictool_calls), 2)
+            for ictool_cmd in ictool_calls:
+                self.assertEqual(ictool_cmd[ictool_cmd.index("--width") + 1], "512")
+                self.assertEqual(ictool_cmd[ictool_cmd.index("--height") + 1], "512")
+                self.assertEqual(ictool_cmd[ictool_cmd.index("--scale") + 1], "2")
+            readme_swift_calls = [cmd for cmd in calls if cmd[0] == "swift" and len(cmd) == 5]
+            self.assertEqual(len(readme_swift_calls), 2)
+            self.assertTrue(all(cmd[4] == "512" for cmd in readme_swift_calls))
             self.assertIn("phaslit-app-icon-light.png (15 bytes)", out.getvalue())
             self.assertIn("phaslit-app-icon-dark.png (15 bytes)", out.getvalue())
             self.assertIn("AppIcon.icns (12 bytes)", out.getvalue())
@@ -326,6 +388,9 @@ class MainTests(unittest.TestCase):
                 calls.append(cmd)
                 if cmd[0] == str(ictool_exe):
                     out_path = Path(cmd[cmd.index("--output-file") + 1])
+                    out_path.write_bytes(icons.PNG_SIGNATURE + b"M")
+                elif cmd[0] == "swift" and len(cmd) == 5:
+                    out_path = Path(cmd[3])
                     out_path.write_bytes(icons.PNG_SIGNATURE + b"X")
                 elif cmd[0] == "iconutil":
                     out_path = Path(cmd[cmd.index("-o") + 1])
@@ -339,7 +404,7 @@ class MainTests(unittest.TestCase):
                     runner=fake_runner,
                 )
             self.assertEqual(code_readme, 0)
-            self.assertEqual(len(calls), 2)
+            self.assertEqual(len(calls), 4)
 
             calls.clear()
             with redirect_stdout(io.StringIO()):
@@ -397,6 +462,24 @@ class MainTests(unittest.TestCase):
                     9,
                 )
 
+            # Propagate README downsample failure
+            def fail_readme_render(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+                if cmd[0] == str(ictool_exe):
+                    out_path = Path(cmd[cmd.index("--output-file") + 1])
+                    out_path.write_bytes(icons.PNG_SIGNATURE + b"M")
+                    return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+                return subprocess.CompletedProcess(cmd, 8, stdout="", stderr="render failed\n")
+
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                self.assertEqual(
+                    icons.main(
+                        root_dir=root,
+                        environ={"usage_ictool": str(ictool_exe), "usage_readme_only": "true"},
+                        runner=fail_readme_render,
+                    ),
+                    8,
+                )
+
             # Propagate icns failure
             with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
                 self.assertEqual(
@@ -412,6 +495,9 @@ class MainTests(unittest.TestCase):
             def corrupt_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
                 if cmd[0] == str(ictool_exe):
                     out_path = Path(cmd[cmd.index("--output-file") + 1])
+                    out_path.write_bytes(icons.PNG_SIGNATURE + b"M")
+                elif cmd[0] == "swift" and len(cmd) == 5:
+                    out_path = Path(cmd[3])
                     out_path.write_bytes(b"NOT_A_PNG")
                 return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
@@ -426,6 +512,19 @@ class MainTests(unittest.TestCase):
                     1,
                 )
             self.assertIn("Unexpected file format", err.getvalue())
+
+
+class RepositoryReadmeIconsTests(unittest.TestCase):
+    def test_readme_icons_match_expected_pixel_size(self) -> None:
+        repo_root = Path(__file__).resolve().parents[2]
+        expected_size = (icons.README_ICON_PIXEL_SIZE, icons.README_ICON_PIXEL_SIZE)
+        for filename, _rendition in icons.README_ICON_SPECS:
+            icon_path = repo_root / "docs" / "images" / filename
+            self.assertTrue(icon_path.is_file(), f"Missing README icon: {icon_path}")
+            data = icon_path.read_bytes()
+            self.assertTrue(data.startswith(icons.PNG_SIGNATURE), f"Invalid PNG signature: {icon_path}")
+            self.assertEqual(data[12:16], b"IHDR", f"Missing IHDR chunk: {icon_path}")
+            self.assertEqual(struct.unpack(">II", data[16:24]), expected_size, f"Unexpected dimensions: {icon_path}")
 
 
 if __name__ == "__main__":
