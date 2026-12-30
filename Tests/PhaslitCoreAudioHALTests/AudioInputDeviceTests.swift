@@ -111,33 +111,73 @@ private final class EventRecorder: @unchecked Sendable {
 
 @Suite("AudioInputDevice Tests")
 struct AudioInputDeviceTests {
-    @Test("Maps Core Audio transport types accurately including built-in detection")
-    func mapsTransportTypes() {
-        #expect(AudioDeviceTransportType(rawTransportType: kAudioDeviceTransportTypeBuiltIn) == .builtIn)
-        #expect(AudioDeviceTransportType(rawTransportType: kAudioDeviceTransportTypeBuiltIn).isBuiltIn)
-        #expect(AudioDeviceTransportType(rawTransportType: kAudioDeviceTransportTypeUSB) == .usb)
-        #expect(!AudioDeviceTransportType(rawTransportType: kAudioDeviceTransportTypeUSB).isBuiltIn)
-        #expect(AudioDeviceTransportType(rawTransportType: kAudioDeviceTransportTypeBluetooth) == .bluetooth)
-        #expect(AudioDeviceTransportType(rawTransportType: kAudioDeviceTransportTypeBluetoothLE) == .bluetooth)
-        #expect(AudioDeviceTransportType(rawTransportType: kAudioDeviceTransportTypeThunderbolt) == .thunderbolt)
-        #expect(AudioDeviceTransportType(rawTransportType: kAudioDeviceTransportTypeVirtual) == .virtual)
-        #expect(AudioDeviceTransportType(rawTransportType: kAudioDeviceTransportTypeAggregate) == .aggregate)
-        #expect(
-            AudioDeviceTransportType(rawTransportType: kAudioDeviceTransportTypeContinuityCaptureWired)
-                == .continuity
-        )
-        #expect(
-            AudioDeviceTransportType(rawTransportType: kAudioDeviceTransportTypeContinuityCaptureWireless)
-                == .continuity
-        )
-        #expect(AudioDeviceTransportType(rawTransportType: nil) == .other)
-        #expect(AudioDeviceTransportType(rawTransportType: kAudioDeviceTransportTypeUnknown) == .other)
-        #expect(AudioDeviceTransportType(rawTransportType: kAudioDeviceTransportTypeFireWire) == .fireWire)
-        #expect(AudioDeviceTransportType(rawTransportType: kAudioDeviceTransportTypePCI) == .pci)
-        #expect(AudioDeviceTransportType(rawTransportType: kAudioDeviceTransportTypeHDMI) == .hdmi)
-        #expect(AudioDeviceTransportType(rawTransportType: kAudioDeviceTransportTypeDisplayPort) == .displayPort)
-        #expect(AudioDeviceTransportType(rawTransportType: kAudioDeviceTransportTypeAirPlay) == .airPlay)
-        #expect(AudioDeviceTransportType(rawTransportType: kAudioDeviceTransportTypeAVB) == .avb)
+    struct TransportTypeCase: Sendable, CustomTestStringConvertible {
+        let label: String
+        let rawTransportType: UInt32?
+        let expected: AudioDeviceTransportType
+        let expectedIsBuiltIn: Bool
+
+        var testDescription: String { label }
+    }
+
+    @Test(
+        "Maps Core Audio transport types accurately including built-in detection",
+        arguments: [
+            TransportTypeCase(
+                label: "builtIn", rawTransportType: kAudioDeviceTransportTypeBuiltIn, expected: .builtIn,
+                expectedIsBuiltIn: true),
+            TransportTypeCase(
+                label: "usb", rawTransportType: kAudioDeviceTransportTypeUSB, expected: .usb, expectedIsBuiltIn: false),
+            TransportTypeCase(
+                label: "bluetooth", rawTransportType: kAudioDeviceTransportTypeBluetooth, expected: .bluetooth,
+                expectedIsBuiltIn: false),
+            TransportTypeCase(
+                label: "bluetoothLE", rawTransportType: kAudioDeviceTransportTypeBluetoothLE, expected: .bluetooth,
+                expectedIsBuiltIn: false),
+            TransportTypeCase(
+                label: "thunderbolt", rawTransportType: kAudioDeviceTransportTypeThunderbolt, expected: .thunderbolt,
+                expectedIsBuiltIn: false),
+            TransportTypeCase(
+                label: "virtual", rawTransportType: kAudioDeviceTransportTypeVirtual, expected: .virtual,
+                expectedIsBuiltIn: false),
+            TransportTypeCase(
+                label: "aggregate", rawTransportType: kAudioDeviceTransportTypeAggregate, expected: .aggregate,
+                expectedIsBuiltIn: false),
+            TransportTypeCase(
+                label: "continuityWired", rawTransportType: kAudioDeviceTransportTypeContinuityCaptureWired,
+                expected: .continuity, expectedIsBuiltIn: false),
+            TransportTypeCase(
+                label: "continuityWireless", rawTransportType: kAudioDeviceTransportTypeContinuityCaptureWireless,
+                expected: .continuity, expectedIsBuiltIn: false),
+            TransportTypeCase(label: "nil -> other", rawTransportType: nil, expected: .other, expectedIsBuiltIn: false),
+            TransportTypeCase(
+                label: "unknown -> other", rawTransportType: kAudioDeviceTransportTypeUnknown, expected: .other,
+                expectedIsBuiltIn: false),
+            TransportTypeCase(
+                label: "fireWire", rawTransportType: kAudioDeviceTransportTypeFireWire, expected: .fireWire,
+                expectedIsBuiltIn: false),
+            TransportTypeCase(
+                label: "pci", rawTransportType: kAudioDeviceTransportTypePCI, expected: .pci, expectedIsBuiltIn: false),
+            TransportTypeCase(
+                label: "hdmi", rawTransportType: kAudioDeviceTransportTypeHDMI, expected: .hdmi,
+                expectedIsBuiltIn: false),
+            TransportTypeCase(
+                label: "displayPort", rawTransportType: kAudioDeviceTransportTypeDisplayPort, expected: .displayPort,
+                expectedIsBuiltIn: false),
+            TransportTypeCase(
+                label: "airPlay", rawTransportType: kAudioDeviceTransportTypeAirPlay, expected: .airPlay,
+                expectedIsBuiltIn: false),
+            TransportTypeCase(
+                label: "avb", rawTransportType: kAudioDeviceTransportTypeAVB, expected: .avb, expectedIsBuiltIn: false),
+        ]
+    )
+    func mapsTransportTypes(testCase: TransportTypeCase) {
+        // When
+        let actual = AudioDeviceTransportType(rawTransportType: testCase.rawTransportType)
+
+        // Then
+        #expect(actual == testCase.expected)
+        #expect(actual.isBuiltIn == testCase.expectedIsBuiltIn)
     }
 
     @Test("Filters out output-only, dead, missing-UID, and internal Phaslit aggregate devices")

@@ -41,6 +41,13 @@ mise x -- lefthook install
   - **ITF トレース自動再生（`mise run test:formal-traces`）**: Quint の ITF JSON トレースを実実装へ再生して状態遷移・不変条件を照合します。通常の `mise run test` では `PHASLIT_QUINT_ITF_DIR` 未指定のため自動スキップされ、オフライン単体実行の完結性を維持します（運用基準は後述）。
   - **C11 弱メモリモデル検証（`mise run check:atomics-genmc`）**: `specs/genmc/Dockerfile`（ダイジェスト固定 `docker.io/genmc/genmc`）を Podman でビルドし、`Sources/Core/CPhaslitAtomics/` の無改変コピーと意図的バグ注入を `--rc11`・`--imm` の両メモリモデルで検証します。常時検証は CI に任せ、ローカル実行は任意（Podman 必須。コンテナなしのコンパイル・スモーク確認は `bash specs/genmc/run.sh --compile-check`）。
 
+### テスト記述の指針
+
+- **テーブル駆動の適用対象**: 同一の検証ロジックで入力・境界値・バリデーション・デコード耐性などを複数ケース網羅するテストに適用します（Swift は `@Test(arguments:)` + `CustomTestStringConvertible`、Python は `unittest` の `self.subTest(case=...)`）。2 ケース程度の小規模テストでは専用型を増やさず、タプルまたは通常の個別テストに留めます。
+- **テーブル化しない対象**: `Then` にケース別の条件分岐が必要になるテストや、複雑な状態遷移・ライフサイクル・並行シナリオはテーブルへ押し込まず個別テストとして記述します。
+- **ケース定義型の配置と評価タイミング**: フィールドが多く名前付き表現が有効な場合にのみ専用型（Swift の `struct`、Python の `@dataclass(frozen=True)`）を定義し、利用箇所の直前に配置します。テスト対象の処理はケース配列の構築時ではなくテスト本体（`When`）で実行します。
+- **`Given` / `When` / `Then` コメントの使い分け**: セットアップ・実行・検証が明確に分かれるテストで使用し、1 行アサーションのみの自明なテストでは省略します（`When / Then` のような混在コメントは避けます）。
+
 ## コード・ドキュメント言語方針
 
 読者・用途ごとに日本語と英語を使い分け、開発者・自動検証向けのコードや診断出力の混在を防ぎます。

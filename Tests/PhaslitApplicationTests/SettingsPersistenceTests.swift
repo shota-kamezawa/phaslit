@@ -446,19 +446,34 @@ struct SettingsPersistenceTests {
         }
     }
 
-    @Test("PersistedAppSettings decodes missing or invalid fftPreset safely as standard")
-    func persistedFFTPresetBackwardCompatibility() throws {
-        let missingKeyJSON = Data(#"{"schemaVersion":1,"inputMode":"liveCapture"}"#.utf8)
-        let decodedMissing = try JSONDecoder().decode(PersistedAppSettings.self, from: missingKeyJSON)
-        #expect(decodedMissing.fftPreset == .standard)
+    struct FFTPresetDecodeCase: Sendable, CustomTestStringConvertible {
+        let label: String
+        let json: String
+        let expected: DSPFFTPreset
 
-        let invalidValueJSON = Data(#"{"schemaVersion":1,"fftPreset":"ultraFast"}"#.utf8)
-        let decodedInvalid = try JSONDecoder().decode(PersistedAppSettings.self, from: invalidValueJSON)
-        #expect(decodedInvalid.fftPreset == .standard)
+        var testDescription: String { label }
+    }
 
-        let validLowLatencyJSON = Data(#"{"schemaVersion":1,"fftPreset":"lowLatency"}"#.utf8)
-        let decodedLowLatency = try JSONDecoder().decode(PersistedAppSettings.self, from: validLowLatencyJSON)
-        #expect(decodedLowLatency.fftPreset == .lowLatency)
+    @Test(
+        "PersistedAppSettings decodes missing, invalid, and valid fftPreset values accurately",
+        arguments: [
+            FFTPresetDecodeCase(
+                label: "missing key -> standard", json: #"{"schemaVersion":1,"inputMode":"liveCapture"}"#,
+                expected: .standard),
+            FFTPresetDecodeCase(
+                label: "invalid value -> standard", json: #"{"schemaVersion":1,"fftPreset":"ultraFast"}"#,
+                expected: .standard),
+            FFTPresetDecodeCase(
+                label: "valid lowLatency -> lowLatency", json: #"{"schemaVersion":1,"fftPreset":"lowLatency"}"#,
+                expected: .lowLatency),
+        ]
+    )
+    func persistedFFTPresetBackwardCompatibility(testCase: FFTPresetDecodeCase) throws {
+        // When
+        let decoded = try JSONDecoder().decode(PersistedAppSettings.self, from: Data(testCase.json.utf8))
+
+        // Then
+        #expect(decoded.fftPreset == testCase.expected)
     }
 
     @Test("PersistedInputMonitorSettings decodes legacy payloads and sanitizes invalid values safely")
@@ -563,33 +578,50 @@ struct SettingsPersistenceTests {
         #expect(decodedSanitized.userPresets[1].parameters.makeupGainDb == SpatialParameters.defaultMakeupGainDb)
     }
 
-    @Test("PersistedAppSettings decodes legacy payloads without selectedOutputDeviceUID and sanitizes whitespace UIDs")
-    func persistedSelectedOutputDeviceUIDBackwardCompatibilityAndSanitization() throws {
-        let legacyJSON = Data(#"{"schemaVersion":1,"inputMode":"liveCapture"}"#.utf8)
-        let decodedLegacy = try JSONDecoder().decode(PersistedAppSettings.self, from: legacyJSON)
-        #expect(decodedLegacy.selectedOutputDeviceUID == nil)
+    struct OutputDeviceUIDDecodeCase: Sendable, CustomTestStringConvertible {
+        let label: String
+        let json: String
+        let expectedUID: String?
 
-        let blankJSON = Data(#"{"schemaVersion":1,"selectedOutputDeviceUID":"   \n\t  "}"#.utf8)
-        let decodedBlank = try JSONDecoder().decode(PersistedAppSettings.self, from: blankJSON)
-        #expect(decodedBlank.selectedOutputDeviceUID == nil)
+        var testDescription: String { label }
+    }
 
-        let trimmedJSON = Data(#"{"schemaVersion":1,"selectedOutputDeviceUID":"  usb-dac-uid  "}"#.utf8)
-        let decodedTrimmed = try JSONDecoder().decode(PersistedAppSettings.self, from: trimmedJSON)
-        #expect(decodedTrimmed.selectedOutputDeviceUID == "usb-dac-uid")
+    @Test(
+        "PersistedAppSettings decodes legacy payloads without selectedOutputDeviceUID and sanitizes whitespace UIDs",
+        arguments: [
+            OutputDeviceUIDDecodeCase(
+                label: "missing key -> nil", json: #"{"schemaVersion":1,"inputMode":"liveCapture"}"#, expectedUID: nil),
+            OutputDeviceUIDDecodeCase(
+                label: "whitespace only -> nil", json: #"{"schemaVersion":1,"selectedOutputDeviceUID":"   \n\t  "}"#,
+                expectedUID: nil),
+            OutputDeviceUIDDecodeCase(
+                label: "trimmed UID preserved",
+                json: #"{"schemaVersion":1,"selectedOutputDeviceUID":"  usb-dac-uid  "}"#,
+                expectedUID: "usb-dac-uid"),
+            OutputDeviceUIDDecodeCase(
+                label: "non-string type -> nil", json: #"{"schemaVersion":1,"selectedOutputDeviceUID":12345}"#,
+                expectedUID: nil),
+        ]
+    )
+    func persistedSelectedOutputDeviceUIDBackwardCompatibilityAndSanitization(
+        testCase: OutputDeviceUIDDecodeCase
+    ) throws {
+        // When
+        let decoded = try JSONDecoder().decode(PersistedAppSettings.self, from: Data(testCase.json.utf8))
 
-        let invalidTypeJSON = Data(#"{"schemaVersion":1,"selectedOutputDeviceUID":12345}"#.utf8)
-        let decodedInvalid = try JSONDecoder().decode(PersistedAppSettings.self, from: invalidTypeJSON)
-        #expect(decodedInvalid.selectedOutputDeviceUID == nil)
+        // Then
+        #expect(decoded.selectedOutputDeviceUID == testCase.expectedUID)
+    }
 
+    @Test("PersistedAppSettings initializer trims and normalizes selectedOutputDeviceUID")
+    func persistedSelectedOutputDeviceUIDInitializerNormalization() {
         #expect(PersistedAppSettings(selectedOutputDeviceUID: "   ").selectedOutputDeviceUID == nil)
         #expect(PersistedAppSettings(selectedOutputDeviceUID: "  dac-1  ").selectedOutputDeviceUID == "dac-1")
     }
 
-    @Test("Built-in presets preserve space axis for existing entries and expose Motion axis presets")
-    func builtInPresetsAxisAssignmentAndParameters() throws {
-        let library = SpatialPresetLibrary()
-
-        let spacePresetIDs = [
+    @Test(
+        "Built-in Space presets preserve space axis assignment",
+        arguments: [
             "builtin.vocal-isolate",
             "builtin.vocal-cut",
             "builtin.left-guitar",
@@ -597,10 +629,21 @@ struct SettingsPersistenceTests {
             "builtin.bass-focus",
             "builtin.flat",
         ]
-        for id in spacePresetIDs {
-            let preset = try #require(library.preset(withID: id))
-            #expect(preset.parameters.axis == .space)
-        }
+    )
+    func builtInSpacePresetsPreserveSpaceAxis(presetID: String) throws {
+        // Given
+        let library = SpatialPresetLibrary()
+
+        // When
+        let preset = try #require(library.preset(withID: presetID))
+
+        // Then
+        #expect(preset.parameters.axis == .space)
+    }
+
+    @Test("Built-in Motion axis presets expose expected lead and backing parameters")
+    func builtInPresetsAxisAssignmentAndParameters() throws {
+        let library = SpatialPresetLibrary()
 
         let monoLead = try #require(library.preset(withID: "builtin.mono-lead-riff"))
         #expect(monoLead.name == "Mono Lead / Riff")

@@ -33,278 +33,349 @@ struct KeyboardShortcutsTests {
         return (viewModel, uiState, liveBackend, fileBackend)
     }
 
-    @Test("Resolves single-key shortcuts with modifier filtering and repeat rules")
-    func resolvesSingleKeyShortcuts() {
-        // Space: down fires, repeat ignored, modifiers ignored.
-        #expect(
-            MainWindowKeyHandler.resolveSingleKeyAction(
+    // Immutable SwiftUI key/modifier value types lack Sendable conformance; this suite runs serialized on MainActor.
+    struct SingleKeyShortcutCase: @unchecked Sendable, CustomTestStringConvertible {
+        let label: String
+        let key: KeyEquivalent
+        let characters: String
+        let modifiers: EventModifiers
+        let phase: KeyPress.Phases
+        let expected: KeyboardShortcutAction?
+
+        var testDescription: String { label }
+    }
+
+    @Test(
+        "Resolves single-key shortcuts with modifier filtering and repeat rules",
+        arguments: [
+            // Space: down fires, repeat ignored, modifiers ignored.
+            SingleKeyShortcutCase(
+                label: "Space down -> togglePrimaryTransport",
                 key: .space,
                 characters: " ",
                 modifiers: [],
                 phase: .down,
-                focusContext: .none
-            ) == .togglePrimaryTransport
-        )
-        #expect(
-            MainWindowKeyHandler.resolveSingleKeyAction(
+                expected: .togglePrimaryTransport
+            ),
+            SingleKeyShortcutCase(
+                label: "Space repeat -> nil",
                 key: .space,
                 characters: " ",
                 modifiers: [],
                 phase: .repeat,
-                focusContext: .none
-            ) == nil
-        )
-        #expect(
-            MainWindowKeyHandler.resolveSingleKeyAction(
+                expected: nil
+            ),
+            SingleKeyShortcutCase(
+                label: "Cmd+Space -> nil",
                 key: .space,
                 characters: " ",
                 modifiers: [.command],
                 phase: .down,
-                focusContext: .none
-            ) == nil
-        )
-
-        // Single-letter shortcuts (case-insensitive, Caps Lock tolerated, command/shift/option/control rejected).
-        #expect(
-            MainWindowKeyHandler.resolveSingleKeyAction(
+                expected: nil
+            ),
+            // Single-letter shortcuts (case-insensitive, Caps Lock tolerated, command/shift/option/control rejected).
+            SingleKeyShortcutCase(
+                label: "CapsLock+B -> toggleBypass",
                 key: KeyEquivalent("b"),
                 characters: "B",
                 modifiers: [.capsLock],
                 phase: .down,
-                focusContext: .none
-            ) == .toggleBypass
-        )
-        #expect(
-            MainWindowKeyHandler.resolveSingleKeyAction(
+                expected: .toggleBypass
+            ),
+            SingleKeyShortcutCase(
+                label: "Cmd+B -> nil",
                 key: KeyEquivalent("b"),
                 characters: "b",
                 modifiers: [.command],
                 phase: .down,
-                focusContext: .none
-            ) == nil
-        )
-        #expect(
-            MainWindowKeyHandler.resolveSingleKeyAction(
+                expected: nil
+            ),
+            SingleKeyShortcutCase(
+                label: "I -> setLoopPointA",
                 key: KeyEquivalent("i"),
                 characters: "i",
                 modifiers: [],
                 phase: .down,
-                focusContext: .none
-            ) == .setLoopPointA
-        )
-        #expect(
-            MainWindowKeyHandler.resolveSingleKeyAction(
+                expected: .setLoopPointA
+            ),
+            SingleKeyShortcutCase(
+                label: "O -> setLoopPointB",
                 key: KeyEquivalent("o"),
                 characters: "o",
                 modifiers: [],
                 phase: .down,
-                focusContext: .none
-            ) == .setLoopPointB
-        )
-        #expect(
-            MainWindowKeyHandler.resolveSingleKeyAction(
+                expected: .setLoopPointB
+            ),
+            SingleKeyShortcutCase(
+                label: "L -> toggleLoopEnabled",
                 key: KeyEquivalent("l"),
                 characters: "l",
                 modifiers: [],
                 phase: .down,
-                focusContext: .none
-            ) == .toggleLoopEnabled
-        )
-        #expect(
-            MainWindowKeyHandler.resolveSingleKeyAction(
+                expected: .toggleLoopEnabled
+            ),
+            SingleKeyShortcutCase(
+                label: "M -> toggleInputMonitorMute",
                 key: KeyEquivalent("m"),
                 characters: "m",
                 modifiers: [],
                 phase: .down,
-                focusContext: .none
-            ) == .toggleInputMonitorMute
-        )
-
-        // Arrow seek shortcuts: default (5s), shift (15s), option (1s), supporting key repeat.
-        #expect(
-            MainWindowKeyHandler.resolveSingleKeyAction(
+                expected: .toggleInputMonitorMute
+            ),
+            // Arrow seek shortcuts: default (5s), shift (15s), option (1s), supporting key repeat.
+            SingleKeyShortcutCase(
+                label: "Left -> seek -5s",
                 key: .leftArrow,
                 characters: "",
                 modifiers: [],
                 phase: .down,
-                focusContext: .none
-            ) == .seekFile(delta: -5.0)
-        )
-        #expect(
-            MainWindowKeyHandler.resolveSingleKeyAction(
+                expected: .seekFile(delta: -5.0)
+            ),
+            SingleKeyShortcutCase(
+                label: "Right repeat -> seek +5s",
                 key: .rightArrow,
                 characters: "",
                 modifiers: [],
                 phase: .repeat,
-                focusContext: .none
-            ) == .seekFile(delta: 5.0)
-        )
-        #expect(
-            MainWindowKeyHandler.resolveSingleKeyAction(
+                expected: .seekFile(delta: 5.0)
+            ),
+            SingleKeyShortcutCase(
+                label: "Shift+Left -> seek -15s",
                 key: .leftArrow,
                 characters: "",
                 modifiers: [.shift],
                 phase: .down,
-                focusContext: .none
-            ) == .seekFile(delta: -15.0)
-        )
-        #expect(
-            MainWindowKeyHandler.resolveSingleKeyAction(
+                expected: .seekFile(delta: -15.0)
+            ),
+            SingleKeyShortcutCase(
+                label: "Shift+Right -> seek +15s",
                 key: .rightArrow,
                 characters: "",
                 modifiers: [.shift],
                 phase: .down,
-                focusContext: .none
-            ) == .seekFile(delta: 15.0)
-        )
-        #expect(
-            MainWindowKeyHandler.resolveSingleKeyAction(
+                expected: .seekFile(delta: 15.0)
+            ),
+            SingleKeyShortcutCase(
+                label: "Option+Left -> seek -1s",
                 key: .leftArrow,
                 characters: "",
                 modifiers: [.option],
                 phase: .down,
-                focusContext: .none
-            ) == .seekFile(delta: -1.0)
-        )
-        #expect(
-            MainWindowKeyHandler.resolveSingleKeyAction(
+                expected: .seekFile(delta: -1.0)
+            ),
+            SingleKeyShortcutCase(
+                label: "Option+Right -> seek +1s",
                 key: .rightArrow,
                 characters: "",
                 modifiers: [.option],
                 phase: .down,
-                focusContext: .none
-            ) == .seekFile(delta: 1.0)
-        )
-        #expect(
-            MainWindowKeyHandler.resolveSingleKeyAction(
+                expected: .seekFile(delta: 1.0)
+            ),
+            SingleKeyShortcutCase(
+                label: "Cmd+Right -> nil",
                 key: .rightArrow,
                 characters: "",
                 modifiers: [.command],
                 phase: .down,
-                focusContext: .none
-            ) == nil
-        )
-        #expect(
-            MainWindowKeyHandler.resolveSingleKeyAction(
+                expected: nil
+            ),
+            SingleKeyShortcutCase(
+                label: "Shift+Option+Right -> nil",
                 key: .rightArrow,
                 characters: "",
                 modifiers: [.shift, .option],
                 phase: .down,
-                focusContext: .none
-            ) == nil
+                expected: nil
+            ),
+        ]
+    )
+    func resolvesSingleKeyShortcuts(testCase: SingleKeyShortcutCase) {
+        // When
+        let actual = MainWindowKeyHandler.resolveSingleKeyAction(
+            key: testCase.key,
+            characters: testCase.characters,
+            modifiers: testCase.modifiers,
+            phase: testCase.phase,
+            focusContext: .none
         )
+
+        // Then
+        #expect(actual == testCase.expected)
     }
 
-    @Test("Guards single-key shortcuts during text input, modal/popover presentation, and focused controls")
-    func guardsSingleKeyShortcutsByFocusContext() {
-        let textFocused = KeyboardShortcutFocusContext(
-            isTextInputFocused: true,
-            isInteractiveControlFocused: true,
-            isDirectionalControlFocused: true,
-            isModalOrPopoverPresented: false
-        )
-        let modalPresented = KeyboardShortcutFocusContext(
-            isTextInputFocused: false,
-            isInteractiveControlFocused: false,
-            isDirectionalControlFocused: false,
-            isModalOrPopoverPresented: true
-        )
-        let controlFocused = KeyboardShortcutFocusContext(
-            isTextInputFocused: false,
-            isInteractiveControlFocused: true,
-            isDirectionalControlFocused: true,
-            isModalOrPopoverPresented: false
+    // Immutable SwiftUI key/modifier value types lack Sendable conformance; this suite runs serialized on MainActor.
+    struct FocusGuardCase: @unchecked Sendable, CustomTestStringConvertible {
+        let label: String
+        let focusContext: KeyboardShortcutFocusContext
+        let key: KeyEquivalent
+        let characters: String
+        let expected: KeyboardShortcutAction?
+
+        var testDescription: String { label }
+    }
+
+    nonisolated private static let textFocusedContext = KeyboardShortcutFocusContext(
+        isTextInputFocused: true,
+        isInteractiveControlFocused: true,
+        isDirectionalControlFocused: true,
+        isModalOrPopoverPresented: false
+    )
+
+    nonisolated private static let modalPresentedContext = KeyboardShortcutFocusContext(
+        isTextInputFocused: false,
+        isInteractiveControlFocused: false,
+        isDirectionalControlFocused: false,
+        isModalOrPopoverPresented: true
+    )
+
+    nonisolated private static let controlFocusedContext = KeyboardShortcutFocusContext(
+        isTextInputFocused: false,
+        isInteractiveControlFocused: true,
+        isDirectionalControlFocused: true,
+        isModalOrPopoverPresented: false
+    )
+
+    @Test(
+        "Guards single-key shortcuts during text input, modal/popover presentation, and focused controls",
+        arguments: [
+            // Text input blocks every single-key shortcut.
+            FocusGuardCase(
+                label: "textFocused blocks Space", focusContext: textFocusedContext, key: .space, characters: " ",
+                expected: nil),
+            FocusGuardCase(
+                label: "textFocused blocks B", focusContext: textFocusedContext, key: KeyEquivalent("b"),
+                characters: "b", expected: nil),
+            FocusGuardCase(
+                label: "textFocused blocks Right", focusContext: textFocusedContext, key: .rightArrow, characters: "",
+                expected: nil),
+            FocusGuardCase(
+                label: "textFocused blocks M", focusContext: textFocusedContext, key: KeyEquivalent("m"),
+                characters: "m", expected: nil),
+            // Modal/popover presentation blocks every single-key shortcut.
+            FocusGuardCase(
+                label: "modalPresented blocks Space", focusContext: modalPresentedContext, key: .space, characters: " ",
+                expected: nil),
+            FocusGuardCase(
+                label: "modalPresented blocks B", focusContext: modalPresentedContext, key: KeyEquivalent("b"),
+                characters: "b", expected: nil),
+            FocusGuardCase(
+                label: "modalPresented blocks Right", focusContext: modalPresentedContext, key: .rightArrow,
+                characters: "", expected: nil),
+            FocusGuardCase(
+                label: "modalPresented blocks M", focusContext: modalPresentedContext, key: KeyEquivalent("m"),
+                characters: "m", expected: nil),
+            // Focused interactive/directional controls block Space and arrows, while still allowing B/M.
+            FocusGuardCase(
+                label: "controlFocused blocks Space", focusContext: controlFocusedContext, key: .space, characters: " ",
+                expected: nil),
+            FocusGuardCase(
+                label: "controlFocused blocks Left", focusContext: controlFocusedContext, key: .leftArrow,
+                characters: "", expected: nil),
+            FocusGuardCase(
+                label: "controlFocused allows B", focusContext: controlFocusedContext, key: KeyEquivalent("b"),
+                characters: "b", expected: .toggleBypass),
+            FocusGuardCase(
+                label: "controlFocused allows M", focusContext: controlFocusedContext, key: KeyEquivalent("m"),
+                characters: "m", expected: .toggleInputMonitorMute),
+        ]
+    )
+    func guardsSingleKeyShortcutsByFocusContext(testCase: FocusGuardCase) {
+        // When
+        let actual = MainWindowKeyHandler.resolveSingleKeyAction(
+            key: testCase.key,
+            characters: testCase.characters,
+            modifiers: [],
+            phase: .down,
+            focusContext: testCase.focusContext
         )
 
-        // Text input and modals block every single-key shortcut.
-        for context in [textFocused, modalPresented] {
-            #expect(
-                MainWindowKeyHandler.resolveSingleKeyAction(
-                    key: .space, characters: " ", modifiers: [], phase: .down, focusContext: context
-                ) == nil
-            )
-            #expect(
-                MainWindowKeyHandler.resolveSingleKeyAction(
-                    key: KeyEquivalent("b"), characters: "b", modifiers: [], phase: .down, focusContext: context
-                ) == nil
-            )
-            #expect(
-                MainWindowKeyHandler.resolveSingleKeyAction(
-                    key: .rightArrow, characters: "", modifiers: [], phase: .down, focusContext: context
-                ) == nil
-            )
-            #expect(
-                MainWindowKeyHandler.resolveSingleKeyAction(
-                    key: KeyEquivalent("m"), characters: "m", modifiers: [], phase: .down, focusContext: context
-                ) == nil
-            )
+        // Then
+        #expect(actual == testCase.expected)
+    }
+
+    enum ResponderKind: String, Sendable {
+        case textView
+        case editableTextField
+        case staticLabel
+        case slider
+        case button
+        case tableView
+        case collectionView
+        case plainView
+
+        @MainActor
+        func makeResponder() -> NSResponder {
+            switch self {
+            case .textView:
+                return NSTextView()
+            case .editableTextField:
+                let field = NSTextField()
+                field.isEditable = true
+                return field
+            case .staticLabel:
+                let label = NSTextField(labelWithString: "Readonly")
+                label.isEditable = false
+                label.isSelectable = false
+                return label
+            case .slider:
+                return NSSlider()
+            case .button:
+                return NSButton()
+            case .tableView:
+                return NSTableView()
+            case .collectionView:
+                return NSCollectionView()
+            case .plainView:
+                return NSView()
+            }
         }
-
-        // Focused interactive/directional controls block Space and arrows, while still allowing B/M/I/O/L.
-        #expect(
-            MainWindowKeyHandler.resolveSingleKeyAction(
-                key: .space, characters: " ", modifiers: [], phase: .down, focusContext: controlFocused
-            ) == nil
-        )
-        #expect(
-            MainWindowKeyHandler.resolveSingleKeyAction(
-                key: .leftArrow, characters: "", modifiers: [], phase: .down, focusContext: controlFocused
-            ) == nil
-        )
-        #expect(
-            MainWindowKeyHandler.resolveSingleKeyAction(
-                key: KeyEquivalent("b"), characters: "b", modifiers: [], phase: .down, focusContext: controlFocused
-            ) == .toggleBypass
-        )
-        #expect(
-            MainWindowKeyHandler.resolveSingleKeyAction(
-                key: KeyEquivalent("m"), characters: "m", modifiers: [], phase: .down, focusContext: controlFocused
-            ) == .toggleInputMonitorMute
-        )
     }
 
-    @Test("Inspects AppKit responders and SwiftUI modal/popover states accurately for focus guards")
-    func inspectsRespondersAndModalStates() {
-        let textViewFlags = KeyboardShortcutFocusContext.inspectResponder(NSTextView())
-        #expect(textViewFlags.isTextInput)
-        #expect(textViewFlags.isInteractiveControl)
-        #expect(textViewFlags.isDirectionalControl)
+    struct ResponderInspectionCase: Sendable, CustomTestStringConvertible {
+        let kind: ResponderKind
+        let isTextInput: Bool
+        let isInteractiveControl: Bool
+        let isDirectionalControl: Bool
 
-        let editableField = NSTextField()
-        editableField.isEditable = true
-        let editableFieldFlags = KeyboardShortcutFocusContext.inspectResponder(editableField)
-        #expect(editableFieldFlags.isTextInput)
+        var testDescription: String { kind.rawValue }
+    }
 
-        let staticLabel = NSTextField(labelWithString: "Readonly")
-        staticLabel.isEditable = false
-        staticLabel.isSelectable = false
-        let staticLabelFlags = KeyboardShortcutFocusContext.inspectResponder(staticLabel)
-        #expect(!staticLabelFlags.isTextInput)
+    @Test(
+        "Inspects AppKit responders accurately for focus guard classification",
+        arguments: [
+            ResponderInspectionCase(
+                kind: .textView, isTextInput: true, isInteractiveControl: true, isDirectionalControl: true),
+            ResponderInspectionCase(
+                kind: .editableTextField, isTextInput: true, isInteractiveControl: true, isDirectionalControl: true),
+            ResponderInspectionCase(
+                kind: .staticLabel, isTextInput: false, isInteractiveControl: false, isDirectionalControl: false),
+            ResponderInspectionCase(
+                kind: .slider, isTextInput: false, isInteractiveControl: true, isDirectionalControl: true),
+            ResponderInspectionCase(
+                kind: .button, isTextInput: false, isInteractiveControl: true, isDirectionalControl: true),
+            ResponderInspectionCase(
+                kind: .tableView, isTextInput: false, isInteractiveControl: true, isDirectionalControl: true),
+            ResponderInspectionCase(
+                kind: .collectionView, isTextInput: false, isInteractiveControl: true, isDirectionalControl: true),
+            ResponderInspectionCase(
+                kind: .plainView, isTextInput: false, isInteractiveControl: false, isDirectionalControl: false),
+        ]
+    )
+    func inspectsAppKitResponders(testCase: ResponderInspectionCase) {
+        // Given
+        let responder = testCase.kind.makeResponder()
 
-        let sliderFlags = KeyboardShortcutFocusContext.inspectResponder(NSSlider())
-        #expect(!sliderFlags.isTextInput)
-        #expect(sliderFlags.isInteractiveControl)
-        #expect(sliderFlags.isDirectionalControl)
+        // When
+        let flags = KeyboardShortcutFocusContext.inspectResponder(responder)
 
-        let buttonFlags = KeyboardShortcutFocusContext.inspectResponder(NSButton())
-        #expect(!buttonFlags.isTextInput)
-        #expect(buttonFlags.isInteractiveControl)
+        // Then
+        #expect(flags.isTextInput == testCase.isTextInput)
+        #expect(flags.isInteractiveControl == testCase.isInteractiveControl)
+        #expect(flags.isDirectionalControl == testCase.isDirectionalControl)
+    }
 
-        let tableViewFlags = KeyboardShortcutFocusContext.inspectResponder(NSTableView())
-        #expect(!tableViewFlags.isTextInput)
-        #expect(tableViewFlags.isInteractiveControl)
-        #expect(tableViewFlags.isDirectionalControl)
-
-        let collectionViewFlags = KeyboardShortcutFocusContext.inspectResponder(NSCollectionView())
-        #expect(!collectionViewFlags.isTextInput)
-        #expect(collectionViewFlags.isInteractiveControl)
-        #expect(collectionViewFlags.isDirectionalControl)
-
-        let plainViewFlags = KeyboardShortcutFocusContext.inspectResponder(NSView())
-        #expect(!plainViewFlags.isTextInput)
-        #expect(!plainViewFlags.isInteractiveControl)
-        #expect(!plainViewFlags.isDirectionalControl)
-
+    @Test("Inspects SwiftUI modal and popover states accurately for focus guards")
+    func inspectsModalAndPopoverStates() {
         let (viewModel, uiState, _, _) = Self.makeHarness()
         defer { viewModel.shutdown() }
 

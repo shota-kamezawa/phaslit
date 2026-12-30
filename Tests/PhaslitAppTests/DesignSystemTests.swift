@@ -75,35 +75,61 @@ struct DesignSystemTests {
         }
     }
 
-    @Test("DesignTokens inspector tab surface tokens remain distinct across Light and Dark appearances")
-    func inspectorTabSurfaceTokens() {
-        for scheme in [ColorScheme.light, ColorScheme.dark] {
-            let track = DesignTokens.Surface.tabTrack(for: scheme)
-            let selected = DesignTokens.Surface.tabSelected(for: scheme)
-            let border = DesignTokens.Surface.tabSelectedBorder(for: scheme)
-            #expect(track != selected)
-            if scheme == .dark {
-                #expect(border != .clear)
-            } else {
-                #expect(border == .clear)
-            }
-        }
+    @Test(
+        "DesignTokens inspector tab surface tokens remain distinct across Light and Dark appearances",
+        arguments: [(ColorScheme.light, false), (ColorScheme.dark, true)]
+    )
+    func inspectorTabSurfaceTokens(scheme: ColorScheme, expectsVisibleBorder: Bool) {
+        // When
+        let track = DesignTokens.Surface.tabTrack(for: scheme)
+        let selected = DesignTokens.Surface.tabSelected(for: scheme)
+        let border = DesignTokens.Surface.tabSelectedBorder(for: scheme)
+
+        // Then
+        #expect(track != selected)
+        #expect((border != .clear) == expectsVisibleBorder)
     }
 
-    @Test("FloatingNoticeOverlay visibility reflects non-empty notice and error payloads")
-    func floatingNoticeOverlayVisibility() {
-        let empty = FloatingNoticeOverlay()
-        #expect(!empty.hasVisibleItem)
+    struct OverlayVisibilityCase: Sendable, CustomTestStringConvertible {
+        let label: String
+        let statusNotice: String?
+        let errorMessage: String?
+        let expectedVisible: Bool
 
-        let blankStrings = FloatingNoticeOverlay(statusNotice: "", errorMessage: "")
-        #expect(!blankStrings.hasVisibleItem)
+        var testDescription: String { label }
+    }
 
-        let noticeOnly = FloatingNoticeOverlay(statusNotice: "Output switched")
-        #expect(noticeOnly.hasVisibleItem)
+    @Test(
+        "FloatingNoticeOverlay visibility reflects non-empty notice and error payloads",
+        arguments: [
+            OverlayVisibilityCase(
+                label: "both nil -> hidden", statusNotice: nil, errorMessage: nil, expectedVisible: false),
+            OverlayVisibilityCase(
+                label: "both empty -> hidden", statusNotice: "", errorMessage: "", expectedVisible: false),
+            OverlayVisibilityCase(
+                label: "notice only -> visible", statusNotice: "Output switched", errorMessage: nil,
+                expectedVisible: true),
+            OverlayVisibilityCase(
+                label: "error only -> visible", statusNotice: nil, errorMessage: "Device init failed",
+                expectedVisible: true),
+            OverlayVisibilityCase(
+                label: "notice and error -> visible", statusNotice: "Output switched",
+                errorMessage: "Device init failed", expectedVisible: true),
+        ]
+    )
+    func floatingNoticeOverlayVisibility(testCase: OverlayVisibilityCase) {
+        // When
+        let overlay = FloatingNoticeOverlay(
+            statusNotice: testCase.statusNotice,
+            errorMessage: testCase.errorMessage
+        )
 
-        let errorOnly = FloatingNoticeOverlay(errorMessage: "Device init failed")
-        #expect(errorOnly.hasVisibleItem)
+        // Then
+        #expect(overlay.hasVisibleItem == testCase.expectedVisible)
+    }
 
+    @Test("FloatingNoticeOverlay forwards hover callbacks and exposes default auto-dismiss duration")
+    func floatingNoticeOverlayCallbacksAndState() {
         let uiState = FloatingNoticeOverlayUIState()
         #expect(!uiState.isErrorDetailPresented)
         uiState.isErrorDetailPresented = true
@@ -341,45 +367,47 @@ struct DesignSystemTests {
         }
     }
 
-    @Test("StatusBadge maintains identical 104x24 pt bounds across all five operational statuses")
-    func statusBadgeFrameRemainsInvariantAcrossStatuses() throws {
-        let statuses: [OperationalStatus] = [.stopped, .active, .bypassed, .reconfiguring, .paused]
+    @Test(
+        "StatusBadge maintains identical 104x24 pt bounds across all five operational statuses",
+        arguments: [OperationalStatus.stopped, .active, .bypassed, .reconfiguring, .paused]
+    )
+    func statusBadgeFrameRemainsInvariantAcrossStatuses(status: OperationalStatus) throws {
+        // Given
         let expectedWidth = DesignTokens.Layout.statusBadgeWidth
         let expectedHeight: CGFloat = 24
-
-        for status in statuses {
-            let recorder = BadgeFrameRecorder()
-            let view = StatusBadge(status: status)
-                .background(
-                    GeometryReader { proxy in
-                        Color.clear.preference(
-                            key: BadgeFramePreferenceKey.self,
-                            value: proxy.size
-                        )
-                    }
-                )
-                .onPreferenceChange(BadgeFramePreferenceKey.self) { size in
-                    recorder.size = size
+        let recorder = BadgeFrameRecorder()
+        let view = StatusBadge(status: status)
+            .background(
+                GeometryReader { proxy in
+                    Color.clear.preference(
+                        key: BadgeFramePreferenceKey.self,
+                        value: proxy.size
+                    )
                 }
+            )
+            .onPreferenceChange(BadgeFramePreferenceKey.self) { size in
+                recorder.size = size
+            }
 
-            let host = OffscreenRenderHost(
-                rootView: view,
-                appearanceName: .aqua,
-                size: CGSize(width: 160, height: 60)
-            )
-            defer { host.tearDown() }
-            host.pumpRunLoop(for: 0.05)
+        // When
+        let host = OffscreenRenderHost(
+            rootView: view,
+            appearanceName: .aqua,
+            size: CGSize(width: 160, height: 60)
+        )
+        defer { host.tearDown() }
+        host.pumpRunLoop(for: 0.05)
 
-            let measured = try #require(recorder.size, "Missing size for status \(status)")
-            #expect(
-                abs(measured.width - expectedWidth) <= 1.0,
-                "StatusBadge width shifted for \(status): \(measured.width) vs \(expectedWidth)"
-            )
-            #expect(
-                abs(measured.height - expectedHeight) <= 1.0,
-                "StatusBadge height shifted for \(status): \(measured.height) vs \(expectedHeight)"
-            )
-        }
+        // Then
+        let measured = try #require(recorder.size, "Missing size for status \(status)")
+        #expect(
+            abs(measured.width - expectedWidth) <= 1.0,
+            "StatusBadge width shifted for \(status): \(measured.width) vs \(expectedWidth)"
+        )
+        #expect(
+            abs(measured.height - expectedHeight) <= 1.0,
+            "StatusBadge height shifted for \(status): \(measured.height) vs \(expectedHeight)"
+        )
     }
 }
 

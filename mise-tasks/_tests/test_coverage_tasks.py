@@ -111,14 +111,36 @@ class LineCollectionTests(unittest.TestCase):
             self.assertNotIn(should_exclude, exec_lines)
 
     def test_format_line_ranges(self) -> None:
-        self.assertEqual(scov.format_line_ranges([]), "-")
-        self.assertEqual(scov.format_line_ranges([5]), "5")
-        self.assertEqual(scov.format_line_ranges([10, 2, 3, 4, 7, 11, 12, 3]), "2-4, 7, 10-12")
+        # Given
+        cases = (
+            ("empty list -> dash", [], "-"),
+            ("single line", [5], "5"),
+            ("unsorted with duplicates and runs", [10, 2, 3, 4, 7, 11, 12, 3], "2-4, 7, 10-12"),
+        )
+
+        for label, lines, expected in cases:
+            with self.subTest(case=label):
+                # When
+                actual = scov.format_line_ranges(lines)
+
+                # Then
+                self.assertEqual(actual, expected)
 
     def test_normalize_test_name_pattern(self) -> None:
-        self.assertEqual(scov.normalize_test_name_pattern("ParseArgs"), "*ParseArgs*")
-        self.assertEqual(scov.normalize_test_name_pattern("test_*"), "test_*")
-        self.assertEqual(scov.normalize_test_name_pattern("test_?"), "test_?")
+        # Given
+        cases = (
+            ("plain substring wrapped with wildcards", "ParseArgs", "*ParseArgs*"),
+            ("existing asterisk preserved", "test_*", "test_*"),
+            ("existing question mark preserved", "test_?", "test_?"),
+        )
+
+        for label, pattern, expected in cases:
+            with self.subTest(case=label):
+                # When
+                actual = scov.normalize_test_name_pattern(pattern)
+
+                # Then
+                self.assertEqual(actual, expected)
 
     def test_discover_task_files_missing_dir(self) -> None:
         self.assertEqual(scov.discover_task_files(Path("/nonexistent/mise-tasks/dir")), [])

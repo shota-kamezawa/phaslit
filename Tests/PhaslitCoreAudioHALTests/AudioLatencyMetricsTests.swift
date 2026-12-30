@@ -320,57 +320,92 @@ struct AudioLatencyMetricsTests {
         #expect(info.outputStreamLatency == 0)
     }
 
-    @Test("CoreAudioHAL buffer frame size range normalization, clamping, and unknown-device safety")
-    func coreAudioHALBufferFrameSizeHelpers() {
-        // Standard hardware range.
-        let standard = CoreAudioHAL.normalizedBufferFrameSizeRange(
-            from: AudioValueRange(mMinimum: 32.0, mMaximum: 4096.0)
-        )
-        #expect(standard == 32...4096)
+    struct BufferRangeNormalizationCase: Sendable, CustomTestStringConvertible {
+        let label: String
+        let minimum: Double
+        let maximum: Double
+        let expected: ClosedRange<UInt32>?
 
-        // Fractional bounds round inward to valid integer frame counts.
-        let fractional = CoreAudioHAL.normalizedBufferFrameSizeRange(
-            from: AudioValueRange(mMinimum: 64.2, mMaximum: 511.9)
-        )
-        #expect(fractional == 65...511)
+        var testDescription: String { label }
+    }
 
-        // Degenerate / invalid ranges return nil.
-        #expect(
-            CoreAudioHAL.normalizedBufferFrameSizeRange(
-                from: AudioValueRange(mMinimum: 0.0, mMaximum: 512.0)
-            ) == nil
-        )
-        #expect(
-            CoreAudioHAL.normalizedBufferFrameSizeRange(
-                from: AudioValueRange(mMinimum: 512.0, mMaximum: 128.0)
-            ) == nil
-        )
-        #expect(
-            CoreAudioHAL.normalizedBufferFrameSizeRange(
-                from: AudioValueRange(mMinimum: .nan, mMaximum: 512.0)
-            ) == nil
-        )
-        #expect(
-            CoreAudioHAL.normalizedBufferFrameSizeRange(
-                from: AudioValueRange(mMinimum: 64.0, mMaximum: .infinity)
-            ) == nil
-        )
-        #expect(
-            CoreAudioHAL.normalizedBufferFrameSizeRange(
-                from: AudioValueRange(mMinimum: 64.2, mMaximum: 64.8)
-            ) == nil
+    @Test(
+        "CoreAudioHAL normalizes hardware buffer frame size ranges and rejects invalid or degenerate bounds",
+        arguments: [
+            BufferRangeNormalizationCase(
+                label: "standard 32...4096", minimum: 32.0, maximum: 4096.0, expected: 32...4096),
+            BufferRangeNormalizationCase(
+                label: "fractional inward rounding 64.2...511.9 -> 65...511",
+                minimum: 64.2,
+                maximum: 511.9,
+                expected: 65...511
+            ),
+            BufferRangeNormalizationCase(label: "zero minimum -> nil", minimum: 0.0, maximum: 512.0, expected: nil),
+            BufferRangeNormalizationCase(
+                label: "inverted bounds -> nil", minimum: 512.0, maximum: 128.0, expected: nil),
+            BufferRangeNormalizationCase(label: "NaN minimum -> nil", minimum: .nan, maximum: 512.0, expected: nil),
+            BufferRangeNormalizationCase(
+                label: "infinite maximum -> nil", minimum: 64.0, maximum: .infinity, expected: nil),
+            BufferRangeNormalizationCase(
+                label: "fractional collapse 64.2...64.8 -> nil", minimum: 64.2, maximum: 64.8, expected: nil),
+            BufferRangeNormalizationCase(
+                label: "minimum above UInt32.max -> nil",
+                minimum: Double(UInt32.max) + 10.0,
+                maximum: Double(UInt32.max) + 100.0,
+                expected: nil
+            ),
+            BufferRangeNormalizationCase(
+                label: "maximum above UInt32.max clamps to UInt32.max",
+                minimum: 64.0,
+                maximum: Double(UInt32.max) + 500.0,
+                expected: 64...UInt32.max
+            ),
+        ]
+    )
+    func coreAudioHALNormalizesBufferFrameSizeRanges(testCase: BufferRangeNormalizationCase) {
+        // When
+        let actual = CoreAudioHAL.normalizedBufferFrameSizeRange(
+            from: AudioValueRange(mMinimum: testCase.minimum, mMaximum: testCase.maximum)
         )
 
-        // Clamping presets against narrower hardware ranges.
-        let narrowRange: ClosedRange<UInt32> = 128...256
-        #expect(CoreAudioHAL.clampedBufferFrameSize(64, within: narrowRange) == 128)
-        #expect(CoreAudioHAL.clampedBufferFrameSize(128, within: narrowRange) == 128)
-        #expect(CoreAudioHAL.clampedBufferFrameSize(256, within: narrowRange) == 256)
-        #expect(CoreAudioHAL.clampedBufferFrameSize(512, within: narrowRange) == 256)
-        #expect(CoreAudioHAL.clampedBufferFrameSize(0, within: nil) == 1)
-        #expect(CoreAudioHAL.clampedBufferFrameSize(128, within: nil) == 128)
+        // Then
+        #expect(actual == testCase.expected)
+    }
 
-        // Unknown Core Audio device ID fails gracefully.
+    struct BufferFrameSizeClampCase: Sendable, CustomTestStringConvertible {
+        let label: String
+        let requested: UInt32
+        let range: ClosedRange<UInt32>?
+        let expected: UInt32
+
+        var testDescription: String { label }
+    }
+
+    @Test(
+        "CoreAudioHAL clamps requested buffer frame sizes against hardware ranges safely",
+        arguments: [
+            BufferFrameSizeClampCase(
+                label: "64 within 128...256 -> 128", requested: 64, range: 128...256, expected: 128),
+            BufferFrameSizeClampCase(
+                label: "128 within 128...256 -> 128", requested: 128, range: 128...256, expected: 128),
+            BufferFrameSizeClampCase(
+                label: "256 within 128...256 -> 256", requested: 256, range: 128...256, expected: 256),
+            BufferFrameSizeClampCase(
+                label: "512 within 128...256 -> 256", requested: 512, range: 128...256, expected: 256),
+            BufferFrameSizeClampCase(label: "0 with nil range -> 1", requested: 0, range: nil, expected: 1),
+            BufferFrameSizeClampCase(label: "128 with nil range -> 128", requested: 128, range: nil, expected: 128),
+        ]
+    )
+    func coreAudioHALClampsBufferFrameSizes(testCase: BufferFrameSizeClampCase) {
+        // When
+        let actual = CoreAudioHAL.clampedBufferFrameSize(testCase.requested, within: testCase.range)
+
+        // Then
+        #expect(actual == testCase.expected)
+    }
+
+    @Test("CoreAudioHAL buffer frame size helpers fail gracefully for unknown devices")
+    func coreAudioHALBufferFrameSizeUnknownDeviceSafety() {
         let invalidID = AudioDeviceID(kAudioObjectUnknown)
         #expect(CoreAudioHAL.bufferFrameSizeRange(for: invalidID) == nil)
         #expect(!CoreAudioHAL.isBufferFrameSizeSettable(for: invalidID))
@@ -677,19 +712,8 @@ struct AudioLatencyMetricsTests {
         #expect(box.tryLoad() == nil)
     }
 
-    @Test("CoreAudioHAL range clamping, setBufferFrameSize fallbacks, stream latency, and device snapshot helpers")
+    @Test("CoreAudioHAL setBufferFrameSize fallbacks, stream latency, and device snapshot helpers")
     func coreAudioHALPureLogicAndHelperContracts() throws {
-        // Range overflow guards
-        #expect(
-            CoreAudioHAL.normalizedBufferFrameSizeRange(
-                from: AudioValueRange(mMinimum: Double(UInt32.max) + 10.0, mMaximum: Double(UInt32.max) + 100.0)
-            ) == nil
-        )
-        let clampedRange = CoreAudioHAL.normalizedBufferFrameSizeRange(
-            from: AudioValueRange(mMinimum: 64.0, mMaximum: Double(UInt32.max) + 500.0)
-        )
-        #expect(clampedRange == 64...UInt32.max)
-
         // setBufferFrameSize: direct scope range, Global->Output->Input fallback, non-Global nil,
         // 0 rejection, write failure, and readback fallback chain (scope -> Global -> target).
         var writtenTarget: UInt32 = 0

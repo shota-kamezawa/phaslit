@@ -21,67 +21,112 @@ struct SpatialParameterStoreTests {
         #expect(params.makeupGainDb == SpatialParameters.defaultMakeupGainDb)
     }
 
-    @Test("Out-of-range and non-finite parameters are safely sanitized")
-    func sanitizesOutOfRangeAndNonFiniteValues() {
-        let clampedLow = SpatialParameters(
-            pan: -5.0,
-            width: -1.0,
-            mode: .cut,
-            depth: -0.5,
-            hpfEnabled: true,
-            hpfFrequencyHz: 1.0,
-            lpfEnabled: true,
-            lpfFrequencyHz: -100.0,
-            makeupGainDb: -6.0
-        )
-        #expect(clampedLow.pan == SpatialParameters.panRange.lowerBound)
-        #expect(clampedLow.width == SpatialParameters.widthRange.lowerBound)
-        #expect(clampedLow.depth == SpatialParameters.depthRange.lowerBound)
-        #expect(clampedLow.mode == .cut)
-        #expect(clampedLow.hpfEnabled)
-        #expect(clampedLow.hpfFrequencyHz == SpatialParameters.frequencyRange.lowerBound)
-        #expect(clampedLow.lpfEnabled)
-        #expect(clampedLow.lpfFrequencyHz == SpatialParameters.frequencyRange.lowerBound)
-        #expect(clampedLow.makeupGainDb == SpatialParameters.makeupGainRange.lowerBound)
+    struct SanitizationCase: Sendable, CustomTestStringConvertible {
+        let label: String
+        let makeActual: @Sendable () -> SpatialParameters
+        let expected: SpatialParameters
 
-        let clampedHigh = SpatialParameters(
-            pan: 10.0,
-            width: 99.0,
-            mode: .isolate,
-            depth: 4.0,
-            hpfFrequencyHz: 48_000.0,
-            lpfFrequencyHz: 96_000.0,
-            makeupGainDb: 24.0
-        )
-        #expect(clampedHigh.pan == SpatialParameters.panRange.upperBound)
-        #expect(clampedHigh.width == SpatialParameters.widthRange.upperBound)
-        #expect(clampedHigh.depth == SpatialParameters.depthRange.upperBound)
-        #expect(clampedHigh.hpfFrequencyHz == SpatialParameters.frequencyRange.upperBound)
-        #expect(clampedHigh.lpfFrequencyHz == SpatialParameters.frequencyRange.upperBound)
-        #expect(clampedHigh.makeupGainDb == SpatialParameters.makeupGainRange.upperBound)
+        var testDescription: String { label }
+    }
 
-        let nonFinite = SpatialParameters(
-            pan: .nan,
-            width: .infinity,
-            depth: -.infinity,
-            hpfFrequencyHz: .nan,
-            lpfFrequencyHz: .infinity,
-            makeupGainDb: .nan
-        )
-        #expect(nonFinite.pan == SpatialParameters.defaultPan)
-        #expect(nonFinite.width == SpatialParameters.defaultWidth)
-        #expect(nonFinite.depth == SpatialParameters.defaultDepth)
-        #expect(nonFinite.hpfFrequencyHz == SpatialParameters.defaultHPFFrequencyHz)
-        #expect(nonFinite.lpfFrequencyHz == SpatialParameters.defaultLPFFrequencyHz)
-        #expect(nonFinite.makeupGainDb == SpatialParameters.defaultMakeupGainDb)
+    @Test(
+        "Out-of-range and non-finite parameters are safely sanitized",
+        arguments: [
+            SanitizationCase(
+                label: "below lower bounds clamp to minimum",
+                makeActual: {
+                    SpatialParameters(
+                        pan: -5.0,
+                        width: -1.0,
+                        mode: .cut,
+                        depth: -0.5,
+                        hpfEnabled: true,
+                        hpfFrequencyHz: 1.0,
+                        lpfEnabled: true,
+                        lpfFrequencyHz: -100.0,
+                        makeupGainDb: -6.0
+                    )
+                },
+                expected: SpatialParameters(
+                    pan: SpatialParameters.panRange.lowerBound,
+                    width: SpatialParameters.widthRange.lowerBound,
+                    mode: .cut,
+                    depth: SpatialParameters.depthRange.lowerBound,
+                    hpfEnabled: true,
+                    hpfFrequencyHz: SpatialParameters.frequencyRange.lowerBound,
+                    lpfEnabled: true,
+                    lpfFrequencyHz: SpatialParameters.frequencyRange.lowerBound,
+                    makeupGainDb: SpatialParameters.makeupGainRange.lowerBound
+                )
+            ),
+            SanitizationCase(
+                label: "above upper bounds clamp to maximum",
+                makeActual: {
+                    SpatialParameters(
+                        pan: 10.0,
+                        width: 99.0,
+                        mode: .isolate,
+                        depth: 4.0,
+                        hpfFrequencyHz: 48_000.0,
+                        lpfFrequencyHz: 96_000.0,
+                        makeupGainDb: 24.0
+                    )
+                },
+                expected: SpatialParameters(
+                    pan: SpatialParameters.panRange.upperBound,
+                    width: SpatialParameters.widthRange.upperBound,
+                    mode: .isolate,
+                    depth: SpatialParameters.depthRange.upperBound,
+                    hpfFrequencyHz: SpatialParameters.frequencyRange.upperBound,
+                    lpfFrequencyHz: SpatialParameters.frequencyRange.upperBound,
+                    makeupGainDb: SpatialParameters.makeupGainRange.upperBound
+                )
+            ),
+            SanitizationCase(
+                label: "non-finite inputs fall back to defaults",
+                makeActual: {
+                    SpatialParameters(
+                        pan: .nan,
+                        width: .infinity,
+                        depth: -.infinity,
+                        hpfFrequencyHz: .nan,
+                        lpfFrequencyHz: .infinity,
+                        makeupGainDb: .nan
+                    )
+                },
+                expected: SpatialParameters(
+                    pan: SpatialParameters.defaultPan,
+                    width: SpatialParameters.defaultWidth,
+                    depth: SpatialParameters.defaultDepth,
+                    hpfFrequencyHz: SpatialParameters.defaultHPFFrequencyHz,
+                    lpfFrequencyHz: SpatialParameters.defaultLPFFrequencyHz,
+                    makeupGainDb: SpatialParameters.defaultMakeupGainDb
+                )
+            ),
+        ]
+    )
+    func sanitizesOutOfRangeAndNonFiniteValues(testCase: SanitizationCase) {
+        // When
+        let actual = testCase.makeActual()
 
+        // Then
+        #expect(actual == testCase.expected)
+    }
+
+    @Test("Property setters sanitize out-of-range and non-finite mutations")
+    func propertySettersSanitizeMutations() {
+        // Given
         var mutated = SpatialParameters()
+
+        // When
         mutated.pan = .infinity
         mutated.width = 0.0
         mutated.depth = 2.0
         mutated.hpfFrequencyHz = -.infinity
         mutated.lpfFrequencyHz = 30_000.0
         mutated.makeupGainDb = .infinity
+
+        // Then
         #expect(mutated.pan == SpatialParameters.defaultPan)
         #expect(mutated.width == SpatialParameters.widthRange.lowerBound)
         #expect(mutated.depth == SpatialParameters.depthRange.upperBound)
@@ -90,71 +135,100 @@ struct SpatialParameterStoreTests {
         #expect(mutated.makeupGainDb == SpatialParameters.defaultMakeupGainDb)
     }
 
-    @Test("Store and wait-free realtime load round-trip all fields accurately")
-    func storeAndRealtimeLoadRoundTrip() {
-        let store = SpatialParameterStore()
+    struct StoreSampleCase: Sendable, CustomTestStringConvertible {
+        let label: String
+        let parameters: SpatialParameters
 
-        let samples: [SpatialParameters] = [
-            SpatialParameters(
-                pan: -1.0,
-                width: 0.05,
-                mode: .isolate,
-                depth: 0.0,
-                monoMonitor: false,
-                bypass: false,
-                hpfEnabled: false,
-                hpfFrequencyHz: 20.0,
-                lpfEnabled: false,
-                lpfFrequencyHz: 20_000.0,
-                makeupGainDb: 0.0
+        var testDescription: String { label }
+    }
+
+    @Test(
+        "Store and wait-free realtime load round-trip parameter snapshots accurately",
+        arguments: [
+            StoreSampleCase(
+                label: "hard left narrow isolate dry",
+                parameters: SpatialParameters(
+                    pan: -1.0,
+                    width: 0.05,
+                    mode: .isolate,
+                    depth: 0.0,
+                    monoMonitor: false,
+                    bypass: false,
+                    hpfEnabled: false,
+                    hpfFrequencyHz: 20.0,
+                    lpfEnabled: false,
+                    lpfFrequencyHz: 20_000.0,
+                    makeupGainDb: 0.0
+                )
             ),
-            SpatialParameters(
-                pan: -0.5,
-                width: 0.35,
-                mode: .cut,
-                depth: 0.5,
-                monoMonitor: true,
-                bypass: false,
-                hpfEnabled: true,
-                hpfFrequencyHz: 120.0,
-                lpfEnabled: false,
-                lpfFrequencyHz: 8_500.0,
-                makeupGainDb: 3.5
+            StoreSampleCase(
+                label: "left-center cut mono HPF",
+                parameters: SpatialParameters(
+                    pan: -0.5,
+                    width: 0.35,
+                    mode: .cut,
+                    depth: 0.5,
+                    monoMonitor: true,
+                    bypass: false,
+                    hpfEnabled: true,
+                    hpfFrequencyHz: 120.0,
+                    lpfEnabled: false,
+                    lpfFrequencyHz: 8_500.0,
+                    makeupGainDb: 3.5
+                )
             ),
-            SpatialParameters(
-                pan: 0.25,
-                width: 1.25,
-                mode: .isolate,
-                depth: 0.75,
-                monoMonitor: false,
-                bypass: true,
-                hpfEnabled: false,
-                hpfFrequencyHz: 350.0,
-                lpfEnabled: true,
-                lpfFrequencyHz: 4_200.0,
-                makeupGainDb: 6.0
+            StoreSampleCase(
+                label: "right-center wide isolate bypassed LPF",
+                parameters: SpatialParameters(
+                    pan: 0.25,
+                    width: 1.25,
+                    mode: .isolate,
+                    depth: 0.75,
+                    monoMonitor: false,
+                    bypass: true,
+                    hpfEnabled: false,
+                    hpfFrequencyHz: 350.0,
+                    lpfEnabled: true,
+                    lpfFrequencyHz: 4_200.0,
+                    makeupGainDb: 6.0
+                )
             ),
-            SpatialParameters(
-                pan: 1.0,
-                width: 2.0,
-                mode: .cut,
-                depth: 1.0,
-                monoMonitor: true,
-                bypass: true,
-                hpfEnabled: true,
-                hpfFrequencyHz: 1_500.0,
-                lpfEnabled: true,
-                lpfFrequencyHz: 6_000.0,
-                makeupGainDb: 12.0
+            StoreSampleCase(
+                label: "hard right full-width cut mono bypassed bandpass",
+                parameters: SpatialParameters(
+                    pan: 1.0,
+                    width: 2.0,
+                    mode: .cut,
+                    depth: 1.0,
+                    monoMonitor: true,
+                    bypass: true,
+                    hpfEnabled: true,
+                    hpfFrequencyHz: 1_500.0,
+                    lpfEnabled: true,
+                    lpfFrequencyHz: 6_000.0,
+                    makeupGainDb: 12.0
+                )
             ),
         ]
+    )
+    func storeAndRealtimeLoadRoundTrip(testCase: StoreSampleCase) {
+        // Given
+        let store = SpatialParameterStore()
 
-        for expected in samples {
-            store.store(expected)
-            #expect(store.load() == expected)
-            #expect(store.tryLoadRealtime() == expected)
-        }
+        // When
+        store.store(testCase.parameters)
 
+        // Then
+        #expect(store.load() == testCase.parameters)
+        #expect(store.tryLoadRealtime() == testCase.parameters)
+    }
+
+    @Test("Atomic update closure mutates fields and publishes to realtime reader")
+    func storeUpdatePublishesMutations() {
+        // Given
+        let store = SpatialParameterStore()
+
+        // When
         let updated = store.update { params in
             params.pan = -0.25
             params.mode = .isolate
@@ -165,6 +239,8 @@ struct SpatialParameterStoreTests {
             params.lpfFrequencyHz = 9_600.0
             params.makeupGainDb = 4.5
         }
+
+        // Then
         #expect(updated.pan == -0.25)
         #expect(updated.mode == .isolate)
         #expect(!updated.bypass)

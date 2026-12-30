@@ -147,7 +147,11 @@ final class TestSupportHelper {
         self.assertEqual(helper_count, 0)
 
     def test_requires_condition_trait_for_env_driven_tests(self) -> None:
-        unconditioned = """\
+        # Given
+        cases = (
+            (
+                "unconditioned test fails",
+                """\
 import Foundation
 import PhaslitApp
 import Testing
@@ -159,11 +163,12 @@ struct EnvTests {
         #expect(dir == nil)
     }
 }
-"""
-        violations, _ = ctq.check_swift_source("Tests/PhaslitAppTests/EnvTests.swift", unconditioned)
-        self.assertEqual([v.rule for v in violations], ["unconditioned-env-test"])
-
-        conditioned = """\
+""",
+                ["unconditioned-env-test"],
+            ),
+            (
+                "test with .enabled trait passes",
+                """\
 import Foundation
 import PhaslitApp
 import Testing
@@ -175,11 +180,12 @@ struct EnvTests {
         #expect(!dir.isEmpty)
     }
 }
-"""
-        ok_violations, _ = ctq.check_swift_source("Tests/PhaslitAppTests/EnvTests.swift", conditioned)
-        self.assertEqual(ok_violations, [])
-
-        suite_conditioned = """\
+""",
+                [],
+            ),
+            (
+                "suite with .enabled trait passes",
+                """\
 import Foundation
 import PhaslitApp
 import Testing
@@ -192,11 +198,12 @@ struct EnvSuiteTests {
         #expect(!dir.isEmpty)
     }
 }
-"""
-        suite_ok, _ = ctq.check_swift_source("Tests/PhaslitAppTests/EnvTests.swift", suite_conditioned)
-        self.assertEqual(suite_ok, [])
-
-        plain_suite = """\
+""",
+                [],
+            ),
+            (
+                "plain suite without condition trait fails",
+                """\
 import Foundation
 import PhaslitApp
 import Testing
@@ -209,12 +216,25 @@ struct PlainSuiteTests {
         #expect(dir == nil)
     }
 }
-"""
-        plain_violations, _ = ctq.check_swift_source("Tests/PhaslitAppTests/EnvTests.swift", plain_suite)
-        self.assertEqual([v.rule for v in plain_violations], ["unconditioned-env-test"])
+""",
+                ["unconditioned-env-test"],
+            ),
+        )
+
+        for label, source, expected_rules in cases:
+            with self.subTest(case=label):
+                # When
+                violations, _ = ctq.check_swift_source("Tests/PhaslitAppTests/EnvTests.swift", source)
+
+                # Then
+                self.assertEqual([v.rule for v in violations], expected_rules)
 
     def test_detects_weak_error_description_only_and_allows_substantive_checks(self) -> None:
-        weak = """\
+        # Given
+        cases = (
+            (
+                "direct isEmpty == false only",
+                """\
 import PhaslitDSP
 import Testing
 
@@ -225,12 +245,12 @@ struct ErrorTests {
         #expect(error.errorDescription?.isEmpty == false)
     }
 }
-"""
-        violations, _ = ctq.check_swift_source("Tests/PhaslitDSPTests/ErrorTests.swift", weak)
-        self.assertEqual([v.rule for v in violations], ["weak-error-description-only"])
-        self.assertEqual(violations[0].line, 8)
-
-        strong = """\
+""",
+                [("weak-error-description-only", 8)],
+            ),
+            (
+                "direct isEmpty + contains passes",
+                """\
 import PhaslitDSP
 import Testing
 
@@ -242,11 +262,12 @@ struct ErrorTests {
         #expect(error.errorDescription?.contains("0.0") == true)
     }
 }
-"""
-        ok_violations, _ = ctq.check_swift_source("Tests/PhaslitDSPTests/ErrorTests.swift", strong)
-        self.assertEqual(ok_violations, [])
-
-        nil_coalesced = """\
+""",
+                [],
+            ),
+            (
+                "nil-coalesced isEmpty only",
+                """\
 import PhaslitDSP
 import Testing
 
@@ -257,11 +278,12 @@ struct ErrorTests {
         #expect(!(error.errorDescription ?? "").isEmpty)
     }
 }
-"""
-        nc_violations, _ = ctq.check_swift_source("Tests/PhaslitDSPTests/ErrorTests.swift", nil_coalesced)
-        self.assertEqual([v.rule for v in nc_violations], ["weak-error-description-only"])
-
-        local_weak = """\
+""",
+                [("weak-error-description-only", 8)],
+            ),
+            (
+                "local var isEmpty only",
+                """\
 import PhaslitDSP
 import Testing
 
@@ -273,12 +295,12 @@ struct ErrorTests {
         #expect(!desc.isEmpty)
     }
 }
-"""
-        lw_violations, _ = ctq.check_swift_source("Tests/PhaslitDSPTests/ErrorTests.swift", local_weak)
-        self.assertEqual([v.rule for v in lw_violations], ["weak-error-description-only"])
-        self.assertEqual(lw_violations[0].line, 9)
-
-        local_strong = """\
+""",
+                [("weak-error-description-only", 9)],
+            ),
+            (
+                "local var isEmpty + contains passes",
+                """\
 import PhaslitDSP
 import Testing
 
@@ -291,11 +313,12 @@ struct ErrorTests {
         #expect(desc.contains("0.0"))
     }
 }
-"""
-        ls_violations, _ = ctq.check_swift_source("Tests/PhaslitDSPTests/ErrorTests.swift", local_strong)
-        self.assertEqual(ls_violations, [])
-
-        local_eq = """\
+""",
+                [],
+            ),
+            (
+                "local var isEmpty + equality passes",
+                """\
 import PhaslitDSP
 import Testing
 
@@ -308,9 +331,18 @@ struct ErrorTests {
         #expect(desc == "expected")
     }
 }
-"""
-        leq_violations, _ = ctq.check_swift_source("Tests/PhaslitDSPTests/ErrorTests.swift", local_eq)
-        self.assertEqual(leq_violations, [])
+""",
+                [],
+            ),
+        )
+
+        for label, source, expected in cases:
+            with self.subTest(case=label):
+                # When
+                violations, _ = ctq.check_swift_source("Tests/PhaslitDSPTests/ErrorTests.swift", source)
+
+                # Then
+                self.assertEqual([(v.rule, v.line) for v in violations], expected)
 
     def test_handles_multiline_attr_and_skips_unclosed_or_non_test_declarations(self) -> None:
         source = """\
@@ -336,9 +368,20 @@ struct EdgeTests {
         self.assertEqual(test_count, 1)
 
     def test_expected_production_module_non_test_path_returns_none(self) -> None:
-        self.assertIsNone(ctq.expected_production_module("Sources/Core/PhaslitDSP/File.swift"))
-        self.assertIsNone(ctq.expected_production_module("Tests/Other/File.swift"))
-        self.assertEqual(ctq.expected_production_module("Tests/PhaslitAppTests/A.swift"), "PhaslitApp")
+        # Given
+        cases = (
+            ("source file -> None", "Sources/Core/PhaslitDSP/File.swift", None),
+            ("non-Tests suffix -> None", "Tests/Other/File.swift", None),
+            ("test target -> production module", "Tests/PhaslitAppTests/A.swift", "PhaslitApp"),
+        )
+
+        for label, path, expected in cases:
+            with self.subTest(case=label):
+                # When
+                actual = ctq.expected_production_module(path)
+
+                # Then
+                self.assertEqual(actual, expected)
 
     def test_detects_raw_test_thread_and_global_async_launches(self) -> None:
         source = """\
