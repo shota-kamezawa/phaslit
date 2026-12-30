@@ -259,6 +259,37 @@ class CheckTargetDependenciesTests(unittest.TestCase):
         self.assertIn("Test-only target `CPhaslitAllocationTracker` -> `CPhaslitAtomics`", joined)
         self.assertIn("Directory for test-only target `PhaslitAllocationTracker` does not exist", joined)
 
+    def test_detects_localization_dependency_violations(self) -> None:
+        targets = [
+            arch.ParsedTarget("CPhaslitAtomics", "target", "Sources/Core/CPhaslitAtomics", ()),
+            arch.ParsedTarget(
+                "PhaslitLocalization",
+                "target",
+                "Sources/Core/PhaslitLocalization",
+                ("CPhaslitAtomics",),  # localization must remain dependency-free
+            ),
+            arch.ParsedTarget(
+                "PhaslitDSP",
+                "target",
+                "Sources/Core/PhaslitDSP",
+                ("PhaslitLocalization",),  # DSP must remain resource-free
+            ),
+            arch.ParsedTarget(
+                "PhaslitBenchmark",
+                "executableTarget",
+                "Sources/Presentation/PhaslitBenchmark",
+                ("PhaslitLocalization",),  # CLI benchmark must remain localization-free
+            ),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            self._create_target_dirs(Path(tmp), targets)
+            violations, _ = arch.check_target_dependencies(tmp, targets)
+
+        joined = "\n".join(violations)
+        self.assertIn("`PhaslitLocalization` -> `CPhaslitAtomics`", joined)
+        self.assertIn("`PhaslitDSP` -> `PhaslitLocalization`", joined)
+        self.assertIn("`PhaslitBenchmark` -> `PhaslitLocalization`", joined)
+
 
 class CheckForbiddenImportsTests(unittest.TestCase):
     def test_ignores_comments_and_strings_and_detects_real_imports(self) -> None:
@@ -291,6 +322,21 @@ import AudioToolbox
         self.assertIn("Bridge.m:4: Forbidden framework import `AVFoundation`", joined)
         self.assertNotIn("AppKit", joined)
         self.assertNotIn("AVFAudio", joined)
+
+    def test_detects_forbidden_imports_in_localization_target(self) -> None:
+        swift_code = "import SwiftUI\nimport AppKit\nimport CoreAudio\nimport Foundation\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            l10n_dir = Path(tmp, "Sources/Core/PhaslitLocalization")
+            l10n_dir.mkdir(parents=True)
+            (l10n_dir / "Sample.swift").write_text(swift_code, encoding="utf-8")
+
+            violations = arch.check_forbidden_imports(tmp)
+
+        joined = "\n".join(violations)
+        self.assertIn("Sample.swift:1: Forbidden framework import `SwiftUI`", joined)
+        self.assertIn("Sample.swift:2: Forbidden framework import `AppKit`", joined)
+        self.assertIn("Sample.swift:3: Forbidden framework import `CoreAudio`", joined)
+        self.assertNotIn("Foundation", joined)
 
 
 class CheckDocBudgetsTests(unittest.TestCase):

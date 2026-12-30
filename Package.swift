@@ -4,6 +4,7 @@ import PackageDescription
 
 let package = Package(
     name: "Phaslit",
+    defaultLocalization: "en",
     platforms: [
         .macOS("14.2")
     ],
@@ -22,6 +23,13 @@ let package = Package(
             name: "PhaslitDSP",
             dependencies: ["CPhaslitAtomics"],
             path: "Sources/Core/PhaslitDSP"
+        ),
+        .target(
+            name: "PhaslitLocalization",
+            path: "Sources/Core/PhaslitLocalization",
+            resources: [
+                .process("Resources")
+            ]
         ),
 
         // MARK: - Audio Layer
@@ -62,7 +70,7 @@ let package = Package(
         // MARK: - Presentation Layer
         .executableTarget(
             name: "PhaslitApp",
-            dependencies: ["PhaslitApplication", "PhaslitDSP"],
+            dependencies: ["PhaslitApplication", "PhaslitDSP", "PhaslitLocalization"],
             path: "Sources/Presentation/PhaslitApp"
         ),
         .executableTarget(
@@ -96,6 +104,10 @@ let package = Package(
         .testTarget(
             name: "PhaslitDSPTests",
             dependencies: ["PhaslitDSP", "PhaslitAllocationTracker", "PhaslitConcurrencyTestSupport"]
+        ),
+        .testTarget(
+            name: "PhaslitLocalizationTests",
+            dependencies: ["PhaslitLocalization", "PhaslitConcurrencyTestSupport"]
         ),
         .testTarget(
             name: "PhaslitCoreAudioHALTests",

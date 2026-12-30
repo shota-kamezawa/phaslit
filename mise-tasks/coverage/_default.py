@@ -27,6 +27,7 @@ if TYPE_CHECKING:
 PREFERRED_TARGET_ORDER: tuple[str, ...] = (
     "CPhaslitAtomics",
     "PhaslitDSP",
+    "PhaslitLocalization",
     "PhaslitCoreAudioHAL",
     "PhaslitLiveCapture",
     "PhaslitFilePlayback",
@@ -41,6 +42,7 @@ MIN_TOTAL_LINE_COVERAGE: float = 80.0
 MIN_TARGET_LINE_COVERAGE: dict[str, float] = {
     "CPhaslitAtomics": 90.0,
     "PhaslitDSP": 90.0,
+    "PhaslitLocalization": 90.0,
     "PhaslitCoreAudioHAL": 80.0,
     "PhaslitLiveCapture": 85.0,
     "PhaslitFilePlayback": 80.0,

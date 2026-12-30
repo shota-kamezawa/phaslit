@@ -60,30 +60,36 @@ TARGET_SPECS: dict[str, TargetSpec] = {
         path="Sources/Core/PhaslitDSP",
         allowed_deps=frozenset({"CPhaslitAtomics"}),
     ),
+    "PhaslitLocalization": TargetSpec(
+        layer="Core",
+        role="core_localization",
+        path="Sources/Core/PhaslitLocalization",
+        allowed_deps=frozenset(),
+    ),
     # Audio Layer
     "PhaslitCoreAudioHAL": TargetSpec(
         layer="Audio",
         role="audio_hal",
         path="Sources/Audio/PhaslitCoreAudioHAL",
-        allowed_deps=frozenset({"CPhaslitAtomics"}),
+        allowed_deps=frozenset({"CPhaslitAtomics", "PhaslitLocalization"}),
     ),
     "PhaslitLiveCapture": TargetSpec(
         layer="Audio",
         role="audio_slice",
         path="Sources/Audio/PhaslitLiveCapture",
-        allowed_deps=frozenset({"CPhaslitAtomics", "PhaslitDSP", "PhaslitCoreAudioHAL"}),
+        allowed_deps=frozenset({"CPhaslitAtomics", "PhaslitDSP", "PhaslitLocalization", "PhaslitCoreAudioHAL"}),
     ),
     "PhaslitFilePlayback": TargetSpec(
         layer="Audio",
         role="audio_slice",
         path="Sources/Audio/PhaslitFilePlayback",
-        allowed_deps=frozenset({"CPhaslitAtomics", "PhaslitDSP", "PhaslitCoreAudioHAL"}),
+        allowed_deps=frozenset({"CPhaslitAtomics", "PhaslitDSP", "PhaslitLocalization", "PhaslitCoreAudioHAL"}),
     ),
     "PhaslitInputMonitor": TargetSpec(
         layer="Audio",
         role="audio_slice",
         path="Sources/Audio/PhaslitInputMonitor",
-        allowed_deps=frozenset({"CPhaslitAtomics", "PhaslitDSP", "PhaslitCoreAudioHAL"}),
+        allowed_deps=frozenset({"CPhaslitAtomics", "PhaslitDSP", "PhaslitLocalization", "PhaslitCoreAudioHAL"}),
     ),
     # Application Layer
     "PhaslitApplication": TargetSpec(
@@ -93,6 +99,7 @@ TARGET_SPECS: dict[str, TargetSpec] = {
         allowed_deps=frozenset(
             {
                 "PhaslitDSP",
+                "PhaslitLocalization",
                 "PhaslitCoreAudioHAL",
                 "PhaslitLiveCapture",
                 "PhaslitFilePlayback",
@@ -105,7 +112,7 @@ TARGET_SPECS: dict[str, TargetSpec] = {
         layer="Presentation",
         role="presentation",
         path="Sources/Presentation/PhaslitApp",
-        allowed_deps=frozenset({"PhaslitApplication", "PhaslitDSP"}),
+        allowed_deps=frozenset({"PhaslitApplication", "PhaslitDSP", "PhaslitLocalization"}),
     ),
     "PhaslitBenchmark": TargetSpec(
         layer="Presentation",
@@ -164,6 +171,11 @@ IMPORT_RULES: tuple[ImportRule, ...] = (
         rel_dir="Sources/Core/PhaslitDSP",
         forbidden_frameworks=frozenset({"CoreAudio", "AVFAudio", "AudioToolbox", "AVFoundation"}),
         reason="platform audio frameworks are forbidden in PhaslitDSP",
+    ),
+    ImportRule(
+        rel_dir="Sources/Core/PhaslitLocalization",
+        forbidden_frameworks=frozenset({"CoreAudio", "AVFAudio", "AudioToolbox", "AVFoundation"}),
+        reason="platform audio frameworks are forbidden in PhaslitLocalization",
     ),
 )
 

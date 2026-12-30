@@ -1,0 +1,2 @@
+"NSAudioCaptureUsageDescription" = "Phaslit captures system or application audio to isolate or remove stereo sound components by panning position in real time.";
+"NSMicrophoneUsageDescription" = "Phaslit uses microphone or audio interface input for low-latency hardware input monitoring alongside playback.";

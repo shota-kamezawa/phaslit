@@ -1,0 +1,2 @@
+"NSAudioCaptureUsageDescription" = "Phaslit はシステム音声またはアプリケーション音声をキャプチャし、定位位置に基づいてステレオ音成分をリアルタイムに抽出・除去します。";
+"NSMicrophoneUsageDescription" = "Phaslit は再生と並行した低遅延のハードウェア入力モニターのために、マイクまたはオーディオインターフェース入力を使用します。";

@@ -26,6 +26,8 @@ def _populate_resources(
     include_license: bool = True,
     include_icon_bundle: bool = True,
     include_icns: bool = True,
+    include_lproj: bool = True,
+    include_info_plist_strings: bool = True,
 ) -> None:
     resources = root / "Resources"
     resources.mkdir(parents=True, exist_ok=True)
@@ -39,14 +41,40 @@ def _populate_resources(
         (icon_bundle / "icon.json").write_text('{"groups":[]}', encoding="utf-8")
     if include_icns:
         (resources / "AppIcon.icns").write_bytes(b"icnsCUSTOM_FALLBACK")
+    if include_lproj:
+        for lang_code, desc in (
+            ("en", "Capture audio."),
+            ("ja", "音声をキャプチャします。"),
+        ):
+            lproj_dir = resources / f"{lang_code}.lproj"
+            lproj_dir.mkdir(parents=True, exist_ok=True)
+            if include_info_plist_strings:
+                (lproj_dir / "InfoPlist.strings").write_text(
+                    f'"NSAudioCaptureUsageDescription" = "{desc}";\n',
+                    encoding="utf-8",
+                )
 
 
-def _create_fake_executable(root: Path, config: str = "debug") -> tuple[Path, Path]:
+def _create_fake_executable(
+    root: Path,
+    config: str = "debug",
+    *,
+    include_localization_bundle: bool = True,
+) -> tuple[Path, Path]:
     bin_dir = root / ".build" / config
     bin_dir.mkdir(parents=True, exist_ok=True)
     exe = bin_dir / "PhaslitApp"
     exe.write_bytes(b"#!/bin/sh\n")
     exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
+    if include_localization_bundle:
+        l10n_bundle = bin_dir / build_app.LOCALIZATION_BUNDLE_NAME
+        for lang_code, text in (("en", "Cancel"), ("ja", "キャンセル")):
+            lproj = l10n_bundle / f"{lang_code}.lproj"
+            lproj.mkdir(parents=True, exist_ok=True)
+            (lproj / "Localizable.strings").write_text(
+                f'"common.cancel" = "{text}";\n',
+                encoding="utf-8",
+            )
     return bin_dir, exe
 
 
@@ -194,6 +222,52 @@ class MainTests(unittest.TestCase):
             self.assertFalse(called)
             self.assertIn("Compatibility icon not found", err.getvalue())
 
+    def test_missing_lproj_or_info_plist_strings_fails_before_running_swift(self) -> None:
+        cases = (
+            ("missing base en.lproj", False, True, "Base localization directory (en.lproj) not found"),
+            ("missing InfoPlist.strings", True, False, "InfoPlist.strings not found"),
+        )
+        for label, include_lproj, include_strings, expected_msg in cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
+                called = False
+
+                def fake_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+                    nonlocal called
+                    called = True
+                    return subprocess.CompletedProcess(cmd, 0)
+
+                root = Path(tmp)
+                _populate_resources(
+                    root,
+                    include_lproj=include_lproj,
+                    include_info_plist_strings=include_strings,
+                )
+                err = io.StringIO()
+                with redirect_stderr(err):
+                    code = build_app.main(environ={"usage_configuration": "debug"}, root_dir=root, runner=fake_runner)
+                self.assertEqual(code, 1)
+                self.assertFalse(called)
+                self.assertIn(expected_msg, err.getvalue())
+
+        self.assertEqual(build_app.discover_lproj_dirs(Path("/nonexistent/resources/dir")), [])
+
+    def test_missing_localization_bundle_returns_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _populate_resources(root)
+            bin_dir, _ = _create_fake_executable(root, "debug", include_localization_bundle=False)
+
+            def fake_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+                if "--show-bin-path" in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, stdout=f"{bin_dir}\n", stderr="")
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            err = io.StringIO()
+            with redirect_stdout(io.StringIO()), redirect_stderr(err):
+                code = build_app.main(environ={"usage_configuration": "debug"}, root_dir=root, runner=fake_runner)
+            self.assertEqual(code, 1)
+            self.assertIn("Localization resource bundle not found", err.getvalue())
+
     def test_assembles_bundle_with_actool_and_runs_codesign_after_icons(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -228,6 +302,11 @@ class MainTests(unittest.TestCase):
                         (resources_dir / "Assets.car").is_file()
                         and (resources_dir / "AppIcon.icns").is_file()
                         and (resources_dir / "LICENSE").is_file()
+                        and (
+                            resources_dir / build_app.LOCALIZATION_BUNDLE_NAME / "en.lproj" / "Localizable.strings"
+                        ).is_file()
+                        and (resources_dir / "en.lproj" / "InfoPlist.strings").is_file()
+                        and (resources_dir / "ja.lproj" / "InfoPlist.strings").is_file()
                         and (app_bundle / "Contents" / "Info.plist").is_file()
                     )
                 return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
@@ -245,6 +324,11 @@ class MainTests(unittest.TestCase):
             self.assertEqual((resources_dir / "LICENSE").read_text(encoding="utf-8"), "MIT License\n")
             self.assertEqual((resources_dir / "Assets.car").read_bytes(), b"CAR_DATA")
             self.assertEqual((resources_dir / "AppIcon.icns").read_bytes(), b"icnsCUSTOM_FALLBACK")
+            self.assertTrue(
+                (resources_dir / build_app.LOCALIZATION_BUNDLE_NAME / "ja.lproj" / "Localizable.strings").is_file()
+            )
+            self.assertTrue((resources_dir / "en.lproj" / "InfoPlist.strings").is_file())
+            self.assertTrue((resources_dir / "ja.lproj" / "InfoPlist.strings").is_file())
             # Partial plist must stay outside the assembled bundle
             self.assertFalse((resources_dir / "assetcatalog_generated_info.plist").exists())
 
@@ -542,6 +626,15 @@ class RepositoryIconAssetsTests(unittest.TestCase):
         license_path = REPO_ROOT / "LICENSE"
         self.assertTrue(license_path.is_file())
         self.assertIn("MIT License", license_path.read_text(encoding="utf-8"))
+
+    def test_repository_info_plist_strings_exist_for_bundling(self) -> None:
+        for lang_code in ("en", "ja"):
+            with self.subTest(lang=lang_code):
+                strings_path = REPO_ROOT / "Resources" / f"{lang_code}.lproj" / "InfoPlist.strings"
+                self.assertTrue(strings_path.is_file())
+                content = strings_path.read_text(encoding="utf-8")
+                self.assertIn("NSAudioCaptureUsageDescription", content)
+                self.assertIn("NSMicrophoneUsageDescription", content)
 
 
 if __name__ == "__main__":

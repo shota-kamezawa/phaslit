@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import subprocess
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -312,6 +313,7 @@ class MainAndFileCollectionTests(unittest.TestCase):
         self.assertEqual(code, 0, msg=err.getvalue())
         self.assertIn("OK: language policy checks passed", out.getvalue())
         self.assertIn("README pair verified", out.getvalue())
+        self.assertIn("2 .strings bundle(s) verified", out.getvalue())
 
 
 class ReadmeParityPolicyTests(unittest.TestCase):
@@ -496,6 +498,203 @@ class ReadmeParityPolicyTests(unittest.TestCase):
         )
         self.assertIsNone(lang._normalize_html_tag_line("<not closed"))
         self.assertIsNone(lang._normalize_html_tag_line("<>"))
+
+
+class StringsPolicyTests(unittest.TestCase):
+    @staticmethod
+    def _ok_plutil(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(cmd, 0, stdout="OK\n", stderr="")
+
+    def test_parse_strings_file_handles_comments_escapes_and_unquoted_keys(self) -> None:
+        source = (
+            "// line comment\n"
+            "/* block\n"
+            "   comment */\n"
+            '"quoted.key" = "Line 1\\n\\"Quoted\\" \\U0041 \\102";\n'
+            'plain_key = "Value";\n'
+        )
+        entries = lang.parse_strings_file(source)
+        self.assertEqual(
+            entries,
+            [
+                (4, "quoted.key", 'Line 1\n"Quoted" A B'),
+                (5, "plain_key", "Value"),
+            ],
+        )
+
+    def test_parse_strings_file_rejects_malformed_inputs(self) -> None:
+        cases = (
+            ("missing equals", '"a" "b";'),
+            ("missing value", '"a" ='),
+            ("missing semicolon", '"a" = "b"'),
+            ("unclosed string", '"a" = "unclosed'),
+            ("unclosed block comment", "/* unclosed"),
+            ("unterminated escape", '"a" = "\\'),
+            ("unexpected char", '@ = "b";'),
+        )
+        for label, bad_source in cases:
+            with self.subTest(case=label), self.assertRaises(ValueError):
+                lang.parse_strings_file(bad_source)
+
+    def test_extract_format_specifiers_normalizes_positional_and_escaped_percent(self) -> None:
+        cases = (
+            ("plain text", "No placeholders", {}),
+            ("escaped percent ignored", "100%% ready", {}),
+            (
+                "sequential specifiers",
+                "%@ (%d, %.1f, %u)",
+                {1: frozenset({"@"}), 2: frozenset({"d"}), 3: frozenset({".1f"}), 4: frozenset({"u"})},
+            ),
+            ("reordered positional matches", "%2$d items in %1$@", {1: frozenset({"@"}), 2: frozenset({"d"})}),
+            ("repeated positional", "%1$@ / %1$@", {1: frozenset({"@"})}),
+        )
+        for label, sample, expected in cases:
+            with self.subTest(case=label):
+                self.assertEqual(lang.extract_format_specifiers(sample), expected)
+
+    def test_run_plutil_lint_handles_success_failure_and_oserror(self) -> None:
+        dummy = Path("sample.strings")
+        self.assertIsNone(lang.run_plutil_lint(dummy, runner=self._ok_plutil))
+
+        def fail_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="syntax error on line 2\nmore detail")
+
+        self.assertEqual(lang.run_plutil_lint(dummy, runner=fail_runner), "syntax error on line 2")
+
+        def raise_not_found(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            raise FileNotFoundError("plutil")
+
+        err_msg = lang.run_plutil_lint(dummy, runner=raise_not_found, platform="darwin")
+        self.assertIsNotNone(err_msg)
+        assert err_msg is not None
+        self.assertIn("Failed to invoke plutil", err_msg)
+
+        self.assertIsNone(lang.run_plutil_lint(dummy, runner=raise_not_found, platform="linux"))
+
+        def raise_permission(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            raise PermissionError("denied")
+
+        perm_err = lang.run_plutil_lint(dummy, runner=raise_permission, platform="linux")
+        self.assertIsNotNone(perm_err)
+        assert perm_err is not None
+        self.assertIn("Failed to invoke plutil", perm_err)
+
+    def test_check_strings_locale_parity_detects_mismatch_and_accepts_match(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # When base directories are absent, parity check is skipped
+            self.assertEqual(lang.check_strings_locale_parity(root), [])
+
+            for rel_dir, filename in lang.STRINGS_BUNDLE_SPECS:
+                for locale in ("en", "ja"):
+                    target = root / rel_dir / f"{locale}.lproj" / filename
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_text('"ok" = "OK";\n', encoding="utf-8")
+            self.assertEqual(lang.check_strings_locale_parity(root), [])
+
+            # Add extra locale to InfoPlist.strings only and remove ja from InfoPlist.strings
+            extra_fr = root / "Resources" / "fr.lproj" / "InfoPlist.strings"
+            extra_fr.parent.mkdir(parents=True, exist_ok=True)
+            extra_fr.write_text('"ok" = "OK";\n', encoding="utf-8")
+            ja_info = root / "Resources" / "ja.lproj" / "InfoPlist.strings"
+            ja_info.unlink()
+            ja_info.parent.rmdir()
+
+            violations = lang.check_strings_locale_parity(root)
+            self.assertEqual([v.rule for v in violations], ["strings-locale-mismatch"])
+            self.assertIn("missing ['ja']", violations[0].message)
+            self.assertIn("extra ['fr']", violations[0].message)
+
+    def test_check_strings_bundle_passes_valid_pair_including_reordered_positional(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for locale, content in (
+                ("en", '"fmt" = "%1$@: %2$.1f dB (100%%)";\n"ok" = "OK";\n'),
+                ("ja", '"fmt" = "%2$.1f dB (%1$@) 100%%";\n"ok" = "OK";\n'),
+            ):
+                path = root / "Res" / f"{locale}.lproj" / "Localizable.strings"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content, encoding="utf-8")
+            violations = lang.check_strings_bundle(root, "Res", "Localizable.strings", runner=self._ok_plutil)
+        self.assertEqual(violations, [])
+
+    def test_check_strings_bundle_detects_missing_base_and_missing_locale_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.assertEqual(
+                [v.rule for v in lang.check_strings_bundle(root, "Res", "Localizable.strings", runner=self._ok_plutil)],
+                ["strings-missing-base"],
+            )
+            (root / "Res" / "ja.lproj").mkdir(parents=True)
+            self.assertEqual(
+                [v.rule for v in lang.check_strings_bundle(root, "Res", "Localizable.strings", runner=self._ok_plutil)],
+                ["strings-missing-base"],
+            )
+            en_file = root / "Res" / "en.lproj" / "Localizable.strings"
+            en_file.parent.mkdir(parents=True)
+            en_file.write_text('"ok" = "OK";\n', encoding="utf-8")
+            self.assertEqual(
+                [v.rule for v in lang.check_strings_bundle(root, "Res", "Localizable.strings", runner=self._ok_plutil)],
+                ["strings-missing-file"],
+            )
+
+    def test_check_strings_bundle_detects_syntax_duplicate_empty_key_and_format_violations(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            en_file = root / "Res" / "en.lproj" / "Localizable.strings"
+            ja_file = root / "Res" / "ja.lproj" / "Localizable.strings"
+            en_file.parent.mkdir(parents=True)
+            ja_file.parent.mkdir(parents=True)
+            en_file.write_text(
+                '"keep" = "%1$@ (%2$d)";\n"missing.in.ja" = "Missing";\n"empty.en" = "   ";\n',
+                encoding="utf-8",
+            )
+            ja_file.write_text(
+                '"keep" = "%1$@ (%2$@)";\n"keep" = "dup";\n"extra.in.ja" = "余剰";\n"empty.en" = "OK";\n',
+                encoding="utf-8",
+            )
+            violations = lang.check_strings_bundle(root, "Res", "Localizable.strings", runner=self._ok_plutil)
+            rules = [v.rule for v in violations]
+            self.assertIn("strings-empty-value", rules)
+            self.assertIn("strings-duplicate-key", rules)
+            self.assertIn("strings-missing-key", rules)
+            self.assertIn("strings-extra-key", rules)
+            self.assertIn("strings-format-specifier", rules)
+
+            # Syntax error via plutil -lint
+            def lint_fail(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+                if str(ja_file) in cmd:
+                    return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="unexpected EOF")
+                return subprocess.CompletedProcess(cmd, 0, stdout="OK", stderr="")
+
+            lint_violations = lang.check_strings_bundle(root, "Res", "Localizable.strings", runner=lint_fail)
+            self.assertIn("strings-syntax", [v.rule for v in lint_violations])
+
+            # Syntax error via parser fallback
+            ja_file.write_text('"broken" = "no semicolon"\n', encoding="utf-8")
+            parse_violations = lang.check_strings_bundle(root, "Res", "Localizable.strings", runner=self._ok_plutil)
+            self.assertIn("strings-syntax", [v.rule for v in parse_violations])
+
+    def test_main_checks_targeted_strings_file_only(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for locale, content in (
+                ("en", '"NSAudioCaptureUsageDescription" = "Capture";\n'),
+                ("ja", '"NSAudioCaptureUsageDescription" = "";\n'),
+            ):
+                path = root / "Resources" / f"{locale}.lproj" / "InfoPlist.strings"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content, encoding="utf-8")
+
+            err = io.StringIO()
+            with redirect_stderr(err):
+                code = lang.main(
+                    environ={"usage_paths": "Resources/ja.lproj/InfoPlist.strings"},
+                    root_dir=root,
+                    runner=self._ok_plutil,
+                )
+            self.assertEqual(code, 1)
+            self.assertIn("[strings-empty-value]", err.getvalue())
 
 
 if __name__ == "__main__":
