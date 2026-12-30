@@ -42,6 +42,9 @@ jobs:
       - name: Verify architecture against SwiftPM manifest
         run: mise run --skip-tools check:arch --dump-package
 
+      - name: Verify .strings files with plutil
+        run: mise run --skip-tools check:lang Resources Sources/Core/PhaslitLocalization/Resources
+
       - name: Format & Lint Swift sources
         run: mise run --skip-tools lint:swift
 

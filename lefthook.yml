@@ -33,6 +33,8 @@ pre-commit:
             glob:
               - "README.md"
               - "README.en.md"
+              - "Resources/**/*.strings"
+              - "Sources/**/*.strings"
               - "Sources/**/*.swift"
               - "Sources/**/*.c"
               - "Sources/**/*.h"

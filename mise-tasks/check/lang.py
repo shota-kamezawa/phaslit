@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-# MISE description="Verify language policy (English-only zones and README.md / README.en.md parity)"
+# MISE description="Verify language policy (English-only zones, README parity, and .strings integrity)"
 # USAGE arg "[paths]..." help="Optional file or directory paths to inspect"
-"""Static code and script language policy checks for Phaslit (zero external dependencies)."""
+"""Static code, script, README, and .strings language policy checks for Phaslit (zero external dependencies)."""
 
 from __future__ import annotations
 
 import ast
 import io
 import re
+import subprocess
 import sys
 import tokenize
 from dataclasses import dataclass
@@ -18,7 +19,7 @@ from _lib.repo import resolve_repo_root
 from _lib.usage_env import usage_list
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Callable, Mapping, Sequence
 
 # Unicode ranges covering Japanese characters (Hiragana, Katakana, Katakana Phonetic
 # Extensions, CJK Unified Ideographs Ext A and basic, CJK Symbols/Punctuation,
@@ -45,6 +46,24 @@ BENCHMARK_PREFIX = "Sources/Presentation/PhaslitBenchmark/"
 README_JA_REL_PATH = "README.md"
 README_EN_REL_PATH = "README.en.md"
 README_PAIR_PATHS: frozenset[str] = frozenset({README_JA_REL_PATH, README_EN_REL_PATH})
+
+STRINGS_BASE_LOCALE = "en"
+STRINGS_BUNDLE_SPECS: tuple[tuple[str, str], ...] = (
+    ("Sources/Core/PhaslitLocalization/Resources", "Localizable.strings"),
+    ("Resources", "InfoPlist.strings"),
+)
+
+_FORMAT_SPECIFIER_PATTERN = re.compile(
+    r"%(?:%|"
+    r"(?:(?P<pos>[1-9]\d*)\$)?"
+    r"(?P<flags>[-+ #0']*)"
+    r"(?P<width>\d+|\*)?"
+    r"(?:\.(?P<prec>\d+|\*))?"
+    r"(?P<length>hh|h|ll|l|q|L|z|t|j)?"
+    r"(?P<conv>[@dDiuUxXoOeEfFgGcCsSpPaA])"
+    r")"
+)
+_UNQUOTED_STRINGS_KEY_PATTERN = re.compile(r"[A-Za-z0-9_.-]+")
 
 _FENCE_PATTERN = re.compile(r"^([ \t]*)(`{3,}|~{3,})(.*)$")
 _ALERT_PATTERN = re.compile(r"^([ \t]*>[ \t]*)\[!([A-Za-z]+)\][ \t]*$")
@@ -937,10 +956,392 @@ def should_check_readme_pair(root_dir: Path, requested_paths: Sequence[str]) -> 
     return False
 
 
+def _unescape_strings_literal(raw: str) -> str:
+    out: list[str] = []
+    i = 0
+    n = len(raw)
+    simple_escapes = {"n": "\n", "r": "\r", "t": "\t", '"': '"', "\\": "\\", "a": "\a", "b": "\b", "f": "\f", "v": "\v"}
+    while i < n:
+        ch = raw[i]
+        if ch != "\\" or i + 1 >= n:
+            out.append(ch)
+            i += 1
+            continue
+        nxt = raw[i + 1]
+        if nxt in simple_escapes:
+            out.append(simple_escapes[nxt])
+            i += 2
+            continue
+        if nxt in ("U", "u") and i + 6 <= n:
+            hex_part = raw[i + 2 : i + 6]
+            try:
+                out.append(chr(int(hex_part, 16)))
+                i += 6
+                continue
+            except ValueError:
+                pass
+        if nxt in "01234567":
+            end = i + 2
+            while end < min(n, i + 4) and raw[end] in "01234567":
+                end += 1
+            out.append(chr(int(raw[i + 1 : end], 8)))
+            i = end
+            continue
+        out.append(nxt)
+        i += 2
+    return "".join(out)
+
+
+def _skip_strings_ws_and_comments(source: str, idx: int, line: int) -> tuple[int, int]:
+    n = len(source)
+    while idx < n:
+        ch = source[idx]
+        if ch == "\n":
+            line += 1
+            idx += 1
+        elif ch in " \t\r\ufeff":
+            idx += 1
+        elif ch == "/" and idx + 1 < n and source[idx + 1] == "/":
+            idx += 2
+            while idx < n and source[idx] != "\n":
+                idx += 1
+        elif ch == "/" and idx + 1 < n and source[idx + 1] == "*":
+            comment_start_line = line
+            idx += 2
+            closed = False
+            while idx + 1 < n:
+                if source[idx] == "*" and source[idx + 1] == "/":
+                    idx += 2
+                    closed = True
+                    break
+                if source[idx] == "\n":
+                    line += 1
+                idx += 1
+            if not closed:
+                raise ValueError(f"Unclosed block comment starting at line {comment_start_line}")
+        else:
+            break
+    return idx, line
+
+
+def _read_strings_token(source: str, idx: int, line: int) -> tuple[str, int, int, int]:
+    n = len(source)
+    start_line = line
+    if source[idx] == '"':
+        idx += 1
+        start = idx
+        while idx < n:
+            ch = source[idx]
+            if ch == "\\":
+                if idx + 1 >= n:
+                    raise ValueError(f"Unterminated escape sequence at line {line}")
+                if source[idx + 1] == "\n":
+                    line += 1
+                idx += 2
+                continue
+            if ch == '"':
+                raw = source[start:idx]
+                return _unescape_strings_literal(raw), start_line, idx + 1, line
+            if ch == "\n":
+                line += 1
+            idx += 1
+        raise ValueError(f"Unclosed string literal starting at line {start_line}")
+
+    match = _UNQUOTED_STRINGS_KEY_PATTERN.match(source, idx)
+    if match is None:
+        raise ValueError(f"Unexpected character {source[idx]!r} at line {line}")
+    return match.group(0), start_line, match.end(), line
+
+
+def parse_strings_file(source: str) -> list[tuple[int, str, str]]:
+    """Parse an Apple UTF-8 `.strings` file into `(line_no, key, value)` entries."""
+    entries: list[tuple[int, str, str]] = []
+    n = len(source)
+    idx, line = _skip_strings_ws_and_comments(source, 0, 1)
+    while idx < n:
+        key, key_line, idx, line = _read_strings_token(source, idx, line)
+        idx, line = _skip_strings_ws_and_comments(source, idx, line)
+        if idx >= n or source[idx] != "=":
+            raise ValueError(f"Expected '=' after key {key!r} at line {line}")
+        idx += 1
+        idx, line = _skip_strings_ws_and_comments(source, idx, line)
+        if idx >= n:
+            raise ValueError(f"Expected value for key {key!r} at line {line}")
+        value, _, idx, line = _read_strings_token(source, idx, line)
+        idx, line = _skip_strings_ws_and_comments(source, idx, line)
+        if idx >= n or source[idx] != ";":
+            raise ValueError(f"Expected ';' after value for key {key!r} at line {line}")
+        idx += 1
+        entries.append((key_line, key, value))
+        idx, line = _skip_strings_ws_and_comments(source, idx, line)
+    return entries
+
+
+def extract_format_specifiers(text: str) -> dict[int, frozenset[str]]:
+    """Extract positional-normalized Foundation/printf format specifiers keyed by 1-based argument index."""
+    specifiers: dict[int, set[str]] = {}
+    next_sequential_index = 1
+    for match in _FORMAT_SPECIFIER_PATTERN.finditer(text):
+        if match.group(0) == "%%":
+            continue
+        pos = match.group("pos")
+        if pos is not None:
+            arg_index = int(pos)
+        else:
+            arg_index = next_sequential_index
+            next_sequential_index += 1
+        flags = match.group("flags") or ""
+        width = match.group("width") or ""
+        prec = match.group("prec")
+        prec_part = f".{prec}" if prec is not None else ""
+        length = match.group("length") or ""
+        conv = match.group("conv")
+        spec = f"{flags}{width}{prec_part}{length}{conv}"
+        specifiers.setdefault(arg_index, set()).add(spec)
+    return {idx: frozenset(specs) for idx, specs in sorted(specifiers.items())}
+
+
+def run_plutil_lint(
+    file_path: Path,
+    *,
+    runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+    platform: str | None = None,
+) -> str | None:
+    """Run `plutil -lint` on a `.strings` file; fall back to pure-Python parsing when absent off macOS."""
+    effective_platform = sys.platform if platform is None else platform
+    try:
+        proc = runner(
+            ["plutil", "-lint", "--", str(file_path)],
+            capture_output=True,
+            text=True,
+        )
+    except FileNotFoundError:
+        if effective_platform != "darwin":
+            return None
+        return "Failed to invoke plutil: plutil not found"
+    except OSError as exc:
+        return f"Failed to invoke plutil: {exc}"
+    if proc.returncode == 0:
+        return None
+    detail = (proc.stderr or proc.stdout or f"plutil exited with code {proc.returncode}").strip()
+    return detail.splitlines()[0] if detail else f"plutil exited with code {proc.returncode}"
+
+
+def check_strings_locale_parity(root_dir: Path) -> list[LanguageViolation]:
+    """Verify every configured `.strings` bundle defines the exact same set of `*.lproj` locales."""
+    locales_by_bundle: list[tuple[str, str, set[str]]] = []
+    for base_rel_dir, filename in STRINGS_BUNDLE_SPECS:
+        base_dir = root_dir / base_rel_dir
+        if not base_dir.is_dir():
+            return []
+        locales = {p.name.removesuffix(".lproj") for p in base_dir.glob("*.lproj") if p.is_dir()}
+        locales_by_bundle.append((base_rel_dir, filename, locales))
+
+    if len(locales_by_bundle) < 2:
+        return []
+
+    reference_dir, _reference_file, reference_locales = locales_by_bundle[0]
+    violations: list[LanguageViolation] = []
+    for base_rel_dir, filename, locales in locales_by_bundle[1:]:
+        if locales != reference_locales:
+            missing = sorted(reference_locales - locales)
+            extra = sorted(locales - reference_locales)
+            details: list[str] = []
+            if missing:
+                details.append(f"missing {missing}")
+            if extra:
+                details.append(f"extra {extra}")
+            violations.append(
+                LanguageViolation(
+                    path=f"{base_rel_dir}/{filename}",
+                    line=1,
+                    rule="strings-locale-mismatch",
+                    message=(
+                        f"Locale directories do not match {reference_dir}/*.lproj "
+                        f"({'; '.join(details)}; expected {sorted(reference_locales)})"
+                    ),
+                )
+            )
+    return violations
+
+
+def check_strings_bundle(
+    root_dir: Path,
+    base_rel_dir: str,
+    filename: str,
+    *,
+    runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+) -> list[LanguageViolation]:
+    """Validate `.strings` syntax, duplicate/empty entries, key parity, and format specifier parity."""
+    violations: list[LanguageViolation] = []
+    base_dir = root_dir / base_rel_dir
+    base_lproj_rel = f"{base_rel_dir}/{STRINGS_BASE_LOCALE}.lproj/{filename}"
+
+    if not base_dir.is_dir():
+        return [
+            LanguageViolation(
+                path=base_lproj_rel,
+                line=1,
+                rule="strings-missing-base",
+                message=f"Localization directory not found: {base_rel_dir}",
+            )
+        ]
+
+    lproj_dirs = sorted((p for p in base_dir.glob("*.lproj") if p.is_dir()), key=lambda p: p.name)
+    base_lproj_file = base_dir / f"{STRINGS_BASE_LOCALE}.lproj" / filename
+    if not base_lproj_file.is_file():
+        return [
+            LanguageViolation(
+                path=base_lproj_rel,
+                line=1,
+                rule="strings-missing-base",
+                message=f"Base locale file not found: {base_lproj_rel}",
+            )
+        ]
+
+    parsed_by_locale: dict[str, tuple[str, dict[str, tuple[int, str]]]] = {}
+    for lproj_dir in lproj_dirs:
+        locale = lproj_dir.name.removesuffix(".lproj")
+        file_path = lproj_dir / filename
+        rel_path = file_path.relative_to(root_dir).as_posix()
+        if not file_path.is_file():
+            violations.append(
+                LanguageViolation(
+                    path=rel_path,
+                    line=1,
+                    rule="strings-missing-file",
+                    message=f"Missing {filename} in {lproj_dir.name}",
+                )
+            )
+            continue
+
+        lint_error = run_plutil_lint(file_path, runner=runner)
+        if lint_error is not None:
+            violations.append(
+                LanguageViolation(
+                    path=rel_path,
+                    line=1,
+                    rule="strings-syntax",
+                    message=f"plutil -lint failed: {lint_error}",
+                )
+            )
+            continue
+
+        source = file_path.read_text(encoding="utf-8")
+        try:
+            entries = parse_strings_file(source)
+        except ValueError as exc:
+            violations.append(
+                LanguageViolation(
+                    path=rel_path,
+                    line=1,
+                    rule="strings-syntax",
+                    message=f"Failed to parse .strings file: {exc}",
+                )
+            )
+            continue
+
+        key_map: dict[str, tuple[int, str]] = {}
+        for line_no, key, value in entries:
+            if key in key_map:
+                first_line = key_map[key][0]
+                violations.append(
+                    LanguageViolation(
+                        path=rel_path,
+                        line=line_no,
+                        rule="strings-duplicate-key",
+                        message=f"Duplicate key `{key}` (first defined at line {first_line})",
+                    )
+                )
+                continue
+            key_map[key] = (line_no, value)
+            if not value.strip():
+                violations.append(
+                    LanguageViolation(
+                        path=rel_path,
+                        line=line_no,
+                        rule="strings-empty-value",
+                        message=f"Empty value for key `{key}`",
+                    )
+                )
+        parsed_by_locale[locale] = (rel_path, key_map)
+
+    base_entry = parsed_by_locale.get(STRINGS_BASE_LOCALE)
+    if base_entry is None:
+        return violations
+
+    _, base_keys = base_entry
+    for locale, (rel_path, locale_keys) in sorted(parsed_by_locale.items()):
+        if locale == STRINGS_BASE_LOCALE:
+            continue
+        violations.extend(
+            LanguageViolation(
+                path=rel_path,
+                line=1,
+                rule="strings-missing-key",
+                message=f"Missing key `{missing_key}` (present in {STRINGS_BASE_LOCALE}.lproj/{filename})",
+            )
+            for missing_key in sorted(base_keys.keys() - locale_keys.keys())
+        )
+        for extra_key in sorted(locale_keys.keys() - base_keys.keys()):
+            extra_line = locale_keys[extra_key][0]
+            violations.append(
+                LanguageViolation(
+                    path=rel_path,
+                    line=extra_line,
+                    rule="strings-extra-key",
+                    message=f"Extra key `{extra_key}` not present in {STRINGS_BASE_LOCALE}.lproj/{filename}",
+                )
+            )
+        for shared_key in sorted(base_keys.keys() & locale_keys.keys()):
+            _, base_value = base_keys[shared_key]
+            loc_line, loc_value = locale_keys[shared_key]
+            base_specs = extract_format_specifiers(base_value)
+            loc_specs = extract_format_specifiers(loc_value)
+            if base_specs != loc_specs:
+                violations.append(
+                    LanguageViolation(
+                        path=rel_path,
+                        line=loc_line,
+                        rule="strings-format-specifier",
+                        message=(
+                            f"Format specifier mismatch for key `{shared_key}` (expected {base_specs}, got {loc_specs})"
+                        ),
+                    )
+                )
+
+    return violations
+
+
+def should_check_strings_bundle(
+    root_dir: Path,
+    requested_paths: Sequence[str],
+    base_rel_dir: str,
+    filename: str,
+) -> bool:
+    """Return True when the specified `.strings` bundle should be validated for the requested paths."""
+    if not requested_paths:
+        return True
+    resolved_root = root_dir.resolve()
+    bundle_root = (resolved_root / base_rel_dir).resolve()
+    for raw in requested_paths:
+        candidate = Path(raw)
+        resolved = (candidate if candidate.is_absolute() else (resolved_root / candidate)).resolve()
+        if resolved == resolved_root or bundle_root.is_relative_to(resolved):
+            return True
+        if resolved.is_relative_to(bundle_root):
+            if resolved.is_dir():
+                return True
+            if resolved.name == filename and resolved.parent.name.endswith(".lproj"):
+                return True
+    return False
+
+
 def main(
     *,
     environ: Mapping[str, str] | None = None,
     root_dir: Path | None = None,
+    runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
 ) -> int:
     requested_paths = usage_list("paths", environ=environ)
 
@@ -962,14 +1363,26 @@ def main(
     if check_readme:
         all_violations.extend(check_readme_pair_in_repo(resolved_root))
 
+    checked_strings_bundles = 0
+    for base_rel_dir, filename in STRINGS_BUNDLE_SPECS:
+        if should_check_strings_bundle(resolved_root, requested_paths, base_rel_dir, filename):
+            checked_strings_bundles += 1
+            all_violations.extend(check_strings_bundle(resolved_root, base_rel_dir, filename, runner=runner))
+    if checked_strings_bundles == len(STRINGS_BUNDLE_SPECS):
+        all_violations.extend(check_strings_locale_parity(resolved_root))
+
     if all_violations:
         print("Error: Language policy check failed:", file=sys.stderr)
         for violation in all_violations:
             print(f"  {violation.format()}", file=sys.stderr)
         return 1
 
-    suffix = ", README pair verified" if check_readme else ""
-    print(f"OK: language policy checks passed ({len(files)} files{suffix})")
+    notes: list[str] = [f"{len(files)} files"]
+    if check_readme:
+        notes.append("README pair verified")
+    if checked_strings_bundles:
+        notes.append(f"{checked_strings_bundles} .strings bundle(s) verified")
+    print(f"OK: language policy checks passed ({', '.join(notes)})")
     return 0
 
 
