@@ -74,7 +74,7 @@ jobs:
         run: mise run --skip-tools test --sanitizer asan --skip PhaslitAppTests
 
       - name: Run tests with TSan
-        run: mise run --skip-tools test --sanitizer tsan --skip PhaslitAppTests --skip PhaslitBenchmarkTests
+        run: mise run --skip-tools test --sanitizer tsan --skip PhaslitAppTests
 
       - name: Save source mtimes manifest into build cache
         if: ${{ github.ref == 'refs/heads/main' && steps.swiftpm-cache.outputs.cache-hit != 'true' }}
