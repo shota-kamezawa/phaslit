@@ -49,10 +49,10 @@
 
 ## 8. 言語方針
 
-`mise run check:lang` で英語原則領域への日本語混入を機械検証する（区分表の詳細は [`docs/development.md`](docs/development.md)）。
+`mise run check:lang` で英語原則領域への日本語混入および `README.md` / `README.en.md` の行単位同期を機械検証する（区分表の詳細は [`docs/development.md`](docs/development.md)）。
 
-- **日本語**: Markdown ドキュメント、Quint 仕様コメント（`specs/quint/*.qnt`）、macOS アプリのユーザー向け UI 文言・`LocalizedError`、GitHub 向け自動生成本文（リリースノート・依存更新 PR 本文）。
-- **英語**: `Sources/`・`Tests/`・`mise-tasks/` のコメント（`# MISE` / `# USAGE` 含む）・Doc コメント・docstring・`# noqa` 理由・`@Test("...")` / `@Suite("...")` 表示名、`PhaslitBenchmark`（`phaslit-analyze`）のエラー文・ヘルプ・出力、`mise-tasks/`（`_tests/` 除く）の CLI 出力・例外・違反メッセージ（バッククォート内のアプリ UI 文言引用は許容）。
+- **日本語**: `README.md`（原本）・`AGENTS.md`・`docs/*.md`、Quint 仕様コメント（`specs/quint/*.qnt`）、macOS アプリのユーザー向け UI 文言・`LocalizedError`、GitHub 向け自動生成本文（リリースノート・依存更新 PR 本文）。
+- **英語**: `README.en.md`（`README.md` と行単位で同期）、`Sources/`・`Tests/`・`mise-tasks/` のコメント（`# MISE` / `# USAGE` 含む）・Doc コメント・docstring・`# noqa` 理由・`@Test("...")` / `@Suite("...")` 表示名、`PhaslitBenchmark`（`phaslit-analyze`）のエラー文・ヘルプ・出力、`mise-tasks/`（`_tests/` 除く）の CLI 出力・例外・違反メッセージ（バッククォート内のアプリ UI 文言引用は許容）。
 
 ## 9. ローカル検証コマンド
 

@@ -47,7 +47,8 @@ mise x -- lefthook install
 
 | 対象領域 | 想定読者・用途 | 言語 | 例外・補足 |
 | - | - | - | - |
-| `README.md`・`AGENTS.md`・`docs/*.md` | メンテナー・コントリビュータ・開発エージェント | 日本語 | 識別子・コマンド・コード例は原表記 |
+| `README.md`・`AGENTS.md`・`docs/*.md` | メンテナー・コントリビュータ・開発エージェント | 日本語 | `README.md` は日本語原本。識別子・コマンド・コード例は原表記 |
+| `README.en.md` | 日本語圏外のユーザー | 英語 | `README.md` と 1 行ずつ構造・リンクを同期（言語切替リンクの日本語表記のみ例外） |
 | `specs/quint/*.qnt` のコメント | メンテナー・仕様レビュー | 日本語 | モデル定義・識別子は英語 |
 | macOS アプリ UI 文言・`LocalizedError`（`Sources/`） | エンドユーザー | 日本語 | 技術用語・単位は英語表記可 |
 | GitHub リリースノート・依存更新 PR の自動生成本文 | GitHub 閲覧者・レビュアー | 日本語 | `check:lang` の許可リスト登録済み関数内のみ |
@@ -59,7 +60,8 @@ mise x -- lefthook install
 
 ### 機械検証と例外運用（`mise run check:lang`）
 
-- `mise run check:lang` が英語原則領域への日本語混入を静的に検知します。
+- `mise run check:lang` が英語原則領域への日本語混入および `README.md` / `README.en.md` の同期状態を静的に検知します。
+- `README.md` と `README.en.md` は総行数・行ごとの Markdown/HTML 構造（`alt` / `title` 属性を除く）・リンク／画像パスの一致、および `README.en.md` の日本語残存（言語切替リンクの `README.md` アンカー内を除く）を検査します。
 - 英語コメント・docstring・`@Test` / `@Suite` 表示名の中で macOS アプリの UI 文言を引用する場合は、インラインのバッククォート（例: `` `システムデフォルト` ``）で囲みます。バッククォート外や未閉じバッククォートの日本語は違反として検知されます。
 - GitHub 向け日本語本文（リリースノート・依存更新 PR 本文）は、`check:lang` の許可リストに登録された本文生成関数内の文字列リテラルのみ検査対象から除外します（関数内のコメント・docstring は通常どおり英語で記述します）。
 
