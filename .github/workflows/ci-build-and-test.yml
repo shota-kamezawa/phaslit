@@ -50,10 +50,13 @@ jobs:
         uses: actions/cache/restore@v6.1.0
         with:
           path: .build
-          key: ${{ runner.os }}-${{ runner.arch }}-swiftpm-v3-${{ steps.swift-version.outputs.hash }}-${{ hashFiles('Package.swift', 'Package.resolved', 'mise-tasks/_lib/swift_test_runner.py', 'Sources/**', 'Tests/**') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-swiftpm-v4-${{ steps.swift-version.outputs.hash }}-${{ hashFiles('Package.swift', 'Package.resolved', 'mise-tasks/_lib/swift_test_runner.py', 'Sources/**', 'Tests/**') }}
           restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-swiftpm-v4-${{ steps.swift-version.outputs.hash }}-
             ${{ runner.os }}-${{ runner.arch }}-swiftpm-v3-${{ steps.swift-version.outputs.hash }}-
-            ${{ runner.os }}-${{ runner.arch }}-swiftpm-v2-${{ steps.swift-version.outputs.hash }}-
+
+      - name: Restore source mtimes from build cache manifest
+        run: mise run --skip-tools ci:source-mtimes restore
 
       - name: Run tests with coverage
         run: mise run --skip-tools coverage
@@ -72,6 +75,10 @@ jobs:
 
       - name: Run tests with TSan
         run: mise run --skip-tools test --sanitizer tsan --skip PhaslitAppTests --skip PhaslitBenchmarkTests
+
+      - name: Save source mtimes manifest into build cache
+        if: ${{ github.ref == 'refs/heads/main' && steps.swiftpm-cache.outputs.cache-hit != 'true' }}
+        run: mise run --skip-tools ci:source-mtimes save
 
       - name: Save SwiftPM build cache
         if: ${{ github.ref == 'refs/heads/main' && steps.swiftpm-cache.outputs.cache-hit != 'true' }}
