@@ -72,8 +72,9 @@ jobs:
       - name: Lint and check formatting of Python tasks with ruff
         run: mise run lint:python
 
-      - name: Cache dprint plugins
-        uses: actions/cache@v6.1.0
+      - name: Restore dprint plugins cache
+        id: dprint-cache
+        uses: actions/cache/restore@v6.1.0
         with:
           path: ~/.cache/dprint
           key: ${{ runner.os }}-${{ runner.arch }}-dprint-${{ hashFiles('dprint.json', 'mise.lock') }}
@@ -82,6 +83,13 @@ jobs:
 
       - name: Check formatting with dprint
         run: mise run lint:dprint
+
+      - name: Save dprint plugins cache
+        if: ${{ github.ref == 'refs/heads/main' && steps.dprint-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: ~/.cache/dprint
+          key: ${{ steps.dprint-cache.outputs.cache-primary-key }}
 
       - name: Run Python task unit tests with coverage
         run: mise run coverage:tasks

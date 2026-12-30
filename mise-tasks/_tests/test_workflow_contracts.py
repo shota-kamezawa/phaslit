@@ -742,6 +742,111 @@ class WorkflowContractTests(unittest.TestCase):
                 uses_local_action = True
         self.assertTrue(uses_local_action, msg="At least one workflow must use $/.github/actions/setup-mise")
 
+    def test_workflows_restrict_cache_saves_to_main_branch(self) -> None:
+        action_text = (REPO_ROOT / ".github" / "actions" / "setup-mise" / "action.yml").read_text(encoding="utf-8")
+        self.assertRegex(
+            action_text,
+            r"(?m)^[ \t]*cache:[ \t]*\$\{\{[ \t]*inputs\.cache[ \t]*\}\}[ \t]*$",
+            msg="setup-mise action must forward inputs.cache to jdx/mise-action",
+        )
+        cache_save_match = re.search(r"(?m)^[ \t]*cache_save:[ \t]*(\S.*)$", action_text)
+        self.assertIsNotNone(cache_save_match, msg="setup-mise action must define cache_save for jdx/mise-action")
+        assert cache_save_match is not None
+        self.assertIn(
+            "github.ref == 'refs/heads/main'",
+            cache_save_match.group(1),
+            msg="setup-mise action cache_save must default to main branch only",
+        )
+
+        for wf in sorted(WORKFLOWS_DIR.glob("*.yml")):
+            wf_text = wf.read_text(encoding="utf-8")
+            with self.subTest(workflow=wf.name):
+                self.assertIsNone(
+                    re.search(r"(?m)^[ \t]*(?:-[ \t]+)?uses:[ \t]*actions/cache@", wf_text),
+                    msg=f"{wf.name} must split actions/cache into restore and save steps",
+                )
+                steps = _extract_workflow_step_blocks(wf_text)
+                for step_block in steps:
+                    if re.search(r"(?m)^[ \t]*(?:-[ \t]+)?uses:[ \t]*actions/cache/save@", step_block):
+                        if_match = re.search(r"(?m)^[ \t]*if:[ \t]*(\S.*)$", step_block)
+                        self.assertIsNotNone(
+                            if_match,
+                            msg=f"{wf.name} actions/cache/save step must restrict execution with an if condition",
+                        )
+                        assert if_match is not None
+                        self.assertIn(
+                            "github.ref == 'refs/heads/main'",
+                            if_match.group(1),
+                            msg=f"{wf.name} actions/cache/save step must restrict saving to refs/heads/main",
+                        )
+
+        release_text = (WORKFLOWS_DIR / "release.yml").read_text(encoding="utf-8")
+        setup_mise_steps = [
+            block
+            for block in _extract_workflow_step_blocks(release_text)
+            if re.search(r"(?m)^[ \t]*(?:-[ \t]+)?uses:[ \t]*\$/\.github/actions/setup-mise[ \t]*$", block)
+        ]
+        self.assertGreater(len(setup_mise_steps), 0, msg="release.yml must use $/.github/actions/setup-mise")
+        for step_block in setup_mise_steps:
+            self.assertRegex(
+                step_block,
+                r"(?m)^[ \t]*cache:[ \t]*false[ \t]*$",
+                msg="release.yml setup-mise steps must disable caching with 'cache: false'",
+            )
+
+
+def _extract_workflow_step_blocks(workflow_text: str) -> list[str]:
+    """Split a workflow YAML into raw step blocks under `steps:` without external deps."""
+    blocks: list[str] = []
+    lines = workflow_text.splitlines()
+    in_steps = False
+    steps_indent = 0
+    item_indent: int | None = None
+    current: list[str] = []
+
+    def flush() -> None:
+        if current:
+            blocks.append("\n".join(current))
+            current.clear()
+
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            if item_indent is not None:
+                current.append(line)
+            continue
+
+        indent = len(line) - len(line.lstrip(" "))
+        if stripped == "steps:":
+            flush()
+            in_steps = True
+            steps_indent = indent
+            item_indent = None
+            continue
+
+        if not in_steps:
+            continue
+
+        if indent <= steps_indent and not (indent == steps_indent and stripped.startswith("- ")):
+            flush()
+            in_steps = False
+            item_indent = None
+            continue
+
+        if stripped.startswith("- ") and (item_indent is None or indent == item_indent):
+            flush()
+            item_indent = indent
+            current.append(line)
+        elif item_indent is not None and indent > item_indent:
+            current.append(line)
+        else:
+            flush()
+            in_steps = False
+            item_indent = None
+
+    flush()
+    return blocks
+
 
 class GenMCDockerContractTests(unittest.TestCase):
     def test_genmc_dockerfile_from_instructions_are_pinned_with_tag_and_digest(self) -> None:

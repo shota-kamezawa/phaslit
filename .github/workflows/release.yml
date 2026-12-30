@@ -48,6 +48,7 @@ jobs:
         uses: $/.github/actions/setup-mise
         with:
           install_args: python
+          cache: false
 
       - name: Verify branch, version, CI checks, and tag uniqueness
         id: verify-version
@@ -59,24 +60,6 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run }}
           TARGET_REF: ${{ github.ref }}
         run: mise run --skip-tools release:preflight
-
-      - name: Inspect Swift version
-        id: swift-version
-        run: mise run --skip-tools ci:swift-version-hash
-
-      - name: Format & Lint Swift sources
-        run: mise run --skip-tools lint:swift
-
-      - name: Cache SwiftPM build artifacts
-        uses: actions/cache@v6.1.0
-        with:
-          path: .build
-          key: ${{ runner.os }}-${{ runner.arch }}-swiftpm-release-${{ steps.swift-version.outputs.hash }}-${{ hashFiles('Package.swift', 'Package.resolved') }}
-          restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-swiftpm-release-${{ steps.swift-version.outputs.hash }}-
-
-      - name: Run tests
-        run: mise run --skip-tools test
 
       - name: Build release .app bundle
         run: mise run --skip-tools build --configuration release
@@ -119,6 +102,7 @@ jobs:
         uses: $/.github/actions/setup-mise
         with:
           install_args: python
+          cache: false
 
       - name: Download release artifacts
         uses: actions/download-artifact@v8.0.2
@@ -159,6 +143,7 @@ jobs:
         uses: $/.github/actions/setup-mise
         with:
           install_args: python
+          cache: false
 
       - name: Download release artifacts
         uses: actions/download-artifact@v8.0.2

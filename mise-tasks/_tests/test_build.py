@@ -311,6 +311,71 @@ class MainTests(unittest.TestCase):
                 ],
             )
 
+    def test_forwards_relative_and_absolute_scratch_path_to_swift_build(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _populate_resources(root)
+            bin_dir, _ = _create_fake_executable(root, "release")
+            abs_scratch = root / "custom-scratch"
+
+            for raw_scratch, expected_scratch in (
+                (".build/release", str(root / ".build" / "release")),
+                (str(abs_scratch), str(abs_scratch)),
+            ):
+                commands: list[list[str]] = []
+
+                def fake_runner(
+                    cmd: list[str],
+                    *,
+                    _cmds: list[list[str]] = commands,
+                    _bin_dir: Path = bin_dir,
+                    **_kwargs: object,
+                ) -> subprocess.CompletedProcess[str]:
+                    _cmds.append(cmd)
+                    if "--show-bin-path" in cmd:
+                        return subprocess.CompletedProcess(cmd, 0, stdout=f"{_bin_dir}\n", stderr="")
+                    if cmd[:2] == ["xcrun", "--find"]:
+                        return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="not found")
+                    return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+                with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                    code = build_app.main(
+                        environ={"usage_configuration": "release", "usage_scratch_path": raw_scratch},
+                        root_dir=root,
+                        runner=fake_runner,
+                    )
+
+                self.assertEqual(code, 0)
+                self.assertEqual(
+                    commands[0],
+                    [
+                        "swift",
+                        "build",
+                        "--package-path",
+                        str(root),
+                        "--scratch-path",
+                        expected_scratch,
+                        "-c",
+                        "release",
+                        "--product",
+                        "PhaslitApp",
+                    ],
+                )
+                self.assertEqual(
+                    commands[1],
+                    [
+                        "swift",
+                        "build",
+                        "--package-path",
+                        str(root),
+                        "--scratch-path",
+                        expected_scratch,
+                        "-c",
+                        "release",
+                        "--show-bin-path",
+                    ],
+                )
+
     def test_propagates_actool_failure_before_codesign(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

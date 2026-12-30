@@ -5,6 +5,7 @@
 # USAGE   choices "debug" "release"
 # USAGE }
 # USAGE flag "--no-build" help="Skip swift build and resolve the existing binary via --show-bin-path"
+# USAGE flag "--scratch-path <path>" help="Override SwiftPM scratch directory"
 # USAGE flag "--verbose" help="Print resolved root symbols and allowlisted external boundaries"
 """Static machine-code and symbol call-graph checker for real-time audio threads."""
 
@@ -88,6 +89,7 @@ class CheckOptions:
     binary: Path | None = None
     configuration: str = "release"
     no_build: bool = False
+    scratch_path: str | None = None
     verbose: bool = False
 
 
@@ -454,6 +456,7 @@ def options_from_env(environ: Mapping[str, str] | None = None) -> CheckOptions:
     binary = usage_path("binary", environ=environ)
     configuration = usage_str("configuration", default="release", environ=environ) or "release"
     no_build = usage_bool("no_build", environ=environ)
+    scratch_path = usage_str("scratch_path", environ=environ)
     verbose = usage_bool("verbose", environ=environ)
 
     if configuration not in VALID_CONFIGURATIONS:
@@ -467,6 +470,7 @@ def options_from_env(environ: Mapping[str, str] | None = None) -> CheckOptions:
         binary=binary,
         configuration=configuration,
         no_build=no_build,
+        scratch_path=scratch_path,
         verbose=verbose,
     )
 
@@ -739,6 +743,12 @@ def resolve_binary_path(
             raise RealtimeSafetyError(f"Binary not found at {options.binary}")
         return options.binary
 
+    scratch_args: list[str] = []
+    if options.scratch_path:
+        candidate = Path(options.scratch_path)
+        resolved_scratch = str(candidate if candidate.is_absolute() else root_dir / candidate)
+        scratch_args = ["--scratch-path", resolved_scratch]
+
     if not options.no_build:
         print(f"==> Building {PRODUCT_NAME} ({options.configuration})...")
         try:
@@ -748,6 +758,7 @@ def resolve_binary_path(
                     "build",
                     "--package-path",
                     str(root_dir),
+                    *scratch_args,
                     "-c",
                     options.configuration,
                     "--product",
@@ -766,6 +777,7 @@ def resolve_binary_path(
                 "build",
                 "--package-path",
                 str(root_dir),
+                *scratch_args,
                 "-c",
                 options.configuration,
                 "--show-bin-path",

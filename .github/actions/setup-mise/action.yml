@@ -6,6 +6,14 @@ inputs:
     description: Optional arguments passed to `mise install` (for example, `python`).
     required: false
     default: ""
+  cache:
+    description: Whether to enable mise tool caching (restore and save).
+    required: false
+    default: "true"
+  cache_save:
+    description: Whether to save the mise tool cache on cache miss. Defaults to main branch only.
+    required: false
+    default: ""
 
 runs:
   using: composite
@@ -15,3 +23,5 @@ runs:
       with:
         install_args: ${{ inputs.install_args }}
         minimum_release_age: "3d"
+        cache: ${{ inputs.cache }}
+        cache_save: ${{ inputs.cache_save != '' && inputs.cache_save || github.ref == 'refs/heads/main' }}
