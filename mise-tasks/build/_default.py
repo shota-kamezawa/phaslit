@@ -21,11 +21,14 @@ from _lib.repo import resolve_repo_root
 from _lib.usage_env import usage_str
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Mapping, Sequence
 
 APP_NAME = "Phaslit"
 PRODUCT_NAME = "PhaslitApp"
 APP_ICON_NAME = "AppIcon"
+LOCALIZATION_BUNDLE_NAME = "Phaslit_PhaslitLocalization.bundle"
+BASE_LOCALIZATION = "en"
+INFO_PLIST_STRINGS_NAME = "InfoPlist.strings"
 MIN_MACOS_DEPLOYMENT_TARGET = "14.2"
 VALID_CONFIGURATIONS: frozenset[str] = frozenset({"debug", "release"})
 
@@ -134,11 +137,20 @@ def install_app_icons(
     return 0
 
 
+def discover_lproj_dirs(resources_src_dir: Path) -> list[Path]:
+    if not resources_src_dir.is_dir():
+        return []
+    return sorted((path for path in resources_src_dir.glob("*.lproj") if path.is_dir()), key=lambda p: p.name)
+
+
 def assemble_app_bundle(
     executable_src: Path,
     info_plist_src: Path,
     license_src: Path,
     app_bundle: Path,
+    *,
+    localization_bundle_src: Path | None = None,
+    lproj_dirs: Sequence[Path] = (),
 ) -> Path:
     contents_dir = app_bundle / "Contents"
     macos_dir = contents_dir / "MacOS"
@@ -154,6 +166,10 @@ def assemble_app_bundle(
     app_executable.chmod(app_executable.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     shutil.copy2(info_plist_src, contents_dir / "Info.plist")
     shutil.copy2(license_src, resources_dir / "LICENSE")
+    if localization_bundle_src is not None:
+        shutil.copytree(localization_bundle_src, resources_dir / localization_bundle_src.name)
+    for lproj_dir in lproj_dirs:
+        shutil.copytree(lproj_dir, resources_dir / lproj_dir.name)
     (contents_dir / "PkgInfo").write_bytes(b"APPL????")
     return app_bundle
 
@@ -195,6 +211,21 @@ def main(
             file=sys.stderr,
         )
         return 1
+
+    lproj_dirs = discover_lproj_dirs(resources_src_dir)
+    if not any(path.name == f"{BASE_LOCALIZATION}.lproj" for path in lproj_dirs):
+        print(
+            f"Error: Base localization directory ({BASE_LOCALIZATION}.lproj) not found under {resources_src_dir}",
+            file=sys.stderr,
+        )
+        return 1
+    for lproj_dir in lproj_dirs:
+        if not (lproj_dir / INFO_PLIST_STRINGS_NAME).is_file():
+            print(
+                f"Error: {INFO_PLIST_STRINGS_NAME} not found in {lproj_dir}",
+                file=sys.stderr,
+            )
+            return 1
 
     print(f"==> Building {PRODUCT_NAME} ({configuration})...")
     scratch_args: list[str] = []
@@ -243,8 +274,23 @@ def main(
         print(f"Error: Built executable not found at {executable_src}", file=sys.stderr)
         return 1
 
+    localization_bundle_src = bin_dir / LOCALIZATION_BUNDLE_NAME
+    if not localization_bundle_src.is_dir():
+        print(
+            f"Error: Localization resource bundle not found at {localization_bundle_src}",
+            file=sys.stderr,
+        )
+        return 1
+
     print(f"==> Assembling {app_bundle}...")
-    assemble_app_bundle(executable_src, info_plist_src, license_src, app_bundle)
+    assemble_app_bundle(
+        executable_src,
+        info_plist_src,
+        license_src,
+        app_bundle,
+        localization_bundle_src=localization_bundle_src,
+        lproj_dirs=lproj_dirs,
+    )
 
     icon_code = install_app_icons(
         app_icon_bundle_src,
