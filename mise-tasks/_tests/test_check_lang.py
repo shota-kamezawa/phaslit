@@ -294,6 +294,191 @@ class MainAndFileCollectionTests(unittest.TestCase):
             code = lang.main(environ={}, root_dir=REPO_ROOT)
         self.assertEqual(code, 0, msg=err.getvalue())
         self.assertIn("OK: language policy checks passed", out.getvalue())
+        self.assertIn("README pair verified", out.getvalue())
+
+
+class ReadmeParityPolicyTests(unittest.TestCase):
+    def test_matching_pair_passes(self) -> None:
+        ja = "\n".join(
+            [
+                '<p align="center">',
+                "  <picture>",
+                '    <source media="(prefers-color-scheme: dark)" srcset="docs/images/icon-dark.png">',
+                '    <img alt="アプリアイコン" src="docs/images/icon-light.png" width="128" height="128">',
+                "  </picture>",
+                "</p>",
+                "",
+                '<p align="center">',
+                '  日本語 | <a href="README.en.md">English</a>',
+                "</p>",
+                "",
+                "# タイトル",
+                "",
+                "- 項目 1",
+                "1. 手順 1",
+                "",
+                "---",
+                "",
+                "> [!NOTE]",
+                "> 補足文",
+                "",
+                "| 列A | 列B |",
+                "| - | - |",
+                "| 値1 | 値2 |",
+                "",
+                "```bash",
+                "echo hello",
+                "",
+                "echo world",
+                "```",
+                "",
+                "[A](docs/a.md) と [B](docs/b.md)",
+            ]
+        )
+        en = "\n".join(
+            [
+                '<p align="center">',
+                "  <picture>",
+                '    <source media="(prefers-color-scheme: dark)" srcset="docs/images/icon-dark.png">',
+                '    <img alt="App icon" src="docs/images/icon-light.png" width="128" height="128">',
+                "  </picture>",
+                "</p>",
+                "",
+                '<p align="center">',
+                '  <a href="README.md">日本語</a> | English',
+                "</p>",
+                "",
+                "# Title",
+                "",
+                "- Item 1",
+                "1. Step 1",
+                "",
+                "---",
+                "",
+                "> [!NOTE]",
+                "> Note text",
+                "",
+                "| Col A | Col B |",
+                "| - | - |",
+                "| Val 1 | Val 2 |",
+                "",
+                "```bash",
+                "echo hello",
+                "",
+                "echo world",
+                "```",
+                "",
+                "[B](docs/b.md) and [A](docs/a.md)",
+            ]
+        )
+        self.assertEqual(lang.check_readme_pair(ja, en), [])
+
+    def test_missing_readme_files_report_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            violations = lang.check_readme_pair_in_repo(root)
+            self.assertEqual(
+                [(v.rule, v.path) for v in violations],
+                [
+                    ("readme-missing", "README.md"),
+                    ("readme-missing", "README.en.md"),
+                ],
+            )
+
+            (root / "README.md").write_text("# Title\n", encoding="utf-8")
+            violations = lang.check_readme_pair_in_repo(root)
+            self.assertEqual([(v.rule, v.path) for v in violations], [("readme-missing", "README.en.md")])
+
+    def test_line_count_mismatch_stops_after_first_diverging_line(self) -> None:
+        ja = "\n".join(["# A", "", "Line 1", "Line 2", "Line 3"])
+        en = "\n".join(["# A", "Line 1", "Line 2", "Line 3"])
+        violations = lang.check_readme_pair(ja, en)
+        self.assertEqual([(v.rule, v.line) for v in violations], [("readme-line-count", 5), ("readme-structure", 2)])
+
+    def test_structural_mismatches_are_detected(self) -> None:
+        cases = [
+            ("heading_level", "# Title", "## Title"),
+            ("list_marker", "- Item", "* Item"),
+            ("ordered_number", "1. Item", "2. Item"),
+            ("blank_line", "\n", "text\n"),
+            ("alert_type", "> [!NOTE]", "> [!WARNING]"),
+            ("blockquote_depth", "> quote", ">> quote"),
+            ("code_fence_info", "```bash\nx\n```", "```sh\nx\n```"),
+            ("html_attr", '<img alt="図" src="a.png" width="860">', '<img alt="Fig" src="a.png" width="800">'),
+            ("html_srcset", '<source srcset="a.png">', '<source srcset="b.png">'),
+            ("table_columns", "| a | b |", "| a | b | c |"),
+            (
+                "switcher_indent",
+                '  日本語 | <a href="README.en.md">English</a>',
+                '<a href="README.md">日本語</a> | English',
+            ),
+        ]
+        for label, ja, en in cases:
+            with self.subTest(case=label):
+                violations = lang.check_readme_pair(ja, en)
+                self.assertIn("readme-structure", [v.rule for v in violations], msg=str(violations))
+
+    def test_link_target_mismatch_is_detected(self) -> None:
+        ja = "See [doc](docs/architecture.md) and [dev](docs/development.md)"
+        en = "See [doc](docs/architecture.md) and [dev](docs/design.md)"
+        violations = lang.check_readme_pair(ja, en)
+        self.assertEqual([(v.rule, v.line) for v in violations], [("readme-links", 1)])
+
+    def test_residual_japanese_in_english_readme_is_detected(self) -> None:
+        ja = "\n".join(
+            [
+                '日本語 | <a href="README.en.md">English</a>',
+                "# 見出し",
+                "説明",
+            ]
+        )
+        en = "\n".join(
+            [
+                '<a href="README.md">日本語</a> | 英語',
+                "# Heading",
+                "Description with `日本語` in backticks",
+            ]
+        )
+        violations = lang.check_readme_pair(ja, en)
+        self.assertEqual(
+            [(v.rule, v.line) for v in violations],
+            [("readme-en-japanese", 1), ("readme-en-japanese", 3)],
+        )
+
+    def test_main_triggers_readme_check_for_readme_and_root_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "README.md").write_text("# タイトル\n", encoding="utf-8")
+            (root / "README.en.md").write_text("## Title\n", encoding="utf-8")
+
+            for arg in ("README.md", "README.en.md", "."):
+                with self.subTest(arg=arg):
+                    err = io.StringIO()
+                    with redirect_stderr(err):
+                        code = lang.main(environ={"usage_paths": arg}, root_dir=root)
+                    self.assertEqual(code, 1)
+                    self.assertIn("[readme-structure]", err.getvalue())
+
+            (root / "README.en.md").write_text("# Title\n", encoding="utf-8")
+            out = io.StringIO()
+            with redirect_stdout(out):
+                code_ok = lang.main(environ={"usage_paths": "README.en.md"}, root_dir=root)
+            self.assertEqual(code_ok, 0)
+            self.assertIn("README pair verified", out.getvalue())
+
+    def test_code_fence_line_count_mismatch_and_plain_html_fallback(self) -> None:
+        ja = "```bash\necho a\n```\n"
+        en = "```bash\necho a\n```\nextra\n"
+        violations = lang.check_readme_pair(ja, en)
+        self.assertEqual([(v.rule, v.line) for v in violations], [("readme-line-count", 4)])
+
+        # Exercise unquoted HTML attribute parsing and non-tag angle-bracket text.
+        self.assertEqual(
+            lang._parse_html_attrs("width=100 title='x' src=\"a.png\""),
+            [("width", "100"), ("title", "x"), ("src", "a.png")],
+        )
+        self.assertIsNone(lang._normalize_html_tag_line("<not closed"))
+        self.assertIsNone(lang._normalize_html_tag_line("<>"))
 
 
 if __name__ == "__main__":

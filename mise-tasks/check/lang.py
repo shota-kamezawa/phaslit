@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# MISE description="Verify code and task script language policy (English-only zones)"
+# MISE description="Verify language policy (English-only zones and README.md / README.en.md parity)"
 # USAGE arg "[paths]..." help="Optional file or directory paths to inspect"
 """Static code and script language policy checks for Phaslit (zero external dependencies)."""
 
@@ -41,6 +41,24 @@ BACKTICK_SPAN_PATTERN = re.compile(r"(`+)(?!`)([^\n]+?)(?<!`)\1")
 C_FAMILY_EXTENSIONS: frozenset[str] = frozenset({".c", ".h", ".m", ".mm"})
 
 BENCHMARK_PREFIX = "Sources/Presentation/PhaslitBenchmark/"
+
+README_JA_REL_PATH = "README.md"
+README_EN_REL_PATH = "README.en.md"
+README_PAIR_PATHS: frozenset[str] = frozenset({README_JA_REL_PATH, README_EN_REL_PATH})
+
+_FENCE_PATTERN = re.compile(r"^([ \t]*)(`{3,}|~{3,})(.*)$")
+_ALERT_PATTERN = re.compile(r"^([ \t]*>[ \t]*)\[!([A-Za-z]+)\][ \t]*$")
+_BLOCKQUOTE_PATTERN = re.compile(r"^([ \t]*(?:>[ \t]*)+)")
+_ATX_HEADING_PATTERN = re.compile(r"^([ \t]*)(#{1,6})(?:[ \t]+|$)")
+_ORDERED_LIST_PATTERN = re.compile(r"^([ \t]*)(\d+)([.)])[ \t]+")
+_UNORDERED_LIST_PATTERN = re.compile(r"^([ \t]*)([-*+])[ \t]+")
+_THEMATIC_BREAK_PATTERN = re.compile(r"^([ \t]*)(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$")
+_TABLE_SEP_CELL_PATTERN = re.compile(r"^:?-{1,}:?$")
+_HTML_TAG_PATTERN = re.compile(r"<(/?)([A-Za-z][A-Za-z0-9-]*)((?:[^<>\"']|\"[^\"]*\"|'[^']*')*?)(/?)>")
+_HTML_ATTR_PATTERN = re.compile(r"([A-Za-z_:][A-Za-z0-9_.:-]*)\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s\"'=<>`]+))")
+_HTML_TRANSLATABLE_ATTRS: frozenset[str] = frozenset({"alt", "title"})
+_HTML_LINK_ATTRS: frozenset[str] = frozenset({"href", "src", "srcset"})
+_MD_LINK_PATTERN = re.compile(r"!?\[[^\]]*\]\(\s*([^)\s]+)(?:\s+[\"'][^\"']*[\"'])?\s*\)")
 
 ALLOWED_JAPANESE_STRING_FUNCTIONS: dict[str, frozenset[str]] = {
     "mise-tasks/_lib/release_ops.py": frozenset({"render_release_notes"}),
@@ -666,6 +684,259 @@ def collect_target_files(root_dir: Path, requested_paths: Sequence[str]) -> list
     return sorted(seen.keys())
 
 
+def _leading_indent(line: str) -> str:
+    return line[: len(line) - len(line.lstrip(" \t"))]
+
+
+def _strip_readme_switcher_link(line: str, target: str) -> tuple[str, bool]:
+    """Remove HTML or Markdown links targeting the paired README file."""
+    escaped = re.escape(target)
+    html_pattern = re.compile(
+        rf"<a\s+[^>]*\bhref\s*=\s*(?:\"{escaped}\"|'{escaped}')[^>]*>.*?</a>",
+        re.IGNORECASE,
+    )
+    md_pattern = re.compile(rf"\[[^\]]*\]\(\s*{escaped}\s*\)")
+    updated, html_count = html_pattern.subn("", line)
+    updated, md_count = md_pattern.subn("", updated)
+    return updated, (html_count + md_count) > 0
+
+
+def _match_fence(
+    line: str,
+    active_fence: tuple[str, int] | None,
+) -> tuple[str, tuple[str, int] | None, tuple[object, ...]]:
+    match = _FENCE_PATTERN.match(line)
+    if match:
+        indent, marker, rest = match.groups()
+        char = marker[0]
+        length = len(marker)
+        if active_fence is None:
+            return "open", (char, length), ("fence-open", indent, char, length, rest.strip())
+        if char == active_fence[0] and length >= active_fence[1] and not rest.strip():
+            return "close", None, ("fence-close", indent, char, length)
+    if active_fence is not None:
+        return "inside", active_fence, ("code-blank",) if not line.strip() else ("code-line",)
+    return "outside", None, ()
+
+
+def _parse_html_attrs(attrs_raw: str) -> list[tuple[str, str]]:
+    attrs: list[tuple[str, str]] = []
+    for match in _HTML_ATTR_PATTERN.finditer(attrs_raw):
+        name = match.group(1).lower()
+        value = match.group(2) if match.group(2) is not None else match.group(3)
+        if value is None:
+            value = match.group(4) or ""
+        attrs.append((name, value))
+    return attrs
+
+
+def _normalize_html_tag_line(line: str) -> tuple[tuple[object, ...], ...] | None:
+    stripped = line.strip()
+    if not (stripped.startswith("<") and stripped.endswith(">")):
+        return None
+    tags: list[tuple[object, ...]] = []
+    for match in _HTML_TAG_PATTERN.finditer(stripped):
+        closing, tag_name, attrs_raw, self_closing = match.groups()
+        kept_attrs = tuple(
+            sorted(
+                (name, value) for name, value in _parse_html_attrs(attrs_raw) if name not in _HTML_TRANSLATABLE_ATTRS
+            )
+        )
+        tags.append((closing, tag_name.lower(), self_closing, kept_attrs))
+    return tuple(tags) if tags else None
+
+
+def _line_structure_signature(line: str) -> tuple[object, ...]:
+    if not line.strip():
+        return ("blank",)
+    alert_match = _ALERT_PATTERN.match(line)
+    if alert_match:
+        return ("alert", alert_match.group(2).upper())
+    quote_match = _BLOCKQUOTE_PATTERN.match(line)
+    if quote_match:
+        return ("blockquote", quote_match.group(1).count(">"))
+    heading_match = _ATX_HEADING_PATTERN.match(line)
+    if heading_match:
+        return ("heading", heading_match.group(1), len(heading_match.group(2)))
+    ordered_match = _ORDERED_LIST_PATTERN.match(line)
+    if ordered_match:
+        return ("ordered-list", ordered_match.group(1), ordered_match.group(2), ordered_match.group(3))
+    unordered_match = _UNORDERED_LIST_PATTERN.match(line)
+    if unordered_match:
+        return ("unordered-list", unordered_match.group(1), unordered_match.group(2))
+    if _THEMATIC_BREAK_PATTERN.match(line):
+        return ("thematic-break",)
+    stripped = line.strip()
+    if stripped.startswith("|"):
+        cells = [cell.strip() for cell in stripped.strip("|").split("|")]
+        if cells and all(_TABLE_SEP_CELL_PATTERN.match(cell) for cell in cells):
+            return ("table-sep", len(cells))
+        return ("table-row", len(cells))
+    html_tags = _normalize_html_tag_line(line)
+    if html_tags is not None:
+        return ("html", _leading_indent(line), html_tags)
+    return ("text", _leading_indent(line))
+
+
+def _extract_line_link_targets(line: str) -> list[str]:
+    without_backticks = strip_backtick_spans(line)
+    targets = [match.group(1).strip() for match in _MD_LINK_PATTERN.finditer(without_backticks)]
+    for tag_match in _HTML_TAG_PATTERN.finditer(without_backticks):
+        for name, value in _parse_html_attrs(tag_match.group(3)):
+            if name in _HTML_LINK_ATTRS:
+                targets.append(value.strip())
+    return sorted(targets)
+
+
+def check_readme_pair(
+    ja_source: str,
+    en_source: str,
+    ja_path: str = README_JA_REL_PATH,
+    en_path: str = README_EN_REL_PATH,
+) -> list[LanguageViolation]:
+    """Verify line-by-line structural parity, link parity, and English-only text for README pairs."""
+    violations: list[LanguageViolation] = []
+    ja_lines = ja_source.splitlines()
+    en_lines = en_source.splitlines()
+
+    length_mismatch = len(ja_lines) != len(en_lines)
+    if length_mismatch:
+        violations.append(
+            LanguageViolation(
+                path=en_path,
+                line=min(len(ja_lines), len(en_lines)) + 1,
+                rule="readme-line-count",
+                message=f"Line count mismatch ({ja_path}: {len(ja_lines)}, {en_path}: {len(en_lines)})",
+            )
+        )
+
+    ja_fence: tuple[str, int] | None = None
+    en_fence: tuple[str, int] | None = None
+    for line_no, (ja_line, en_line) in enumerate(zip(ja_lines, en_lines, strict=False), start=1):
+        ja_state, ja_fence, ja_fence_sig = _match_fence(ja_line, ja_fence)
+        en_state, en_fence, en_fence_sig = _match_fence(en_line, en_fence)
+
+        if ja_state == "outside" and en_state == "outside":
+            _, ja_is_switcher = _strip_readme_switcher_link(ja_line, README_EN_REL_PATH)
+            _, en_is_switcher = _strip_readme_switcher_link(en_line, README_JA_REL_PATH)
+            if ja_is_switcher and en_is_switcher:
+                if _leading_indent(ja_line) != _leading_indent(en_line):
+                    violations.append(
+                        LanguageViolation(
+                            path=en_path,
+                            line=line_no,
+                            rule="readme-structure",
+                            message=f"Language switcher indentation mismatch against {ja_path}:{line_no}",
+                        )
+                    )
+                    if length_mismatch:
+                        break
+                continue
+
+            ja_sig = _line_structure_signature(ja_line)
+            en_sig = _line_structure_signature(en_line)
+            if ja_sig != en_sig:
+                violations.append(
+                    LanguageViolation(
+                        path=en_path,
+                        line=line_no,
+                        rule="readme-structure",
+                        message=f"Structure mismatch against {ja_path}:{line_no} (expected {ja_sig}, got {en_sig})",
+                    )
+                )
+                if length_mismatch:
+                    break
+                continue
+
+            ja_links = _extract_line_link_targets(ja_line)
+            en_links = _extract_line_link_targets(en_line)
+            if ja_links != en_links:
+                violations.append(
+                    LanguageViolation(
+                        path=en_path,
+                        line=line_no,
+                        rule="readme-links",
+                        message=f"Link/image target mismatch against {ja_path}:{line_no} ({ja_links} vs {en_links})",
+                    )
+                )
+                if length_mismatch:
+                    break
+        elif ja_fence_sig != en_fence_sig:
+            violations.append(
+                LanguageViolation(
+                    path=en_path,
+                    line=line_no,
+                    rule="readme-structure",
+                    message=(
+                        f"Code fence mismatch against {ja_path}:{line_no} (expected {ja_fence_sig}, got {en_fence_sig})"
+                    ),
+                )
+            )
+            if length_mismatch:
+                break
+
+    for line_no, en_line in enumerate(en_lines, start=1):
+        candidate, _ = _strip_readme_switcher_link(en_line, README_JA_REL_PATH)
+        excerpt = _find_japanese_excerpt(candidate, allow_backtick_quotes=False)
+        if excerpt is not None:
+            violations.append(
+                LanguageViolation(
+                    path=en_path,
+                    line=line_no,
+                    rule="readme-en-japanese",
+                    message=f"Unexpected Japanese text in {en_path}: {excerpt}",
+                )
+            )
+
+    return violations
+
+
+def check_readme_pair_in_repo(root_dir: Path) -> list[LanguageViolation]:
+    """Validate README.md and README.en.md under the repository root."""
+    ja_file = root_dir / README_JA_REL_PATH
+    en_file = root_dir / README_EN_REL_PATH
+    missing: list[LanguageViolation] = []
+    if not ja_file.is_file():
+        missing.append(
+            LanguageViolation(
+                path=README_JA_REL_PATH,
+                line=1,
+                rule="readme-missing",
+                message=f"Missing required file: {README_JA_REL_PATH}",
+            )
+        )
+    if not en_file.is_file():
+        missing.append(
+            LanguageViolation(
+                path=README_EN_REL_PATH,
+                line=1,
+                rule="readme-missing",
+                message=f"Missing required file: {README_EN_REL_PATH}",
+            )
+        )
+    if missing:
+        return missing
+    return check_readme_pair(ja_file.read_text(encoding="utf-8"), en_file.read_text(encoding="utf-8"))
+
+
+def should_check_readme_pair(root_dir: Path, requested_paths: Sequence[str]) -> bool:
+    """Return True when README parity should be checked for the requested paths."""
+    if not requested_paths:
+        return True
+    resolved_root = root_dir.resolve()
+    for raw in requested_paths:
+        candidate = Path(raw)
+        resolved = (candidate if candidate.is_absolute() else (resolved_root / candidate)).resolve()
+        if resolved == resolved_root:
+            return True
+        if (
+            resolved.is_relative_to(resolved_root)
+            and resolved.relative_to(resolved_root).as_posix() in README_PAIR_PATHS
+        ):
+            return True
+    return False
+
+
 def main(
     *,
     environ: Mapping[str, str] | None = None,
@@ -687,13 +958,18 @@ def main(
         source = file_path.read_text(encoding="utf-8")
         all_violations.extend(check_file(rel_path, source))
 
+    check_readme = should_check_readme_pair(resolved_root, requested_paths)
+    if check_readme:
+        all_violations.extend(check_readme_pair_in_repo(resolved_root))
+
     if all_violations:
         print("Error: Language policy check failed:", file=sys.stderr)
         for violation in all_violations:
             print(f"  {violation.format()}", file=sys.stderr)
         return 1
 
-    print(f"OK: language policy checks passed ({len(files)} files)")
+    suffix = ", README pair verified" if check_readme else ""
+    print(f"OK: language policy checks passed ({len(files)} files{suffix})")
     return 0
 
 

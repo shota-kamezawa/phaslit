@@ -31,6 +31,8 @@ pre-commit:
             run: mise run check:tests {staged_files}
           - name: check:lang
             glob:
+              - "README.md"
+              - "README.en.md"
               - "Sources/**/*.swift"
               - "Sources/**/*.c"
               - "Sources/**/*.h"
