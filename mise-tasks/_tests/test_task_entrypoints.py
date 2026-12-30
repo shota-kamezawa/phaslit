@@ -8,6 +8,7 @@ from _loader import load_task_module
 test_default = load_task_module("task_test_default", "test/_default.py")
 check_release_version = load_task_module("task_check_release_version", "check/release-version.py")
 ci_swift_version_hash = load_task_module("task_ci_swift_version_hash", "ci/swift-version-hash.py")
+ci_source_mtimes = load_task_module("task_ci_source_mtimes", "ci/source-mtimes.py")
 ci_prepare_mise = load_task_module("task_ci_prepare_mise", "ci/prepare-mise-update-pr.py")
 ci_prepare_dprint = load_task_module("task_ci_prepare_dprint", "ci/prepare-dprint-update-pr.py")
 release_preflight = load_task_module("task_release_preflight", "release/preflight.py")
@@ -45,6 +46,11 @@ class ThinTaskEntrypointTests(unittest.TestCase):
         with mock.patch.object(ci_swift_version_hash, "run_swift_version_hash", return_value=0) as patched:
             self.assertEqual(ci_swift_version_hash.main(environ=env), 0)
             patched.assert_called_once_with(environ=env)
+
+        with mock.patch.object(ci_source_mtimes, "run_source_mtimes", return_value=0) as patched:
+            mtime_env = {"usage_mode": "restore", "usage_manifest": ".build/custom.json"}
+            self.assertEqual(ci_source_mtimes.main(environ=mtime_env), 0)
+            patched.assert_called_once_with("restore", manifest_path=".build/custom.json")
 
         with mock.patch.object(ci_prepare_mise, "run_prepare_mise_update_pr", return_value=0) as patched:
             out_env = {"usage_output": "body.md"}
