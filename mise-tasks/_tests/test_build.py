@@ -17,6 +17,26 @@ from _loader import load_task_module
 build_app = load_task_module("build_app", "build/_default.py")
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+FAKE_SDK_VERSION = "27.3"
+FAKE_OTOOL_LC_BUILD_VERSION = (
+    "Load command 1\n"
+    "      cmd LC_BUILD_VERSION\n"
+    "  cmdsize 32\n"
+    " platform 1\n"
+    "    minos 14.2\n"
+    f"      sdk {FAKE_SDK_VERSION}\n"
+    "Load command 2\n"
+)
+EXPECTED_PLATFORM_LINKER_ARGS = [
+    "-Xlinker",
+    "-platform_version",
+    "-Xlinker",
+    "macos",
+    "-Xlinker",
+    "14.2",
+    "-Xlinker",
+    FAKE_SDK_VERSION,
+]
 
 
 def _populate_resources(
@@ -151,6 +171,134 @@ class IconHelpersTests(unittest.TestCase):
             self.assertEqual(code, 2)
 
 
+class BuildVersionHelpersTests(unittest.TestCase):
+    def test_resolve_macos_sdk_version_accepts_two_and_three_part_versions(self) -> None:
+        for raw_output, expected in (("27.3\n", "27.3"), ("27.3.1\n", "27.3.1")):
+            with self.subTest(case=raw_output.strip()):
+
+                def fake_runner(
+                    cmd: list[str],
+                    *,
+                    _stdout: str = raw_output,
+                    **_kwargs: object,
+                ) -> subprocess.CompletedProcess[str]:
+                    self.assertEqual(cmd, ["xcrun", "--sdk", "macosx", "--show-sdk-version"])
+                    return subprocess.CompletedProcess(cmd, 0, stdout=_stdout, stderr="")
+
+                self.assertEqual(build_app.resolve_macos_sdk_version(runner=fake_runner), expected)
+
+    def test_resolve_macos_sdk_version_handles_errors_and_invalid_output(self) -> None:
+        def fail_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="sdk missing")
+
+        def raise_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            raise FileNotFoundError("xcrun")
+
+        def invalid_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            return subprocess.CompletedProcess(cmd, 0, stdout="not-a-version\n", stderr="")
+
+        def empty_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            return subprocess.CompletedProcess(cmd, 0, stdout="\n", stderr="")
+
+        for label, runner, expected_err in (
+            ("nonzero", fail_runner, "sdk missing"),
+            ("oserror", raise_runner, "Failed to invoke xcrun"),
+            ("invalid", invalid_runner, "Unexpected macOS SDK version"),
+            ("empty", empty_runner, "Unexpected macOS SDK version"),
+        ):
+            with self.subTest(case=label):
+                err = io.StringIO()
+                with redirect_stderr(err):
+                    self.assertIsNone(build_app.resolve_macos_sdk_version(runner=runner))
+                self.assertIn(expected_err, err.getvalue())
+
+    def test_normalize_version_tuple(self) -> None:
+        self.assertEqual(build_app.normalize_version_tuple("14.2"), (14, 2, 0))
+        self.assertEqual(build_app.normalize_version_tuple("27.3.1"), (27, 3, 1))
+
+    def test_parse_lc_build_version_extracts_minos_and_sdk_and_handles_missing(self) -> None:
+        self.assertEqual(build_app.parse_lc_build_version(FAKE_OTOOL_LC_BUILD_VERSION), ("14.2", "27.3"))
+        self.assertEqual(
+            build_app.parse_lc_build_version(
+                "Load command 1\n      cmd LC_BUILD_VERSION\n    minos 14.2.0\n      sdk 27.3.0\n"
+            ),
+            ("14.2.0", "27.3.0"),
+        )
+        missing_cases = (
+            ("no section", "Load command 0\n  cmd LC_SEGMENT_64\n"),
+            ("missing sdk", "Load command 1\n  cmd LC_BUILD_VERSION\n    minos 14.2\nLoad command 2\n  cmd LC_MAIN\n"),
+            ("missing minos", "Load command 1\n  cmd LC_BUILD_VERSION\n      sdk 27.3\n"),
+        )
+        for label, text in missing_cases:
+            with self.subTest(case=label):
+                self.assertIsNone(build_app.parse_lc_build_version(text))
+
+    def test_verify_executable_build_version_accepts_equivalent_trailing_zero(self) -> None:
+        exe = Path("/mock/PhaslitApp")
+
+        def fake_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            self.assertEqual(cmd, ["otool", "-l", str(exe)])
+            return subprocess.CompletedProcess(
+                cmd,
+                0,
+                stdout="      cmd LC_BUILD_VERSION\n    minos 14.2.0\n      sdk 27.3.0\n",
+                stderr="",
+            )
+
+        self.assertEqual(
+            build_app.verify_executable_build_version(
+                exe,
+                expected_minos="14.2",
+                expected_sdk="27.3",
+                runner=fake_runner,
+            ),
+            0,
+        )
+
+    def test_verify_executable_build_version_rejects_mismatches_and_failures(self) -> None:
+        exe = Path("/mock/PhaslitApp")
+
+        def make_stdout_runner(output: str):
+            def _runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+                return subprocess.CompletedProcess(cmd, 0, stdout=output, stderr="")
+
+            return _runner
+
+        def fail_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="otool failed")
+
+        def raise_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            raise FileNotFoundError("otool")
+
+        cases = (
+            (
+                "sdk mismatch",
+                make_stdout_runner("      cmd LC_BUILD_VERSION\n    minos 14.2\n      sdk 14.2\n"),
+                "sdk=14.2",
+            ),
+            (
+                "minos mismatch",
+                make_stdout_runner("      cmd LC_BUILD_VERSION\n    minos 15.0\n      sdk 27.3\n"),
+                "minos=15.0",
+            ),
+            ("missing section", make_stdout_runner("      cmd LC_MAIN\n"), "LC_BUILD_VERSION (minos/sdk) not found"),
+            ("otool nonzero", fail_runner, "otool failed"),
+            ("otool oserror", raise_runner, "Failed to invoke otool"),
+        )
+        for label, runner, expected_msg in cases:
+            with self.subTest(case=label):
+                err = io.StringIO()
+                with redirect_stderr(err):
+                    code = build_app.verify_executable_build_version(
+                        exe,
+                        expected_minos="14.2",
+                        expected_sdk="27.3",
+                        runner=runner,
+                    )
+                self.assertEqual(code, 1)
+                self.assertIn(expected_msg, err.getvalue())
+
+
 class MainTests(unittest.TestCase):
     def test_missing_info_plist_fails_before_running_swift(self) -> None:
         called = False
@@ -258,8 +406,12 @@ class MainTests(unittest.TestCase):
             bin_dir, _ = _create_fake_executable(root, "debug", include_localization_bundle=False)
 
             def fake_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+                if cmd == ["xcrun", "--sdk", "macosx", "--show-sdk-version"]:
+                    return subprocess.CompletedProcess(cmd, 0, stdout=f"{FAKE_SDK_VERSION}\n", stderr="")
                 if "--show-bin-path" in cmd:
                     return subprocess.CompletedProcess(cmd, 0, stdout=f"{bin_dir}\n", stderr="")
+                if cmd[:2] == ["otool", "-l"]:
+                    return subprocess.CompletedProcess(cmd, 0, stdout=FAKE_OTOOL_LC_BUILD_VERSION, stderr="")
                 return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
             err = io.StringIO()
@@ -287,8 +439,12 @@ class MainTests(unittest.TestCase):
             def fake_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
                 nonlocal icons_present_before_sign
                 commands.append(cmd)
+                if cmd == ["xcrun", "--sdk", "macosx", "--show-sdk-version"]:
+                    return subprocess.CompletedProcess(cmd, 0, stdout=f"{FAKE_SDK_VERSION}\n", stderr="")
                 if "--show-bin-path" in cmd:
                     return subprocess.CompletedProcess(cmd, 0, stdout=f"{bin_dir}\n", stderr="")
+                if cmd[:2] == ["otool", "-l"]:
+                    return subprocess.CompletedProcess(cmd, 0, stdout=FAKE_OTOOL_LC_BUILD_VERSION, stderr="")
                 if cmd[:2] == ["xcrun", "--find"]:
                     return subprocess.CompletedProcess(cmd, 0, stdout="/usr/bin/actool\n", stderr="")
                 if cmd[:2] == ["xcrun", "actool"]:
@@ -336,25 +492,37 @@ class MainTests(unittest.TestCase):
             self.assertTrue(bundled_exe.is_file())
             self.assertTrue(os.access(bundled_exe, os.X_OK))
 
-            self.assertEqual(len(commands), 6)
-            self.assertEqual(
-                commands[0],
-                ["swift", "build", "--package-path", str(root), "-c", "debug", "--product", "PhaslitApp"],
-            )
+            self.assertEqual(len(commands), 8)
+            self.assertEqual(commands[0], ["xcrun", "--sdk", "macosx", "--show-sdk-version"])
             self.assertEqual(
                 commands[1],
+                [
+                    "swift",
+                    "build",
+                    "--package-path",
+                    str(root),
+                    "-c",
+                    "debug",
+                    "--product",
+                    "PhaslitApp",
+                    *EXPECTED_PLATFORM_LINKER_ARGS,
+                ],
+            )
+            self.assertEqual(
+                commands[2],
                 ["swift", "build", "--package-path", str(root), "-c", "debug", "--show-bin-path"],
             )
-            self.assertEqual(commands[2], ["xcrun", "--find", "actool"])
-            actool_cmd = commands[3]
+            self.assertEqual(commands[3], ["otool", "-l", str(bin_dir / "PhaslitApp")])
+            self.assertEqual(commands[4], ["xcrun", "--find", "actool"])
+            actool_cmd = commands[5]
             self.assertEqual(actool_cmd[:3], ["xcrun", "actool", str(root / "Resources" / "AppIcon.icon")])
             self.assertIn("--platform", actool_cmd)
             self.assertEqual(actool_cmd[actool_cmd.index("--platform") + 1], "macosx")
             self.assertEqual(actool_cmd[actool_cmd.index("--target-device") + 1], "mac")
             self.assertEqual(actool_cmd[actool_cmd.index("--minimum-deployment-target") + 1], "14.2")
             self.assertEqual(actool_cmd[actool_cmd.index("--app-icon") + 1], "AppIcon")
-            self.assertEqual(commands[4], ["codesign", "--force", "--deep", "--sign", "-", str(app_bundle)])
-            self.assertEqual(commands[5], ["codesign", "--verify", "--strict", "--verbose=2", str(app_bundle)])
+            self.assertEqual(commands[6], ["codesign", "--force", "--deep", "--sign", "-", str(app_bundle)])
+            self.assertEqual(commands[7], ["codesign", "--verify", "--strict", "--verbose=2", str(app_bundle)])
 
     def test_assembles_bundle_with_icns_fallback_when_actool_unavailable(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -366,8 +534,12 @@ class MainTests(unittest.TestCase):
 
             def fake_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
                 commands.append(cmd)
+                if cmd == ["xcrun", "--sdk", "macosx", "--show-sdk-version"]:
+                    return subprocess.CompletedProcess(cmd, 0, stdout=f"{FAKE_SDK_VERSION}\n", stderr="")
                 if "--show-bin-path" in cmd:
                     return subprocess.CompletedProcess(cmd, 0, stdout=f"{bin_dir}\n", stderr="")
+                if cmd[:2] == ["otool", "-l"]:
+                    return subprocess.CompletedProcess(cmd, 0, stdout=FAKE_OTOOL_LC_BUILD_VERSION, stderr="")
                 if cmd[:2] == ["xcrun", "--find"]:
                     return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="unable to find utility actool")
                 return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
@@ -387,8 +559,20 @@ class MainTests(unittest.TestCase):
             self.assertEqual(
                 commands,
                 [
-                    ["swift", "build", "--package-path", str(root), "-c", "release", "--product", "PhaslitApp"],
+                    ["xcrun", "--sdk", "macosx", "--show-sdk-version"],
+                    [
+                        "swift",
+                        "build",
+                        "--package-path",
+                        str(root),
+                        "-c",
+                        "release",
+                        "--product",
+                        "PhaslitApp",
+                        *EXPECTED_PLATFORM_LINKER_ARGS,
+                    ],
                     ["swift", "build", "--package-path", str(root), "-c", "release", "--show-bin-path"],
+                    ["otool", "-l", str(bin_dir / "PhaslitApp")],
                     ["xcrun", "--find", "actool"],
                     ["codesign", "--force", "--deep", "--sign", "-", str(app_bundle)],
                     ["codesign", "--verify", "--strict", "--verbose=2", str(app_bundle)],
@@ -416,8 +600,12 @@ class MainTests(unittest.TestCase):
                     **_kwargs: object,
                 ) -> subprocess.CompletedProcess[str]:
                     _cmds.append(cmd)
+                    if cmd == ["xcrun", "--sdk", "macosx", "--show-sdk-version"]:
+                        return subprocess.CompletedProcess(cmd, 0, stdout=f"{FAKE_SDK_VERSION}\n", stderr="")
                     if "--show-bin-path" in cmd:
                         return subprocess.CompletedProcess(cmd, 0, stdout=f"{_bin_dir}\n", stderr="")
+                    if cmd[:2] == ["otool", "-l"]:
+                        return subprocess.CompletedProcess(cmd, 0, stdout=FAKE_OTOOL_LC_BUILD_VERSION, stderr="")
                     if cmd[:2] == ["xcrun", "--find"]:
                         return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="not found")
                     return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
@@ -431,7 +619,7 @@ class MainTests(unittest.TestCase):
 
                 self.assertEqual(code, 0)
                 self.assertEqual(
-                    commands[0],
+                    commands[1],
                     [
                         "swift",
                         "build",
@@ -443,10 +631,11 @@ class MainTests(unittest.TestCase):
                         "release",
                         "--product",
                         "PhaslitApp",
+                        *EXPECTED_PLATFORM_LINKER_ARGS,
                     ],
                 )
                 self.assertEqual(
-                    commands[1],
+                    commands[2],
                     [
                         "swift",
                         "build",
@@ -470,8 +659,12 @@ class MainTests(unittest.TestCase):
 
             def fake_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
                 commands.append(cmd)
+                if cmd == ["xcrun", "--sdk", "macosx", "--show-sdk-version"]:
+                    return subprocess.CompletedProcess(cmd, 0, stdout=f"{FAKE_SDK_VERSION}\n", stderr="")
                 if "--show-bin-path" in cmd:
                     return subprocess.CompletedProcess(cmd, 0, stdout=f"{bin_dir}\n", stderr="")
+                if cmd[:2] == ["otool", "-l"]:
+                    return subprocess.CompletedProcess(cmd, 0, stdout=FAKE_OTOOL_LC_BUILD_VERSION, stderr="")
                 if cmd[:2] == ["xcrun", "--find"]:
                     return subprocess.CompletedProcess(cmd, 0, stdout="/usr/bin/actool\n", stderr="")
                 if cmd[:2] == ["xcrun", "actool"]:
@@ -490,6 +683,8 @@ class MainTests(unittest.TestCase):
             _populate_resources(root)
 
             def fake_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+                if cmd == ["xcrun", "--sdk", "macosx", "--show-sdk-version"]:
+                    return subprocess.CompletedProcess(cmd, 0, stdout=f"{FAKE_SDK_VERSION}\n", stderr="")
                 if "--show-bin-path" in cmd:
                     return subprocess.CompletedProcess(cmd, 0, stdout=f"{root / 'missing'}\n", stderr="")
                 return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
@@ -500,6 +695,53 @@ class MainTests(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertIn("Built executable not found", err.getvalue())
 
+    def test_sdk_version_resolution_failure_stops_before_swift_build(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _populate_resources(root)
+            commands: list[list[str]] = []
+
+            def fail_sdk(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+                commands.append(cmd)
+                return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="sdk missing")
+
+            err = io.StringIO()
+            with redirect_stdout(io.StringIO()), redirect_stderr(err):
+                code = build_app.main(environ={"usage_configuration": "debug"}, root_dir=root, runner=fail_sdk)
+            self.assertEqual(code, 1)
+            self.assertEqual(commands, [["xcrun", "--sdk", "macosx", "--show-sdk-version"]])
+            self.assertIn("sdk missing", err.getvalue())
+
+    def test_build_version_verification_failure_stops_before_codesign(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _populate_resources(root)
+            bin_dir, _ = _create_fake_executable(root, "debug")
+            commands: list[list[str]] = []
+
+            def mismatch_otool(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+                commands.append(cmd)
+                if cmd == ["xcrun", "--sdk", "macosx", "--show-sdk-version"]:
+                    return subprocess.CompletedProcess(cmd, 0, stdout=f"{FAKE_SDK_VERSION}\n", stderr="")
+                if "--show-bin-path" in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, stdout=f"{bin_dir}\n", stderr="")
+                if cmd[:2] == ["otool", "-l"]:
+                    return subprocess.CompletedProcess(
+                        cmd,
+                        0,
+                        stdout="      cmd LC_BUILD_VERSION\n    minos 14.2\n      sdk 14.2\n",
+                        stderr="",
+                    )
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            err = io.StringIO()
+            with redirect_stdout(io.StringIO()), redirect_stderr(err):
+                code = build_app.main(environ={"usage_configuration": "debug"}, root_dir=root, runner=mismatch_otool)
+            self.assertEqual(code, 1)
+            self.assertFalse(any(cmd[0] == "codesign" for cmd in commands))
+            self.assertFalse((root / "build" / "Phaslit.app").exists())
+            self.assertIn("sdk=14.2", err.getvalue())
+
     def test_propagates_swift_build_bin_path_and_codesign_failures(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -507,18 +749,25 @@ class MainTests(unittest.TestCase):
             bin_dir, _ = _create_fake_executable(root, "debug")
 
             # 1. swift build failure
+            def fail_build(cmd: list[str], **_kw: object) -> subprocess.CompletedProcess[str]:
+                if cmd == ["xcrun", "--sdk", "macosx", "--show-sdk-version"]:
+                    return subprocess.CompletedProcess(cmd, 0, stdout=f"{FAKE_SDK_VERSION}\n", stderr="")
+                return subprocess.CompletedProcess(cmd, 7)
+
             with redirect_stdout(io.StringIO()):
                 self.assertEqual(
                     build_app.main(
                         environ={"usage_configuration": "debug"},
                         root_dir=root,
-                        runner=lambda cmd, **_kw: subprocess.CompletedProcess(cmd, 7),
+                        runner=fail_build,
                     ),
                     7,
                 )
 
             # 2. --show-bin-path failure
             def fail_bin_path(cmd: list[str], **_kw: object) -> subprocess.CompletedProcess[str]:
+                if cmd == ["xcrun", "--sdk", "macosx", "--show-sdk-version"]:
+                    return subprocess.CompletedProcess(cmd, 0, stdout=f"{FAKE_SDK_VERSION}\n", stderr="")
                 if "--show-bin-path" in cmd:
                     return subprocess.CompletedProcess(cmd, 8, stdout="", stderr="bin path error\n")
                 return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
@@ -532,8 +781,12 @@ class MainTests(unittest.TestCase):
 
             # 3. codesign sign failure
             def fail_sign(cmd: list[str], **_kw: object) -> subprocess.CompletedProcess[str]:
+                if cmd == ["xcrun", "--sdk", "macosx", "--show-sdk-version"]:
+                    return subprocess.CompletedProcess(cmd, 0, stdout=f"{FAKE_SDK_VERSION}\n", stderr="")
                 if "--show-bin-path" in cmd:
                     return subprocess.CompletedProcess(cmd, 0, stdout=f"{bin_dir}\n", stderr="")
+                if cmd[:2] == ["otool", "-l"]:
+                    return subprocess.CompletedProcess(cmd, 0, stdout=FAKE_OTOOL_LC_BUILD_VERSION, stderr="")
                 if cmd[:2] == ["xcrun", "--find"]:
                     return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
                 if cmd[0] == "codesign" and "--force" in cmd:
@@ -547,8 +800,12 @@ class MainTests(unittest.TestCase):
 
             # 4. codesign verify failure
             def fail_verify(cmd: list[str], **_kw: object) -> subprocess.CompletedProcess[str]:
+                if cmd == ["xcrun", "--sdk", "macosx", "--show-sdk-version"]:
+                    return subprocess.CompletedProcess(cmd, 0, stdout=f"{FAKE_SDK_VERSION}\n", stderr="")
                 if "--show-bin-path" in cmd:
                     return subprocess.CompletedProcess(cmd, 0, stdout=f"{bin_dir}\n", stderr="")
+                if cmd[:2] == ["otool", "-l"]:
+                    return subprocess.CompletedProcess(cmd, 0, stdout=FAKE_OTOOL_LC_BUILD_VERSION, stderr="")
                 if cmd[:2] == ["xcrun", "--find"]:
                     return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
                 if cmd[0] == "codesign" and "--verify" in cmd:
