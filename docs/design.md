@@ -217,6 +217,7 @@ flowchart TB
 ### 6.1 日英表記ルールと統一表記
 
 - **ブランド名・発音・由来**: 表記は常に `Phaslit`（発音: `/ˈfeɪzlɪt/`、日本語カナ: フェイズリット、イントネーションは「favorite」と同じ）。**Phase**（位相）と **Slit**（スリット）を組み合わせた造語に由来します。
+- **多言語対応とロケール解決（`en` / `ja`）**: ベース言語（`CFBundleDevelopmentRegion`）は英語（`en`）とし、macOS の優先言語が日本語のときは日本語（`ja`）、それ以外の言語環境では英語（`en`）へフォールバックします。UI 文言・メニューバー・通知・エラー文言は `PhaslitLocalization` の `Localizable.strings`（`en.lproj` / `ja.lproj`）、権限ダイアログ説明文は `Resources/{en,ja}.lproj/InfoPlist.strings` で管理し、変数埋め込みには位置指定書式（`%1$@` 等）を用いて語順差を吸収します。
 - **言語間で共通維持する記号・固有名詞**: 国際共通の単位・記号（`dB`, `dB/oct`, `Hz`, `kHz`, `ms`, `frames`, `L`, `L50`, `C`, `R50`, `R`）、略号（`A-B`, `FFT`, `HPF`, `LPF`, `CLIP`）、および組み込みプリセット名 8 件は英語表記を共通維持します。
 - **UI 文言・パラメータ名・説明の平易化方針**: すべての操作ラベル・タブ・パラメータ・ツールチップ・通知・エラー文言は `PhaslitLocalization` の `Localizable.strings` で管理し、日英それぞれ一般ユーザーに直感的な表現を使用します。専門用語・DAW 用語・OS 内部実装名（トランスポーズ、ピッチシフト、シーク、Wet/Dry、メイクアップゲイン、`AVAudioUnitTimePitch`、`Private Aggregate` 等）は UI へ直接露出させず、平易な表現（`キー変更`、`再生位置を移動`、`音量補正`、`速度・キー変更`、`入出力統合デバイス` 等）へ言い換えます。
 - **表記揺れの統一ルール**:
@@ -278,7 +279,7 @@ flowchart TB
 
 ## 7. 可視化・状態網羅カタログ検証契約
 
-Xcode 本体なし（Command Line Tools のみ）で、アプリを起動せずに全主要 UI 状態の見た目を一覧確認できるよう、`NSHostingView` オフスクリーン描画による状態網羅カタログ生成タスク（`mise run generate:ui-catalog`）を運用します。
+Xcode 本体なし（Command Line Tools のみ）で、アプリを起動せずに全主要 UI 状態の見た目を一覧確認できるよう、`NSHostingView` オフスクリーン描画による状態網羅カタログ生成タスク（`mise run generate:ui-catalog --locale <en|ja>`、既定 `en`）を運用します。
 
 ### 7.1 必須カタログシーン（全 15 シーン × Light / Dark）
 
@@ -302,6 +303,7 @@ Xcode 本体なし（Command Line Tools のみ）で、アプリを起動せず�
 
 ### 7.2 運用・品質制約
 
-- 実音声ファイルは使用せず、コード生成の合成スペクトルデータとモック状態のみで決定的に描画します。
+- 実音声ファイルは使用せず、コード生成の合成スペクトルデータとロケール対応のモック状態（モックデバイス名や `Settings` ウィンドウタイトルを含む）のみで決定的に描画します。
+- `--locale en`（既定）および `--locale ja` の双方で 15 シーン × Light / Dark の 30 PNG と比較用 HTML インデックスを生成でき、日英それぞれの表示崩れ・テキスト折り返しを確認できます。
 - 生成タスクは環境変数で通常の `mise run test` / `mise run coverage` から分離し（`.enabled(if:)`）、生成画像・ローカル HTML インデックスは一時ディレクトリまたは `.gitignore` 対象へ出力してリポジトリへコミットしません。
-- `README.md` 用スクリーンショット（`mise run generate:screenshots`）とは目的・出力先を分離します。
+- `README.md` / `README.en.md` 用スクリーンショット（`mise run generate:screenshots`、`docs/images/ja/`・`docs/images/en/` に各 4 枚、計 8 枚の Retina PNG を一括生成）とは目的・出力先を分離します。

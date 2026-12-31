@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # MISE description="Generate exhaustive UI visual catalog (15 scenes x Light/Dark PNGs + comparison HTML)"
 # USAGE flag "--output-dir <dir>" help="Destination directory for visual catalog assets (default: build/ui-catalog)"
+# USAGE flag "--locale <locale>" help="UI language to render" default="en" { choices "en" "ja" }
 """Generate deterministic offscreen UI visual catalog PNGs and a comparison HTML index."""
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ from typing import TYPE_CHECKING
 
 from _lib.repo import resolve_repo_root
 from _lib.swift_test_runner import build_swift_test_command, find_swiftc
-from _lib.usage_env import usage_path
+from _lib.usage_env import usage_path, usage_str
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
@@ -78,7 +79,7 @@ CATALOG_SCENES: tuple[CatalogSceneSpec, ...] = (
     ),
     CatalogSceneSpec(
         scene_id="file-playing-speed",
-        title="File Playing (Speed & Pitch)",
+        title="File Playing (Speed & Key)",
         description="File playback active at 0.75x speed with A-B loop range.",
     ),
     CatalogSceneSpec(
@@ -109,6 +110,8 @@ CATALOG_SCENES: tuple[CatalogSceneSpec, ...] = (
 )
 
 APPEARANCES: tuple[str, ...] = ("light", "dark")
+SUPPORTED_LOCALES: tuple[str, ...] = ("en", "ja")
+DEFAULT_LOCALE = "en"
 
 
 def expected_png_filenames() -> tuple[str, ...]:
@@ -117,6 +120,15 @@ def expected_png_filenames() -> tuple[str, ...]:
 
 def output_dir_from_env(default_output_dir: Path, environ: Mapping[str, str] | None = None) -> Path:
     return usage_path("output_dir", default=default_output_dir, environ=environ) or default_output_dir
+
+
+def locale_from_env(environ: Mapping[str, str] | None = None) -> str:
+    raw = usage_str("locale", default=DEFAULT_LOCALE, environ=environ).strip().lower()
+    locale = raw or DEFAULT_LOCALE
+    if locale not in SUPPORTED_LOCALES:
+        supported = ", ".join(SUPPORTED_LOCALES)
+        raise ValueError(f"Invalid --locale '{raw}'. Expected one of: {supported}")
+    return locale
 
 
 def verify_generated_files(output_dir: Path) -> list[tuple[Path, int]]:
@@ -132,7 +144,8 @@ def verify_generated_files(output_dir: Path) -> list[tuple[Path, int]]:
     return results
 
 
-def render_html_index(scenes: Sequence[CatalogSceneSpec]) -> str:
+def render_html_index(scenes: Sequence[CatalogSceneSpec], *, locale: str = DEFAULT_LOCALE) -> str:
+    escaped_locale = html.escape(locale)
     nav_items = "\n".join(
         f'      <a href="#{html.escape(scene.scene_id)}">{index}. {html.escape(scene.scene_id)}</a>'
         for index, scene in enumerate(scenes, start=1)
@@ -174,11 +187,11 @@ def render_html_index(scenes: Sequence[CatalogSceneSpec]) -> str:
     body_sections = "\n".join(sections)
     return f"""\
 <!DOCTYPE html>
-<html lang="en">
+<html lang="{escaped_locale}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Phaslit UI Visual Catalog</title>
+  <title>Phaslit UI Visual Catalog ({escaped_locale})</title>
   <style>
     :root {{
       color-scheme: light dark;
@@ -295,7 +308,7 @@ def render_html_index(scenes: Sequence[CatalogSceneSpec]) -> str:
 </head>
 <body>
   <header class="page-header">
-    <h1>Phaslit UI Visual Catalog ({len(scenes)} scenes &times; Light / Dark)</h1>
+    <h1>Phaslit UI Visual Catalog ({len(scenes)} scenes &times; Light / Dark, locale: {escaped_locale})</h1>
     <p>Deterministic offscreen SwiftUI renders generated without launching the app or real audio files.</p>
     <nav class="toc" aria-label="Catalog scenes">
 {nav_items}
@@ -333,9 +346,14 @@ def render_html_index(scenes: Sequence[CatalogSceneSpec]) -> str:
 """
 
 
-def write_html_index(output_dir: Path, scenes: Sequence[CatalogSceneSpec] = CATALOG_SCENES) -> Path:
+def write_html_index(
+    output_dir: Path,
+    scenes: Sequence[CatalogSceneSpec] = CATALOG_SCENES,
+    *,
+    locale: str = DEFAULT_LOCALE,
+) -> Path:
     index_path = output_dir / "index.html"
-    index_path.write_text(render_html_index(scenes), encoding="utf-8")
+    index_path.write_text(render_html_index(scenes, locale=locale), encoding="utf-8")
     return index_path
 
 
@@ -346,12 +364,19 @@ def main(
     runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
 ) -> int:
     resolved_root = resolve_repo_root(Path(__file__)) if root_dir is None else root_dir
+    try:
+        locale = locale_from_env(environ)
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
     output_dir = output_dir_from_env(resolved_root / "build" / "ui-catalog", environ)
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    print(f"==> Generating UI visual catalog into {output_dir}...")
+    print(f"==> Generating UI visual catalog (locale={locale}) into {output_dir}...")
     env = dict(os.environ if environ is None else environ)
     env["PHASLIT_UI_CATALOG_OUTPUT_DIR"] = str(output_dir)
+    env["PHASLIT_UI_CATALOG_LOCALE"] = locale
 
     cmd = build_swift_test_command(
         resolved_root,
@@ -368,8 +393,8 @@ def main(
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 
-    index_path = write_html_index(output_dir)
-    print(f"==> Generated {len(generated)} PNG files and HTML index:")
+    index_path = write_html_index(output_dir, locale=locale)
+    print(f"==> Generated {len(generated)} PNG files (locale={locale}) and HTML index:")
     print(f"  - {index_path}")
     return 0
 

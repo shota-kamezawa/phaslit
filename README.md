@@ -20,9 +20,9 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/phaslit-main-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="docs/images/phaslit-main-light.png">
-    <img alt="Phaslit メインウィンドウ" src="docs/images/phaslit-main-light.png" width="860">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/ja/phaslit-main-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/ja/phaslit-main-light.png">
+    <img alt="Phaslit メインウィンドウ" src="docs/images/ja/phaslit-main-light.png" width="860">
   </picture>
 </p>
 
@@ -42,9 +42,9 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/phaslit-file-playback-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="docs/images/phaslit-file-playback-light.png">
-    <img alt="Phaslit ファイル再生モード" src="docs/images/phaslit-file-playback-light.png" width="860">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/ja/phaslit-file-playback-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/ja/phaslit-file-playback-light.png">
+    <img alt="Phaslit ファイル再生モード" src="docs/images/ja/phaslit-file-playback-light.png" width="860">
   </picture>
 </p>
 

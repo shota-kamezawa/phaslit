@@ -44,6 +44,8 @@ C_FAMILY_EXTENSIONS: frozenset[str] = frozenset({".c", ".h", ".m", ".mm"})
 README_JA_REL_PATH = "README.md"
 README_EN_REL_PATH = "README.en.md"
 README_PAIR_PATHS: frozenset[str] = frozenset({README_JA_REL_PATH, README_EN_REL_PATH})
+README_LOCALIZED_IMAGES_PREFIX = "docs/images/"
+_README_LOCALIZED_IMAGE_PLACEHOLDER = "docs/images/<locale>/"
 
 STRINGS_BASE_LOCALE = "en"
 STRINGS_BUNDLE_SPECS: tuple[tuple[str, str], ...] = (
@@ -747,7 +749,17 @@ def _parse_html_attrs(attrs_raw: str) -> list[tuple[str, str]]:
     return attrs
 
 
-def _normalize_html_tag_line(line: str) -> tuple[tuple[object, ...], ...] | None:
+def _normalize_readme_link_target(target: str, locale: str | None) -> str:
+    """Normalize `docs/images/<locale>/<filename>` for the matching README locale while preserving all other paths."""
+    if locale is None:
+        return target
+    prefix = f"{README_LOCALIZED_IMAGES_PREFIX}{locale}/"
+    if target.startswith(prefix) and len(target) > len(prefix):
+        return _README_LOCALIZED_IMAGE_PLACEHOLDER + target[len(prefix) :]
+    return target
+
+
+def _normalize_html_tag_line(line: str, *, locale: str | None = None) -> tuple[tuple[object, ...], ...] | None:
     stripped = line.strip()
     if not (stripped.startswith("<") and stripped.endswith(">")):
         return None
@@ -756,14 +768,19 @@ def _normalize_html_tag_line(line: str) -> tuple[tuple[object, ...], ...] | None
         closing, tag_name, attrs_raw, self_closing = match.groups()
         kept_attrs = tuple(
             sorted(
-                (name, value) for name, value in _parse_html_attrs(attrs_raw) if name not in _HTML_TRANSLATABLE_ATTRS
+                (
+                    name,
+                    _normalize_readme_link_target(value.strip(), locale) if name in _HTML_LINK_ATTRS else value,
+                )
+                for name, value in _parse_html_attrs(attrs_raw)
+                if name not in _HTML_TRANSLATABLE_ATTRS
             )
         )
         tags.append((closing, tag_name.lower(), self_closing, kept_attrs))
     return tuple(tags) if tags else None
 
 
-def _line_structure_signature(line: str) -> tuple[object, ...]:
+def _line_structure_signature(line: str, *, locale: str | None = None) -> tuple[object, ...]:
     if not line.strip():
         return ("blank",)
     alert_match = _ALERT_PATTERN.match(line)
@@ -789,19 +806,22 @@ def _line_structure_signature(line: str) -> tuple[object, ...]:
         if cells and all(_TABLE_SEP_CELL_PATTERN.match(cell) for cell in cells):
             return ("table-sep", len(cells))
         return ("table-row", len(cells))
-    html_tags = _normalize_html_tag_line(line)
+    html_tags = _normalize_html_tag_line(line, locale=locale)
     if html_tags is not None:
         return ("html", _leading_indent(line), html_tags)
     return ("text", _leading_indent(line))
 
 
-def _extract_line_link_targets(line: str) -> list[str]:
+def _extract_line_link_targets(line: str, *, locale: str | None = None) -> list[str]:
     without_backticks = strip_backtick_spans(line)
-    targets = [match.group(1).strip() for match in _MD_LINK_PATTERN.finditer(without_backticks)]
+    targets = [
+        _normalize_readme_link_target(match.group(1).strip(), locale)
+        for match in _MD_LINK_PATTERN.finditer(without_backticks)
+    ]
     for tag_match in _HTML_TAG_PATTERN.finditer(without_backticks):
         for name, value in _parse_html_attrs(tag_match.group(3)):
             if name in _HTML_LINK_ATTRS:
-                targets.append(value.strip())
+                targets.append(_normalize_readme_link_target(value.strip(), locale))
     return sorted(targets)
 
 
@@ -850,8 +870,8 @@ def check_readme_pair(
                         break
                 continue
 
-            ja_sig = _line_structure_signature(ja_line)
-            en_sig = _line_structure_signature(en_line)
+            ja_sig = _line_structure_signature(ja_line, locale="ja")
+            en_sig = _line_structure_signature(en_line, locale="en")
             if ja_sig != en_sig:
                 violations.append(
                     LanguageViolation(
@@ -865,8 +885,8 @@ def check_readme_pair(
                     break
                 continue
 
-            ja_links = _extract_line_link_targets(ja_line)
-            en_links = _extract_line_link_targets(en_line)
+            ja_links = _extract_line_link_targets(ja_line, locale="ja")
+            en_links = _extract_line_link_targets(en_line, locale="en")
             if ja_links != en_links:
                 violations.append(
                     LanguageViolation(
@@ -908,6 +928,70 @@ def check_readme_pair(
     return violations
 
 
+def _collect_visible_relative_files(base_dir: Path) -> set[str]:
+    if not base_dir.is_dir():
+        return set()
+    return {
+        path.relative_to(base_dir).as_posix()
+        for path in base_dir.rglob("*")
+        if path.is_file() and not any(part.startswith(".") for part in path.relative_to(base_dir).parts)
+    }
+
+
+def _check_localized_readme_images_in_repo(
+    root_dir: Path,
+    ja_source: str,
+    en_source: str,
+    ja_path: str = README_JA_REL_PATH,
+    en_path: str = README_EN_REL_PATH,
+) -> list[LanguageViolation]:
+    """Verify referenced localized README images exist on disk and ja/en directories stay paired."""
+    violations: list[LanguageViolation] = []
+    for rel_path, source, locale in ((ja_path, ja_source, "ja"), (en_path, en_source, "en")):
+        prefix = f"{README_LOCALIZED_IMAGES_PREFIX}{locale}/"
+        active_fence: tuple[str, int] | None = None
+        for line_no, line in enumerate(source.splitlines(), start=1):
+            state, active_fence, _ = _match_fence(line, active_fence)
+            if state != "outside":
+                continue
+            violations.extend(
+                LanguageViolation(
+                    path=rel_path,
+                    line=line_no,
+                    rule="readme-missing-image",
+                    message=f"Referenced localized image not found: {target}",
+                )
+                for target in _extract_line_link_targets(line, locale=None)
+                if target.startswith(prefix) and len(target) > len(prefix) and not (root_dir / target).is_file()
+            )
+
+    ja_dir = root_dir / README_LOCALIZED_IMAGES_PREFIX / "ja"
+    en_dir = root_dir / README_LOCALIZED_IMAGES_PREFIX / "en"
+    if ja_dir.is_dir() or en_dir.is_dir():
+        ja_files = _collect_visible_relative_files(ja_dir)
+        en_files = _collect_visible_relative_files(en_dir)
+        violations.extend(
+            LanguageViolation(
+                path=f"{README_LOCALIZED_IMAGES_PREFIX}en/{rel}",
+                line=1,
+                rule="readme-image-pair",
+                message=f"Missing English counterpart for {README_LOCALIZED_IMAGES_PREFIX}ja/{rel}",
+            )
+            for rel in sorted(ja_files - en_files)
+        )
+        violations.extend(
+            LanguageViolation(
+                path=f"{README_LOCALIZED_IMAGES_PREFIX}ja/{rel}",
+                line=1,
+                rule="readme-image-pair",
+                message=f"Missing Japanese counterpart for {README_LOCALIZED_IMAGES_PREFIX}en/{rel}",
+            )
+            for rel in sorted(en_files - ja_files)
+        )
+
+    return violations
+
+
 def check_readme_pair_in_repo(root_dir: Path) -> list[LanguageViolation]:
     """Validate README.md and README.en.md under the repository root."""
     ja_file = root_dir / README_JA_REL_PATH
@@ -933,7 +1017,12 @@ def check_readme_pair_in_repo(root_dir: Path) -> list[LanguageViolation]:
         )
     if missing:
         return missing
-    return check_readme_pair(ja_file.read_text(encoding="utf-8"), en_file.read_text(encoding="utf-8"))
+    ja_source = ja_file.read_text(encoding="utf-8")
+    en_source = en_file.read_text(encoding="utf-8")
+    return [
+        *check_readme_pair(ja_source, en_source),
+        *_check_localized_readme_images_in_repo(root_dir, ja_source, en_source),
+    ]
 
 
 def should_check_readme_pair(root_dir: Path, requested_paths: Sequence[str]) -> bool:

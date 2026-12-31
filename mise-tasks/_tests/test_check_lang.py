@@ -464,6 +464,137 @@ class ReadmeParityPolicyTests(unittest.TestCase):
         violations = lang.check_readme_pair(ja, en)
         self.assertEqual([(v.rule, v.line) for v in violations], [("readme-links", 1)])
 
+    def test_localized_image_paths_require_matching_filenames_and_locale_dirs(self) -> None:
+        # Matching ja/ <-> en/ screenshot pairs (HTML and Markdown) plus shared docs/images/ icons pass.
+        ja_ok = "\n".join(
+            [
+                '<source media="(prefers-color-scheme: dark)" srcset="docs/images/phaslit-app-icon-dark.png">',
+                '<source media="(prefers-color-scheme: dark)" srcset="docs/images/ja/phaslit-main-dark.png">',
+                '<img alt="メイン画面" src="docs/images/ja/phaslit-main-light.png" width="860">',
+                "![ファイル再生](docs/images/ja/phaslit-file-playback-light.png)",
+            ]
+        )
+        en_ok = "\n".join(
+            [
+                '<source media="(prefers-color-scheme: dark)" srcset="docs/images/phaslit-app-icon-dark.png">',
+                '<source media="(prefers-color-scheme: dark)" srcset="docs/images/en/phaslit-main-dark.png">',
+                '<img alt="Main window" src="docs/images/en/phaslit-main-light.png" width="860">',
+                "![File playback](docs/images/en/phaslit-file-playback-light.png)",
+            ]
+        )
+        self.assertEqual(lang.check_readme_pair(ja_ok, en_ok), [])
+
+        mismatch_cases = [
+            (
+                "different_filename_html",
+                '<img alt="画面" src="docs/images/ja/phaslit-main-light.png" width="860">',
+                '<img alt="Main" src="docs/images/en/phaslit-file-playback-light.png" width="860">',
+                "readme-structure",
+            ),
+            (
+                "different_filename_md",
+                "![画面](docs/images/ja/phaslit-main-light.png)",
+                "![Main](docs/images/en/phaslit-file-playback-light.png)",
+                "readme-links",
+            ),
+            (
+                "swapped_locale_dirs",
+                '<source srcset="docs/images/en/phaslit-main-dark.png">',
+                '<source srcset="docs/images/ja/phaslit-main-dark.png">',
+                "readme-structure",
+            ),
+            (
+                "same_ja_dir_in_both",
+                '<source srcset="docs/images/ja/phaslit-main-dark.png">',
+                '<source srcset="docs/images/ja/phaslit-main-dark.png">',
+                "readme-structure",
+            ),
+            (
+                "same_en_dir_in_both",
+                '<source srcset="docs/images/en/phaslit-main-dark.png">',
+                '<source srcset="docs/images/en/phaslit-main-dark.png">',
+                "readme-structure",
+            ),
+            (
+                "missing_en_subdir",
+                "![画面](docs/images/ja/phaslit-main-light.png)",
+                "![Main](docs/images/phaslit-main-light.png)",
+                "readme-links",
+            ),
+        ]
+        for label, ja, en, expected_rule in mismatch_cases:
+            with self.subTest(case=label):
+                violations = lang.check_readme_pair(ja, en)
+                self.assertIn(expected_rule, [v.rule for v in violations], msg=str(violations))
+
+    def test_readme_pair_in_repo_verifies_localized_image_existence_and_dir_parity(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ja_dir = root / "docs" / "images" / "ja"
+            en_dir = root / "docs" / "images" / "en"
+            ja_dir.mkdir(parents=True)
+            en_dir.mkdir(parents=True)
+            (ja_dir / "main.png").write_bytes(b"PNG")
+            (en_dir / "main.png").write_bytes(b"PNG")
+            (ja_dir / ".DS_Store").write_bytes(b"ignored")
+
+            ja_readme = "\n".join(
+                [
+                    "![画面](docs/images/ja/main.png)",
+                    "```md",
+                    "![例](docs/images/ja/example.png)",
+                    "```",
+                ]
+            )
+            en_readme = "\n".join(
+                [
+                    "![Main](docs/images/en/main.png)",
+                    "```md",
+                    "![Example](docs/images/en/example.png)",
+                    "```",
+                ]
+            )
+            (root / "README.md").write_text(ja_readme, encoding="utf-8")
+            (root / "README.en.md").write_text(en_readme, encoding="utf-8")
+            self.assertEqual(lang.check_readme_pair_in_repo(root), [])
+
+            # Missing referenced localized image in either README reports readme-missing-image.
+            (ja_dir / "main.png").unlink()
+            (en_dir / "main.png").unlink()
+            missing_violations = lang.check_readme_pair_in_repo(root)
+            self.assertEqual(
+                [(v.path, v.line, v.rule) for v in missing_violations],
+                [
+                    ("README.md", 1, "readme-missing-image"),
+                    ("README.en.md", 1, "readme-missing-image"),
+                ],
+            )
+
+            # Extra unpaired files in ja/ or en/ report readme-image-pair.
+            (ja_dir / "main.png").write_bytes(b"PNG")
+            (en_dir / "main.png").write_bytes(b"PNG")
+            (ja_dir / "only-ja.png").write_bytes(b"PNG")
+            (en_dir / "only-en.png").write_bytes(b"PNG")
+            pair_violations = lang.check_readme_pair_in_repo(root)
+            self.assertEqual(
+                [(v.path, v.rule) for v in pair_violations],
+                [
+                    ("docs/images/en/only-ja.png", "readme-image-pair"),
+                    ("docs/images/ja/only-en.png", "readme-image-pair"),
+                ],
+            )
+
+            # Missing en/ directory completely while ja/ exists reports readme-image-pair.
+            for child in en_dir.iterdir():
+                child.unlink()
+            en_dir.rmdir()
+            (ja_dir / "only-ja.png").unlink()
+            missing_en_dir_violations = lang.check_readme_pair_in_repo(root)
+            self.assertIn(
+                ("docs/images/en/main.png", "readme-image-pair"),
+                [(v.path, v.rule) for v in missing_en_dir_violations],
+            )
+
     def test_residual_japanese_in_english_readme_is_detected(self) -> None:
         ja = "\n".join(
             [

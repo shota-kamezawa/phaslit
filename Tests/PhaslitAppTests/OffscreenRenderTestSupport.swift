@@ -6,6 +6,7 @@ import PhaslitDSP
 import PhaslitFilePlayback
 import PhaslitInputMonitor
 import PhaslitLiveCapture
+import PhaslitLocalization
 import SwiftUI
 import Testing
 
@@ -46,6 +47,7 @@ final class OffscreenRenderHost {
             .frame(width: size.width, height: size.height)
             .environment(\.colorScheme, appearanceName == .darkAqua ? .dark : .light)
             .environment(\.controlActiveState, .active)
+            .environment(\.locale, PhaslitL10n.currentLocale)
         )
 
         let hostingView = NSHostingView(rootView: wrappedView)
@@ -150,15 +152,21 @@ enum OffscreenTestFixtures {
         ),
     ]
 
-    static let builtInSpeakers = AudioOutputDevice(
-        id: 10,
-        uid: "demo-builtin-speakers",
-        name: "MacBook Pro スピーカー",
-        outputChannelCount: 2,
-        sampleRate: 48_000,
-        transportType: .builtIn,
-        isDefault: true
-    )
+    static func builtInSpeakers(for language: PhaslitLanguage) -> AudioOutputDevice {
+        AudioOutputDevice(
+            id: 10,
+            uid: "demo-builtin-speakers",
+            name: language == .ja ? "MacBook Pro スピーカー" : "MacBook Pro Speakers",
+            outputChannelCount: 2,
+            sampleRate: 48_000,
+            transportType: .builtIn,
+            isDefault: true
+        )
+    }
+
+    static var builtInSpeakers: AudioOutputDevice {
+        builtInSpeakers(for: PhaslitL10n.currentLanguage)
+    }
 
     static let studioHeadphones = AudioOutputDevice(
         id: 11,
@@ -170,15 +178,21 @@ enum OffscreenTestFixtures {
         isDefault: false
     )
 
-    static let builtInMic = AudioInputDevice(
-        id: 100,
-        uid: "demo-builtin-mic",
-        name: "MacBook Pro マイク",
-        inputChannelCount: 1,
-        sampleRate: 48_000,
-        transportType: .builtIn,
-        isDefault: true
-    )
+    static func builtInMic(for language: PhaslitLanguage) -> AudioInputDevice {
+        AudioInputDevice(
+            id: 100,
+            uid: "demo-builtin-mic",
+            name: language == .ja ? "MacBook Pro マイク" : "MacBook Pro Microphone",
+            inputChannelCount: 1,
+            sampleRate: 48_000,
+            transportType: .builtIn,
+            isDefault: true
+        )
+    }
+
+    static var builtInMic: AudioInputDevice {
+        builtInMic(for: PhaslitL10n.currentLanguage)
+    }
 
     static let usbInterfaceInput = AudioInputDevice(
         id: 101,

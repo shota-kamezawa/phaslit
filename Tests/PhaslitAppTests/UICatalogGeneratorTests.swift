@@ -6,6 +6,7 @@ import PhaslitDSP
 import PhaslitFilePlayback
 import PhaslitInputMonitor
 import PhaslitLiveCapture
+import PhaslitLocalization
 import SwiftUI
 import Testing
 
@@ -15,6 +16,7 @@ import Testing
 @MainActor
 struct UICatalogGeneratorTests {
     nonisolated private static let outputDirectoryEnvKey = "PHASLIT_UI_CATALOG_OUTPUT_DIR"
+    nonisolated private static let localeEnvKey = "PHASLIT_UI_CATALOG_LOCALE"
 
     private static let defaultMainWindowSize = CGSize(
         width: MainWindowLayoutMetrics.defaultWidth,
@@ -76,6 +78,20 @@ struct UICatalogGeneratorTests {
         return value != nil && !(value?.isEmpty ?? true)
     }
 
+    private static func resolveCatalogLanguage() throws -> PhaslitLanguage {
+        let rawLocale = ProcessInfo.processInfo.environment[localeEnvKey]?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        guard let rawLocale, !rawLocale.isEmpty else {
+            return .en
+        }
+        let supported = PhaslitLanguage.allCases.map(\.rawValue).joined(separator: ", ")
+        return try #require(
+            PhaslitLanguage(rawValue: rawLocale),
+            "Unsupported \(localeEnvKey)='\(rawLocale)'. Expected one of: \(supported)"
+        )
+    }
+
     @Test(
         "Renders deterministic offscreen UI catalog PNGs across all 15 scenes in Light and Dark",
         .enabled(if: Self.isCatalogGenerationEnabled)
@@ -86,22 +102,25 @@ struct UICatalogGeneratorTests {
                 .trimmingCharacters(in: .whitespacesAndNewlines),
             "\(Self.outputDirectoryEnvKey) must be set when UI catalog generation is enabled"
         )
+        let language = try Self.resolveCatalogLanguage()
         let outputDirectoryURL = URL(fileURLWithPath: rawOutputDirPath, isDirectory: true)
         try FileManager.default.createDirectory(at: outputDirectoryURL, withIntermediateDirectories: true)
 
-        for scene in CatalogSceneID.allCases {
-            for appearance in CatalogAppearance.allCases {
-                let fileName = "\(scene.rawValue)-\(appearance.rawValue).png"
-                let pngData = try await renderCatalogScene(scene, appearance: appearance)
-                OffscreenTestFixtures.assertValidPNG(
-                    pngData,
-                    expectedSize: scene.renderSize,
-                    minimumDistinctColors: 8,
-                    sceneName: fileName
-                )
+        try await PhaslitL10n.withLanguage(language) {
+            for scene in CatalogSceneID.allCases {
+                for appearance in CatalogAppearance.allCases {
+                    let fileName = "\(scene.rawValue)-\(appearance.rawValue).png"
+                    let pngData = try await renderCatalogScene(scene, appearance: appearance, language: language)
+                    OffscreenTestFixtures.assertValidPNG(
+                        pngData,
+                        expectedSize: scene.renderSize,
+                        minimumDistinctColors: 8,
+                        sceneName: "\(language.rawValue)/\(fileName)"
+                    )
 
-                let destination = outputDirectoryURL.appendingPathComponent(fileName)
-                try pngData.write(to: destination, options: .atomic)
+                    let destination = outputDirectoryURL.appendingPathComponent(fileName)
+                    try pngData.write(to: destination, options: .atomic)
+                }
             }
         }
     }
@@ -110,24 +129,36 @@ struct UICatalogGeneratorTests {
 
     private func renderCatalogScene(
         _ scene: CatalogSceneID,
-        appearance: CatalogAppearance
+        appearance: CatalogAppearance,
+        language: PhaslitLanguage
     ) async throws -> Data {
         switch scene {
         case .settingsGeneral:
-            return try renderSettingsScene(tab: .general, size: scene.renderSize, appearance: appearance)
+            return try renderSettingsScene(
+                tab: .general,
+                size: scene.renderSize,
+                appearance: appearance,
+                language: language
+            )
         case .settingsAudio:
-            return try renderSettingsScene(tab: .audio, size: scene.renderSize, appearance: appearance)
+            return try renderSettingsScene(
+                tab: .audio,
+                size: scene.renderSize,
+                appearance: appearance,
+                language: language
+            )
         default:
-            return try await renderMainWindowScene(scene, appearance: appearance)
+            return try await renderMainWindowScene(scene, appearance: appearance, language: language)
         }
     }
 
     private func renderSettingsScene(
         tab: SettingsTab,
         size: CGSize,
-        appearance: CatalogAppearance
+        appearance: CatalogAppearance,
+        language: PhaslitLanguage
     ) throws -> Data {
-        let builtInSpeakers = OffscreenTestFixtures.builtInSpeakers
+        let builtInSpeakers = OffscreenTestFixtures.builtInSpeakers(for: language)
         let studioHeadphones = OffscreenTestFixtures.studioHeadphones
         let outputCatalog = OffscreenMockOutputDeviceCatalog(
             devices: [builtInSpeakers, studioHeadphones],
@@ -152,7 +183,7 @@ struct UICatalogGeneratorTests {
 
         let uiState = SettingsUIState(selectedTab: tab)
         let rootView = SettingsView(viewModel: viewModel, uiState: uiState)
-        let windowTitle = "Phaslit 設定 — \(tab.label)"
+        let windowTitle = language == .ja ? "Phaslit 設定 — \(tab.label)" : "Phaslit Settings — \(tab.label)"
 
         let host = OffscreenRenderHost(
             rootView: rootView,
@@ -167,7 +198,8 @@ struct UICatalogGeneratorTests {
 
     private func renderMainWindowScene(
         _ scene: CatalogSceneID,
-        appearance: CatalogAppearance
+        appearance: CatalogAppearance,
+        language: PhaslitLanguage
     ) async throws -> Data {
         let buffer = SpatialSpectrumBuffer()
         let store = SpatialParameterStore()
@@ -178,8 +210,9 @@ struct UICatalogGeneratorTests {
         let liveBackend = OffscreenMockLiveBackend()
         let fileBackend = OffscreenMockFileBackend()
 
-        let builtInSpeakers = OffscreenTestFixtures.builtInSpeakers
+        let builtInSpeakers = OffscreenTestFixtures.builtInSpeakers(for: language)
         let studioHeadphones = OffscreenTestFixtures.studioHeadphones
+        let builtInMic = OffscreenTestFixtures.builtInMic(for: language)
         let outputCatalog = OffscreenMockOutputDeviceCatalog(
             devices: [builtInSpeakers, studioHeadphones],
             defaultDevice: builtInSpeakers
@@ -194,8 +227,8 @@ struct UICatalogGeneratorTests {
             ),
             permissionChecker: OffscreenMockMicPermissionChecker(status: .authorized),
             deviceCatalog: OffscreenMockInputDeviceCatalog(
-                devices: [OffscreenTestFixtures.builtInMic, OffscreenTestFixtures.usbInterfaceInput],
-                defaultDevice: OffscreenTestFixtures.builtInMic
+                devices: [builtInMic, OffscreenTestFixtures.usbInterfaceInput],
+                defaultDevice: builtInMic
             ),
             reconfigurationDebounceInterval: 0,
             reconfigurationRetryDelay: 0
@@ -225,7 +258,7 @@ struct UICatalogGeneratorTests {
             noticeOverlayState: FloatingNoticeOverlayUIState(announcementPoster: { _, _ in })
         )
         inputMonitor.refreshInputDevices()
-        await configureViewModel(viewModel, uiState: uiState, for: scene)
+        await configureViewModel(viewModel, uiState: uiState, for: scene, language: language)
 
         let rootView = ContentView(viewModel: viewModel, uiState: uiState)
 
@@ -280,8 +313,10 @@ struct UICatalogGeneratorTests {
     private func configureViewModel(
         _ viewModel: PhaslitViewModel,
         uiState: MainWindowUIState,
-        for scene: CatalogSceneID
+        for scene: CatalogSceneID,
+        language: PhaslitLanguage
     ) async {
+        let builtInSpeakers = OffscreenTestFixtures.builtInSpeakers(for: language)
         viewModel.refreshProcesses()
         viewModel.visualizationMode = .map2D
         viewModel.isMenuBarResidentEnabled = true
@@ -332,7 +367,7 @@ struct UICatalogGeneratorTests {
             viewModel.selectOutputDevice(.device(uid: OffscreenTestFixtures.studioHeadphones.uid))
             viewModel.handleOutputDeviceFallback(
                 unavailableDeviceUID: OffscreenTestFixtures.studioHeadphones.uid,
-                fallbackDevice: OffscreenTestFixtures.builtInSpeakers
+                fallbackDevice: builtInSpeakers
             )
 
         case .liveErrorOverlay:
@@ -341,7 +376,7 @@ struct UICatalogGeneratorTests {
             viewModel.selectOutputDevice(.device(uid: OffscreenTestFixtures.studioHeadphones.uid))
             viewModel.handleOutputDeviceFallback(
                 unavailableDeviceUID: OffscreenTestFixtures.studioHeadphones.uid,
-                fallbackDevice: OffscreenTestFixtures.builtInSpeakers
+                fallbackDevice: builtInSpeakers
             )
             await viewModel.inputMonitor.startMonitoringAsync()
             #expect(viewModel.statusNotice != nil)
