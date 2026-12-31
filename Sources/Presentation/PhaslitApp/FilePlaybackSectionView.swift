@@ -1,6 +1,7 @@
 import Observation
 import PhaslitApplication
 import PhaslitDSP
+import PhaslitLocalization
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -55,7 +56,7 @@ enum PlaybackSeekBarGeometry {
 }
 
 /// File playback transport dock: loaded file info, file picker, A-B visualized seek bar with
-/// return-to-start button, and equal-height sub-tabs (`速度・キー` / `A-B ループ`).
+/// return-to-start button, and equal-height sub-tabs (Speed & Key / A-B Loop).
 struct FilePlaybackSectionView: View {
     @Bindable var viewModel: PhaslitViewModel
     @Bindable var uiState: FilePlaybackUIState
@@ -77,18 +78,18 @@ struct FilePlaybackSectionView: View {
                     Button {
                         uiState.isImporterPresented = true
                     } label: {
-                        Label("ファイルを選択…", systemImage: "folder")
+                        Label(PhaslitL10n.string("filePlayback.selectFile"), systemImage: "folder")
                             .font(DesignTokens.Typography.caption)
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
-                    .help("音声ファイルを開く（⌘O）")
+                    .help(PhaslitL10n.string("filePlayback.selectFile.help"))
                 }
                 .frame(height: 30)
 
                 seekRow
 
-                Picker("ファイル操作タブ", selection: $uiState.selectedTab) {
+                Picker(PhaslitL10n.string("filePlayback.tabPickerLabel"), selection: $uiState.selectedTab) {
                     ForEach(FilePlaybackDockTab.allCases, id: \.self) { tab in
                         Text(tab.label).tag(tab)
                     }
@@ -129,10 +130,10 @@ struct FilePlaybackSectionView: View {
             }
         } else {
             VStack(alignment: .leading, spacing: 1) {
-                Text("音声ファイルをドロップ、または選択")
+                Text(PhaslitL10n.string("filePlayback.emptyPrompt.title"))
                     .font(DesignTokens.Typography.parameterLabel)
                     .lineLimit(1)
-                Text("WAV / MP3 / M4A / AIFF / FLAC 等")
+                Text(PhaslitL10n.string("filePlayback.emptyPrompt.formats"))
                     .font(DesignTokens.Typography.caption2)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -153,8 +154,8 @@ struct FilePlaybackSectionView: View {
             .buttonStyle(.bordered)
             .controlSize(.mini)
             .disabled(!viewModel.hasLoadedAudioFile)
-            .help("先頭へ戻る（A-B ループ有効時は A 点へ移動）")
-            .accessibilityLabel("先頭へ戻る")
+            .help(PhaslitL10n.string("filePlayback.returnToStart.help"))
+            .accessibilityLabel(PhaslitL10n.string("transport.returnToStart"))
 
             Text(PhaslitViewModel.formatPlaybackTime(viewModel.playbackCurrentTime))
                 .font(DesignTokens.Typography.numericCaption)
@@ -174,7 +175,7 @@ struct FilePlaybackSectionView: View {
                 onEndSeeking: { viewModel.endSeeking(at: $0) },
                 onStepSeek: { viewModel.seekFile(to: $0) }
             )
-            .help("ドラッグしてシーク（← / →: ±5 秒、⇧← / ⇧→: ±15 秒、⌥← / ⌥→: ±1 秒）")
+            .help(PhaslitL10n.string("filePlayback.seekBar.help"))
 
             Text(PhaslitViewModel.formatPlaybackTime(viewModel.playbackDuration))
                 .font(DesignTokens.Typography.numericCaption)
@@ -205,7 +206,7 @@ struct FilePlaybackSectionView: View {
     private var speedControlSection: some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: DesignTokens.Spacing.xs) {
-                Label("再生速度", systemImage: "gauge.with.needle")
+                Label(PhaslitL10n.string("filePlayback.speed.title"), systemImage: "gauge.with.needle")
                     .font(DesignTokens.Typography.caption.weight(.medium))
                     .foregroundStyle(.secondary)
                 Spacer(minLength: DesignTokens.Spacing.xxs)
@@ -217,7 +218,7 @@ struct FilePlaybackSectionView: View {
                 .buttonStyle(.bordered)
                 .controlSize(.mini)
                 .disabled(viewModel.playbackRate <= PhaslitViewModel.playbackSpeedMinRate + 1e-4)
-                .help("再生速度を 0.05x 下げる（⌘-）")
+                .help(PhaslitL10n.string("filePlayback.speed.decrease.help"))
 
                 Text(viewModel.formattedPlaybackRate)
                     .font(DesignTokens.Typography.numericCaption.weight(.medium))
@@ -231,7 +232,7 @@ struct FilePlaybackSectionView: View {
                 .buttonStyle(.bordered)
                 .controlSize(.mini)
                 .disabled(viewModel.playbackRate >= PhaslitViewModel.playbackSpeedMaxRate - 1e-4)
-                .help("再生速度を 0.05x 上げる（⌘=）")
+                .help(PhaslitL10n.string("filePlayback.speed.increase.help"))
 
                 Button("1.0x") {
                     viewModel.resetPlaybackRate()
@@ -239,7 +240,7 @@ struct FilePlaybackSectionView: View {
                 .buttonStyle(.bordered)
                 .controlSize(.mini)
                 .disabled(viewModel.isPlaybackRateDefault)
-                .help("再生速度を 1.00x にリセット（⌘0）")
+                .help(PhaslitL10n.string("filePlayback.speed.reset.help"))
             }
 
             HStack(spacing: DesignTokens.Spacing.xs) {
@@ -292,24 +293,24 @@ struct FilePlaybackSectionView: View {
 
         return VStack(alignment: .leading, spacing: DesignTokens.Spacing.sm) {
             HStack(spacing: DesignTokens.Spacing.xs) {
-                Label("A-B ループ", systemImage: "repeat")
+                Label(PhaslitL10n.string("filePlayback.loop.title"), systemImage: "repeat")
                     .font(DesignTokens.Typography.caption.weight(.medium))
                     .foregroundStyle(.secondary)
                 Spacer(minLength: DesignTokens.Spacing.xxs)
                 loopToggleButton
-                Button("クリア") {
+                Button(PhaslitL10n.string("common.clear")) {
                     viewModel.clearLoopPoints()
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.mini)
                 .disabled(!viewModel.hasAnyLoopPoint)
-                .help("A-B 点をクリア（⇧⌘L）")
+                .help(PhaslitL10n.string("filePlayback.loop.clear.help"))
             }
 
             loopEndpointRow(
-                title: "A を設定",
+                title: PhaslitL10n.string("filePlayback.loop.setA"),
                 point: viewModel.loopPointA,
-                shortcutHelp: "現在の再生位置を A 点に設定（⌘[ / I）",
+                shortcutHelp: PhaslitL10n.string("filePlayback.loop.setA.help"),
                 hasFile: hasFile,
                 onSet: { viewModel.setLoopPointA() },
                 onJump: { viewModel.jumpToLoopPointA() },
@@ -317,9 +318,9 @@ struct FilePlaybackSectionView: View {
             )
 
             loopEndpointRow(
-                title: "B を設定",
+                title: PhaslitL10n.string("filePlayback.loop.setB"),
                 point: viewModel.loopPointB,
-                shortcutHelp: "現在の再生位置を B 点に設定（⌘] / O）",
+                shortcutHelp: PhaslitL10n.string("filePlayback.loop.setB.help"),
                 hasFile: hasFile,
                 onSet: { viewModel.setLoopPointB() },
                 onJump: nil,
@@ -334,23 +335,23 @@ struct FilePlaybackSectionView: View {
             Button {
                 viewModel.toggleLoopEnabled()
             } label: {
-                Label("ループ ON", systemImage: "repeat")
+                Label(PhaslitL10n.string("filePlayback.loop.on"), systemImage: "repeat")
             }
             .buttonStyle(.borderedProminent)
             .tint(DesignTokens.Status.warning)
             .controlSize(.mini)
             .disabled(!viewModel.canToggleLoop)
-            .help("A-B ループをオフにする（⌘L / L）")
+            .help(PhaslitL10n.string("filePlayback.loop.disable.help"))
         } else {
             Button {
                 viewModel.toggleLoopEnabled()
             } label: {
-                Label("ループ OFF", systemImage: "repeat")
+                Label(PhaslitL10n.string("filePlayback.loop.off"), systemImage: "repeat")
             }
             .buttonStyle(.bordered)
             .controlSize(.mini)
             .disabled(!viewModel.canToggleLoop)
-            .help("A-B ループをオンにする（⌘L / L）")
+            .help(PhaslitL10n.string("filePlayback.loop.enable.help"))
         }
     }
 
@@ -380,7 +381,7 @@ struct FilePlaybackSectionView: View {
                     }
                     .buttonStyle(.plain)
                     .foregroundStyle(.primary)
-                    .help("クリックして A 点へ移動")
+                    .help(PhaslitL10n.string("filePlayback.loop.jumpToA.help"))
                 } else {
                     Text(PhaslitViewModel.formatPrecisePlaybackTime(point))
                         .font(DesignTokens.Typography.numericCaption)
@@ -400,7 +401,7 @@ struct FilePlaybackSectionView: View {
             .buttonStyle(.bordered)
             .controlSize(.mini)
             .disabled(!hasFile || point == nil)
-            .help("0.1 秒前に微調整")
+            .help(PhaslitL10n.string("filePlayback.loop.nudgeBack.help"))
 
             Button("+0.1s") {
                 onNudge(PhaslitViewModel.loopNudgeStep)
@@ -408,7 +409,7 @@ struct FilePlaybackSectionView: View {
             .buttonStyle(.bordered)
             .controlSize(.mini)
             .disabled(!hasFile || point == nil)
-            .help("0.1 秒後に微調整")
+            .help(PhaslitL10n.string("filePlayback.loop.nudgeForward.help"))
         }
     }
 }
@@ -537,7 +538,7 @@ private struct PlaybackSeekBarView: View {
         .frame(height: Self.barHeight)
         .opacity(isEnabled ? 1.0 : 0.5)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("再生位置")
+        .accessibilityLabel(PhaslitL10n.string("filePlayback.seekBar.accessibility"))
         .accessibilityValue(PhaslitViewModel.formatPlaybackTime(currentTime))
         .accessibilityAdjustableAction { direction in
             guard isEnabled, duration > 0 else {

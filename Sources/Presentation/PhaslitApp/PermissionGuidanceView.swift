@@ -1,3 +1,4 @@
+import PhaslitLocalization
 import SwiftUI
 
 /// Guided recovery card shown inside the live source dock slot when macOS System Audio Recording
@@ -14,9 +15,9 @@ struct PermissionGuidanceView: View {
                     .foregroundStyle(DesignTokens.Status.warning)
                     .font(.subheadline)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("システムオーディオ録音権限が必要です")
+                    Text(PhaslitL10n.string("permission.audio.title"))
                         .font(DesignTokens.Typography.sectionHeader)
-                    Text("macOS で音声をキャプチャするには、プライバシー設定で Phaslit を許可してください。")
+                    Text(PhaslitL10n.string("permission.audio.description"))
                         .font(DesignTokens.Typography.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
@@ -24,9 +25,9 @@ struct PermissionGuidanceView: View {
             }
 
             VStack(alignment: .leading, spacing: 3) {
-                Text("1. 「システム設定を開く」をクリック")
-                Text("2. 「プライバシーとセキュリティ」＞「画面収録とシステムオーディオ録音」を開く")
-                Text("3. 「Phaslit」をオンにして「再試行」（反映されない場合はアプリを再起動）")
+                Text(PhaslitL10n.string("permission.audio.step1"))
+                Text(PhaslitL10n.string("permission.audio.step2"))
+                Text(PhaslitL10n.string("permission.audio.step3"))
             }
             .font(DesignTokens.Typography.caption)
             .foregroundStyle(.primary)
@@ -47,21 +48,21 @@ struct PermissionGuidanceView: View {
                 Button {
                     onOpenSettings()
                 } label: {
-                    Label("システム設定を開く", systemImage: "gearshape")
+                    Label(PhaslitL10n.string("permission.openSystemSettings"), systemImage: "gearshape")
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(DesignTokens.Status.warning)
                 .controlSize(.small)
-                .accessibilityLabel("システム設定のシステムオーディオ録音権限を開く")
+                .accessibilityLabel(PhaslitL10n.string("permission.audio.openSettings.accessibility"))
 
                 Button {
                     onRetry()
                 } label: {
-                    Label("再試行", systemImage: "arrow.clockwise")
+                    Label(PhaslitL10n.string("common.retry"), systemImage: "arrow.clockwise")
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-                .accessibilityLabel("システムオーディオ録音権限を再試行")
+                .accessibilityLabel(PhaslitL10n.string("permission.audio.retry.accessibility"))
             }
             .padding(.leading, 22)
         }

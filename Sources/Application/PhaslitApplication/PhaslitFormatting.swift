@@ -3,6 +3,7 @@ import PhaslitCoreAudioHAL
 import PhaslitDSP
 import PhaslitFilePlayback
 import PhaslitLiveCapture
+import PhaslitLocalization
 
 /// Stateless formatting and logarithmic frequency slider conversion helpers shared across UI and ViewModels.
 package enum PhaslitFormatting {
@@ -52,21 +53,31 @@ package enum PhaslitFormatting {
     }
 
     package static func formatPitchTranspose(semitones: Int) -> String {
-        "\(formatPitchTransposeValue(semitones: semitones)) 半音"
+        PhaslitL10n.format("transpose.value.compact", formatPitchTransposeValue(semitones: semitones))
     }
 
     package static func formatPitchTranspose(_ transpose: PitchTranspose) -> String {
         formatPitchTranspose(semitones: transpose.semitones)
     }
 
+    package static func formatPitchTransposeLong(semitones: Int) -> String {
+        let clamped = PitchTranspose.clamped(semitones)
+        let key = abs(clamped) == 1 ? "transpose.value.singular" : "transpose.value.plural"
+        return PhaslitL10n.format(key, formatPitchTransposeValue(semitones: clamped))
+    }
+
+    package static func formatPitchTransposeLong(_ transpose: PitchTranspose) -> String {
+        formatPitchTransposeLong(semitones: transpose.semitones)
+    }
+
     package static func formatChannelSummary(channelCount: Int) -> String {
         switch channelCount {
         case 1:
-            return "モノラル → ステレオ"
+            return PhaslitL10n.string("format.channel.monoToStereo")
         case 2:
-            return "ステレオ"
+            return PhaslitL10n.string("format.channel.stereo")
         default:
-            return "\(channelCount) ch → ステレオ"
+            return PhaslitL10n.format("format.channel.multiToStereo", channelCount)
         }
     }
 
@@ -77,7 +88,7 @@ package enum PhaslitFormatting {
             formatChannelSummary(channelCount: file.channelCount),
         ]
         .filter { !$0.isEmpty }
-        .joined(separator: " ・ ")
+        .joined(separator: PhaslitL10n.string("format.separator.dot"))
     }
 
     package static func formatPan(_ pan: Float) -> String {
@@ -126,7 +137,7 @@ package enum PhaslitFormatting {
     package static func slitPositionResetTitle(for axis: SpatialSlitAxis) -> String {
         switch axis {
         case .space:
-            return "中央"
+            return PhaslitL10n.string("spatial.reset.center")
         case .motion:
             return "0"
         }
@@ -135,9 +146,9 @@ package enum PhaslitFormatting {
     package static func slitPositionResetHelp(for axis: SpatialSlitAxis) -> String {
         switch axis {
         case .space:
-            return "Pan を中央（0.00）にリセット"
+            return PhaslitL10n.string("spatial.reset.pan.help")
         case .motion:
-            return "Motion 位置を 0（0.00）にリセット"
+            return PhaslitL10n.string("spatial.reset.motion.help")
         }
     }
 
@@ -241,7 +252,7 @@ package enum PhaslitFormatting {
         case .liveCapture:
             return "+\(roundedMs) ms"
         case .filePlayback:
-            return "出力遅延 \(roundedMs) ms"
+            return PhaslitL10n.format("latency.compact.filePlayback", roundedMs)
         }
     }
 
@@ -251,35 +262,41 @@ package enum PhaslitFormatting {
             let totalMs = formatLatencyMilliseconds(live.totalAddedLatencySeconds)
             let dspMs = formatLatencyMilliseconds(live.dspLatencySeconds)
             let pitchShiftMs = formatLatencyMilliseconds(live.pitchShiftLatencySeconds)
-            let pitchShiftDetail = live.isPitchShiftActive ? "" : "（バイパス中）"
             let ioMs = formatLatencyMilliseconds(live.audioIOBufferLatencySeconds)
             let outputMs = formatLatencyMilliseconds(live.outputDeviceLatencySeconds)
-            let sourceKind = live.isMeasured ? "実測" : "推定"
-            let ioDetail: String
-            if live.ioBufferFrameSize > 0 {
-                ioDetail = "（\(sourceKind) / \(live.ioBufferFrameSize) frames）"
-            } else {
-                ioDetail = "（\(sourceKind)）"
-            }
+            let sourceKind = PhaslitL10n.string(
+                live.isMeasured ? "latency.source.measured" : "latency.source.estimated")
+            let pitchShiftLine =
+                live.isPitchShiftActive
+                ? PhaslitL10n.format("latency.breakdown.live.pitchShift", pitchShiftMs)
+                : PhaslitL10n.format("latency.breakdown.live.pitchShiftBypassed", pitchShiftMs)
+            let ioLine =
+                live.ioBufferFrameSize > 0
+                ? PhaslitL10n.format(
+                    "latency.breakdown.ioBufferWithFrames", ioMs, sourceKind, Int(live.ioBufferFrameSize))
+                : PhaslitL10n.format("latency.breakdown.ioBuffer", ioMs, sourceKind)
             return [
-                "Phaslit 付加レイテンシー: +\(totalMs)",
-                "・DSP (STFT \(live.fftSize)): \(dspMs)",
-                "・ピッチシフト (NewTimePitch): \(pitchShiftMs)\(pitchShiftDetail)",
-                "・Audio I/O バッファ: \(ioMs)\(ioDetail)",
-                "・出力デバイス遅延（参考）: \(outputMs)",
+                PhaslitL10n.format("latency.breakdown.live.header", totalMs),
+                PhaslitL10n.format("latency.breakdown.dsp", String(live.fftSize), dspMs),
+                pitchShiftLine,
+                ioLine,
+                PhaslitL10n.format("latency.breakdown.live.outputRef", outputMs),
             ].joined(separator: "\n")
 
         case .filePlayback(let file):
             let totalMs = formatLatencyMilliseconds(file.totalOutputLatencySeconds)
             let dspMs = formatLatencyMilliseconds(file.dspLatencySeconds)
             let timePitchMs = formatLatencyMilliseconds(file.timePitchLatencySeconds)
-            let timePitchDetail = file.isTimePitchActive ? "" : "（バイパス中）"
             let outputMs = formatLatencyMilliseconds(file.outputPresentationLatencySeconds)
+            let timePitchLine =
+                file.isTimePitchActive
+                ? PhaslitL10n.format("latency.breakdown.file.timePitch", timePitchMs)
+                : PhaslitL10n.format("latency.breakdown.file.timePitchBypassed", timePitchMs)
             return [
-                "ファイル再生 出力レイテンシー: \(totalMs)",
-                "・DSP (STFT \(file.fftSize)): \(dspMs)",
-                "・速度 / ピッチ変換 (TimePitch): \(timePitchMs)\(timePitchDetail)",
-                "・出力デバイス提示遅延: \(outputMs)",
+                PhaslitL10n.format("latency.breakdown.file.header", totalMs),
+                PhaslitL10n.format("latency.breakdown.dsp", String(file.fftSize), dspMs),
+                timePitchLine,
+                PhaslitL10n.format("latency.breakdown.file.outputPresentation", outputMs),
             ].joined(separator: "\n")
         }
     }
@@ -287,9 +304,9 @@ package enum PhaslitFormatting {
     package static func formatFFTPresetLabel(_ preset: DSPFFTPreset) -> String {
         switch preset {
         case .standard:
-            return "標準 (2048)"
+            return PhaslitL10n.string("fftPreset.standard")
         case .lowLatency:
-            return "低遅延 (1024)"
+            return PhaslitL10n.string("fftPreset.lowLatency")
         }
     }
 
@@ -298,14 +315,13 @@ package enum PhaslitFormatting {
         let rateLabel = formatSampleRate(validRate)
         let standardMs = formatLatencyMilliseconds(DSPFFTPreset.standard.latencySeconds(at: validRate))
         let lowLatencyMs = formatLatencyMilliseconds(DSPFFTPreset.lowLatency.latencySeconds(at: validRate))
-        let currentSummary =
-            preset == .standard
-            ? "現在: 標準（周波数分解能重視）"
-            : "現在: 低遅延（リアルタイム応答重視）"
+        let currentSummary = PhaslitL10n.string(
+            preset == .standard ? "fftPreset.help.currentStandard" : "fftPreset.help.currentLowLatency"
+        )
         return [
-            "STFT FFT サイズ切替（75% オーバーラップ維持）",
-            "・標準 (2048 / Hop 512): DSP 遅延 \(standardMs) @ \(rateLabel)",
-            "・低遅延 (1024 / Hop 256): DSP 遅延 \(lowLatencyMs) @ \(rateLabel)",
+            PhaslitL10n.string("fftPreset.help.title"),
+            PhaslitL10n.format("fftPreset.help.standardLine", standardMs, rateLabel),
+            PhaslitL10n.format("fftPreset.help.lowLatencyLine", lowLatencyMs, rateLabel),
             currentSummary,
         ].joined(separator: "\n")
     }
@@ -314,53 +330,42 @@ package enum PhaslitFormatting {
         reason: AudioReconfigurationReason,
         outputDevice: AudioOutputDevice
     ) -> String {
-        let rateSuffix: String
-        if outputDevice.sampleRate > 0 {
-            rateSuffix = "（\(formatSampleRate(outputDevice.sampleRate))）"
-        } else {
-            rateSuffix = ""
-        }
-
+        let deviceLabel = formatEffectiveOutputDeviceLabel(outputDevice)
         switch reason {
         case .defaultOutputDeviceChanged, .outputDeviceSelectionChanged:
-            return "出力デバイスを「\(outputDevice.name)」\(rateSuffix)へ切り替えました。"
+            return PhaslitL10n.format("notice.reconfigured.outputDeviceChanged", deviceLabel)
         case .outputDeviceDisconnected:
-            return "出力デバイスの切断を検知し、「\(outputDevice.name)」\(rateSuffix)へ再接続しました。"
+            return PhaslitL10n.format("notice.reconfigured.outputDeviceDisconnected", deviceLabel)
         case .sampleRateChanged:
-            return "サンプルレート変更に合わせて「\(outputDevice.name)」\(rateSuffix)で再初期化しました。"
+            return PhaslitL10n.format("notice.reconfigured.sampleRateChanged", deviceLabel)
         case .streamConfigurationChanged:
-            return "オーディオ構成の変化に合わせて「\(outputDevice.name)」\(rateSuffix)で再初期化しました。"
+            return PhaslitL10n.format("notice.reconfigured.streamConfigChanged", deviceLabel)
         case .dspConfigurationChanged:
-            return "FFT サイズ変更に合わせて「\(outputDevice.name)」\(rateSuffix)で再初期化しました。"
+            return PhaslitL10n.format("notice.reconfigured.dspConfigChanged", deviceLabel)
         }
     }
 
     package static func formatOutputDeviceFallbackNotice(
         fallbackDevice: AudioOutputDevice
     ) -> String {
-        let rateSuffix: String
-        if fallbackDevice.sampleRate > 0 {
-            rateSuffix = "（\(formatSampleRate(fallbackDevice.sampleRate))）"
-        } else {
-            rateSuffix = ""
-        }
-        return "指定した出力デバイスが利用できないため、システムデフォルトの「\(fallbackDevice.name)」\(rateSuffix)へ切り替えました。"
+        let deviceLabel = formatEffectiveOutputDeviceLabel(fallbackDevice)
+        return PhaslitL10n.format("notice.outputDeviceFallback", deviceLabel)
     }
 
     package static func formatSystemDefaultOutputDeviceLabel(
         defaultDevice: AudioOutputDevice?
     ) -> String {
         if let defaultDevice {
-            return "システムデフォルト（\(defaultDevice.name)）"
+            return PhaslitL10n.format("outputDevice.systemDefaultWithName", defaultDevice.name)
         }
-        return "システムデフォルト"
+        return PhaslitL10n.string("outputDevice.systemDefault")
     }
 
     package static func formatOutputDeviceOptionLabel(
         _ device: AudioOutputDevice
     ) -> String {
         if device.sampleRate > 0 {
-            return "\(device.name)（\(formatSampleRate(device.sampleRate))）"
+            return PhaslitL10n.format("outputDevice.optionWithRate", device.name, formatSampleRate(device.sampleRate))
         }
         return device.name
     }
@@ -400,6 +405,14 @@ extension PhaslitViewModel {
 
     package static func formatPitchTranspose(_ transpose: PitchTranspose) -> String {
         PhaslitFormatting.formatPitchTranspose(transpose)
+    }
+
+    package static func formatPitchTransposeLong(semitones: Int) -> String {
+        PhaslitFormatting.formatPitchTransposeLong(semitones: semitones)
+    }
+
+    package static func formatPitchTransposeLong(_ transpose: PitchTranspose) -> String {
+        PhaslitFormatting.formatPitchTransposeLong(transpose)
     }
 
     package static func formatChannelSummary(channelCount: Int) -> String {

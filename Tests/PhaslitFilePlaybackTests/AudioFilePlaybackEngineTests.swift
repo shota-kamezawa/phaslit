@@ -2,6 +2,7 @@ import AVFAudio
 import Foundation
 import PhaslitCoreAudioHAL
 import PhaslitDSP
+import PhaslitLocalization
 import Testing
 
 @testable import PhaslitFilePlayback
@@ -725,14 +726,21 @@ struct AudioFilePlaybackEngineTests {
             (.playbackStartFailed(description: "start-err"), ["start-err"]),
             (.seekFailed(description: "seek-err"), ["seek-err"]),
         ]
-        for (error, expectedTokens) in errorsWithExpectedTokens {
-            let description = try #require(error.errorDescription)
-            #expect(!description.isEmpty)
-            #expect(error.recoverySuggestion?.isEmpty == false)
-            for token in expectedTokens {
-                #expect(description.contains(token), "Expected '\(token)' in '\(description)'")
+        for language in [PhaslitLanguage.en, .ja] {
+            try PhaslitL10n.withLanguage(language) {
+                for (error, expectedTokens) in errorsWithExpectedTokens {
+                    let description = try #require(error.errorDescription)
+                    #expect(!description.isEmpty)
+                    #expect(error.recoverySuggestion?.isEmpty == false)
+                    for token in expectedTokens {
+                        #expect(
+                            description.contains(token),
+                            "Expected '\(token)' in '\(description)' [\(language.rawValue)]"
+                        )
+                    }
+                    #expect(AudioFilePlaybackError.wrap(error) == error)
+                }
             }
-            #expect(AudioFilePlaybackError.wrap(error) == error)
         }
         let wrapped = AudioFilePlaybackError.wrap(CocoaError(.fileNoSuchFile))
         #expect(wrapped == .engineSetupFailed(description: CocoaError(.fileNoSuchFile).localizedDescription))
@@ -877,18 +885,25 @@ struct AudioFilePlaybackEngineTests {
             (.rangeTooShort(duration: 0.01, minimumDuration: 0.05), ["0.05"]),
             (.incompleteEndpoints, []),
         ]
-        var seenLoopDescriptions: Set<String> = []
-        for (loopError, expectedTokens) in loopErrorsWithExpectedTokens {
-            let description = try #require(loopError.errorDescription)
-            #expect(!description.isEmpty)
-            #expect(loopError.recoverySuggestion?.isEmpty == false)
-            for token in expectedTokens {
-                #expect(description.contains(token), "Expected '\(token)' in '\(description)'")
+        for language in [PhaslitLanguage.en, .ja] {
+            try PhaslitL10n.withLanguage(language) {
+                var seenLoopDescriptions: Set<String> = []
+                for (loopError, expectedTokens) in loopErrorsWithExpectedTokens {
+                    let description = try #require(loopError.errorDescription)
+                    #expect(!description.isEmpty)
+                    #expect(loopError.recoverySuggestion?.isEmpty == false)
+                    for token in expectedTokens {
+                        #expect(
+                            description.contains(token),
+                            "Expected '\(token)' in '\(description)' [\(language.rawValue)]"
+                        )
+                    }
+                    #expect(AudioFilePlaybackError.wrap(loopError) == .invalidLoopRange(loopError))
+                    seenLoopDescriptions.insert(description)
+                }
+                #expect(seenLoopDescriptions.count == loopErrorsWithExpectedTokens.count)
             }
-            #expect(AudioFilePlaybackError.wrap(loopError) == .invalidLoopRange(loopError))
-            seenLoopDescriptions.insert(description)
         }
-        #expect(seenLoopDescriptions.count == loopErrorsWithExpectedTokens.count)
     }
 
     @Test("AudioFileLoopState manages setting, auto-enabling, nudging, validation, and clearing")

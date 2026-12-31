@@ -35,22 +35,22 @@ let package = Package(
         // MARK: - Audio Layer
         .target(
             name: "PhaslitCoreAudioHAL",
-            dependencies: ["CPhaslitAtomics"],
+            dependencies: ["CPhaslitAtomics", "PhaslitLocalization"],
             path: "Sources/Audio/PhaslitCoreAudioHAL"
         ),
         .target(
             name: "PhaslitLiveCapture",
-            dependencies: ["CPhaslitAtomics", "PhaslitDSP", "PhaslitCoreAudioHAL"],
+            dependencies: ["CPhaslitAtomics", "PhaslitDSP", "PhaslitCoreAudioHAL", "PhaslitLocalization"],
             path: "Sources/Audio/PhaslitLiveCapture"
         ),
         .target(
             name: "PhaslitFilePlayback",
-            dependencies: ["CPhaslitAtomics", "PhaslitDSP", "PhaslitCoreAudioHAL"],
+            dependencies: ["CPhaslitAtomics", "PhaslitDSP", "PhaslitCoreAudioHAL", "PhaslitLocalization"],
             path: "Sources/Audio/PhaslitFilePlayback"
         ),
         .target(
             name: "PhaslitInputMonitor",
-            dependencies: ["CPhaslitAtomics", "PhaslitCoreAudioHAL"],
+            dependencies: ["CPhaslitAtomics", "PhaslitCoreAudioHAL", "PhaslitLocalization"],
             path: "Sources/Audio/PhaslitInputMonitor"
         ),
 
@@ -59,6 +59,7 @@ let package = Package(
             name: "PhaslitApplication",
             dependencies: [
                 "PhaslitDSP",
+                "PhaslitLocalization",
                 "PhaslitCoreAudioHAL",
                 "PhaslitLiveCapture",
                 "PhaslitFilePlayback",
@@ -111,7 +112,7 @@ let package = Package(
         ),
         .testTarget(
             name: "PhaslitCoreAudioHALTests",
-            dependencies: ["PhaslitCoreAudioHAL", "PhaslitDSP"]
+            dependencies: ["PhaslitCoreAudioHAL", "PhaslitDSP", "PhaslitLocalization"]
         ),
         .testTarget(
             name: "PhaslitLiveCaptureTests",
@@ -119,6 +120,7 @@ let package = Package(
                 "PhaslitLiveCapture",
                 "PhaslitCoreAudioHAL",
                 "PhaslitDSP",
+                "PhaslitLocalization",
                 "CPhaslitAtomics",
                 "PhaslitAllocationTracker",
                 "PhaslitITFTestSupport",
@@ -131,6 +133,7 @@ let package = Package(
                 "PhaslitFilePlayback",
                 "PhaslitCoreAudioHAL",
                 "PhaslitDSP",
+                "PhaslitLocalization",
                 "PhaslitAllocationTracker",
             ]
         ),
@@ -139,6 +142,7 @@ let package = Package(
             dependencies: [
                 "PhaslitInputMonitor",
                 "PhaslitCoreAudioHAL",
+                "PhaslitLocalization",
                 "CPhaslitAtomics",
                 "PhaslitAllocationTracker",
             ]
@@ -152,6 +156,7 @@ let package = Package(
                 "PhaslitFilePlayback",
                 "PhaslitInputMonitor",
                 "PhaslitDSP",
+                "PhaslitLocalization",
                 "PhaslitITFTestSupport",
                 "PhaslitConcurrencyTestSupport",
             ]
@@ -166,6 +171,7 @@ let package = Package(
                 "PhaslitFilePlayback",
                 "PhaslitInputMonitor",
                 "PhaslitDSP",
+                "PhaslitLocalization",
             ]
         ),
         .testTarget(

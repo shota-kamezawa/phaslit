@@ -5,6 +5,7 @@ import PhaslitCoreAudioHAL
 import PhaslitDSP
 import PhaslitFilePlayback
 import PhaslitLiveCapture
+import PhaslitLocalization
 import SwiftUI
 import Testing
 import UniformTypeIdentifiers
@@ -334,7 +335,8 @@ struct AppDelegateTests {
         let label: String
         let transpose: PitchTranspose
         let isEnabled: Bool
-        let expected: String
+        let expectedEn: String
+        let expectedJa: String
 
         var testDescription: String { label }
     }
@@ -346,37 +348,111 @@ struct AppDelegateTests {
                 label: "enabled with 0 semitones",
                 transpose: .zero,
                 isEnabled: true,
-                expected: "トランスポーズを無効にする（ピッチシフトをバイパス）"
+                expectedEn: "Disable Transpose (bypass pitch shift)",
+                expectedJa: "トランスポーズを無効にする（ピッチシフトをバイパス）"
             ),
             TransposeHelpTextCase(
                 label: "enabled with +3 semitones",
                 transpose: PitchTranspose(semitones: 3),
                 isEnabled: true,
-                expected: "トランスポーズを無効にする（ピッチシフトをバイパス）"
+                expectedEn: "Disable Transpose (bypass pitch shift)",
+                expectedJa: "トランスポーズを無効にする（ピッチシフトをバイパス）"
             ),
             TransposeHelpTextCase(
                 label: "disabled with 0 semitones",
                 transpose: .zero,
                 isEnabled: false,
-                expected: "トランスポーズを有効にする（0 半音のままピッチシフト処理を維持）"
+                expectedEn: "Enable Transpose (keep pitch shift active at 0 semitones)",
+                expectedJa: "トランスポーズを有効にする（0 半音のままピッチシフト処理を維持）"
+            ),
+            TransposeHelpTextCase(
+                label: "disabled with +1 semitone",
+                transpose: PitchTranspose(semitones: 1),
+                isEnabled: false,
+                expectedEn: "Enable Transpose (apply +1 semitone)",
+                expectedJa: "トランスポーズを有効にする（+1 半音を適用）"
+            ),
+            TransposeHelpTextCase(
+                label: "disabled with -1 semitone",
+                transpose: PitchTranspose(semitones: -1),
+                isEnabled: false,
+                expectedEn: "Enable Transpose (apply -1 semitone)",
+                expectedJa: "トランスポーズを有効にする（-1 半音を適用）"
             ),
             TransposeHelpTextCase(
                 label: "disabled with -2 semitones",
                 transpose: PitchTranspose(semitones: -2),
                 isEnabled: false,
-                expected: "トランスポーズを有効にする（-2 半音を適用）"
+                expectedEn: "Enable Transpose (apply -2 semitones)",
+                expectedJa: "トランスポーズを有効にする（-2 半音を適用）"
             ),
         ]
     )
     func transposeControlToggleHelpText(testCase: TransposeHelpTextCase) {
-        // When
-        let actual = TransposeControlView.toggleHelpText(
-            transpose: testCase.transpose,
-            isTransposeEnabled: testCase.isEnabled
-        )
+        PhaslitL10n.withLanguage(.en) {
+            let actual = TransposeControlView.toggleHelpText(
+                transpose: testCase.transpose,
+                isTransposeEnabled: testCase.isEnabled
+            )
+            #expect(actual == testCase.expectedEn)
+        }
+        PhaslitL10n.withLanguage(.ja) {
+            let actual = TransposeControlView.toggleHelpText(
+                transpose: testCase.transpose,
+                isTransposeEnabled: testCase.isEnabled
+            )
+            #expect(actual == testCase.expectedJa)
+        }
+    }
 
-        // Then
-        #expect(actual == testCase.expected)
+    @Test(
+        "TransposeControlView.accessibilityValueText uses singular/plural semitone labels per language",
+        arguments: [
+            TransposeHelpTextCase(
+                label: "enabled with 0 semitones",
+                transpose: .zero,
+                isEnabled: true,
+                expectedEn: "0 semitones (Enabled)",
+                expectedJa: "0 半音（有効）"
+            ),
+            TransposeHelpTextCase(
+                label: "enabled with +1 semitone",
+                transpose: PitchTranspose(semitones: 1),
+                isEnabled: true,
+                expectedEn: "+1 semitone (Enabled)",
+                expectedJa: "+1 半音（有効）"
+            ),
+            TransposeHelpTextCase(
+                label: "disabled with -1 semitone",
+                transpose: PitchTranspose(semitones: -1),
+                isEnabled: false,
+                expectedEn: "-1 semitone (Disabled)",
+                expectedJa: "-1 半音（無効）"
+            ),
+            TransposeHelpTextCase(
+                label: "disabled with -2 semitones",
+                transpose: PitchTranspose(semitones: -2),
+                isEnabled: false,
+                expectedEn: "-2 semitones (Disabled)",
+                expectedJa: "-2 半音（無効）"
+            ),
+        ]
+    )
+    func transposeControlAccessibilityValueText(testCase: TransposeHelpTextCase) {
+        PhaslitL10n.withLanguage(.en) {
+            let actual = TransposeControlView.accessibilityValueText(
+                transpose: testCase.transpose,
+                isTransposeEnabled: testCase.isEnabled
+            )
+            #expect(actual == testCase.expectedEn)
+        }
+        PhaslitL10n.withLanguage(.ja) {
+            let actual = TransposeControlView.accessibilityValueText(
+                transpose: testCase.transpose,
+                isTransposeEnabled: testCase.isEnabled
+            )
+            #expect(actual == testCase.expectedJa)
+        }
     }
 }
 

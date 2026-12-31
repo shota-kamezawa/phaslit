@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import PhaslitApplication
 import PhaslitDSP
+import PhaslitLocalization
 import SwiftUI
 
 /// Pure geometry, mask-gain, and color-mapping helpers for the 2D pan-by-frequency map.
@@ -150,9 +151,9 @@ struct SpatialSpectrumMapView: View {
     static func stoppedStatusMessage(for inputMode: AudioInputMode) -> String {
         switch inputMode {
         case .liveCapture:
-            return "停止中 — 開始するとリアルタイム分布を表示"
+            return PhaslitL10n.string("spectrum.map.stopped.live")
         case .filePlayback:
-            return "停止中 — 再生するとリアルタイム分布を表示"
+            return PhaslitL10n.string("spectrum.map.stopped.file")
         }
     }
 
@@ -163,9 +164,9 @@ struct SpatialSpectrumMapView: View {
     static func interactionHelpText(for axis: SpatialSlitAxis) -> String {
         switch axis {
         case .space:
-            return "ドラッグで Pan を調整・ダブルクリックで中央（0.00）にリセット"
+            return PhaslitL10n.string("spectrum.map.help.space")
         case .motion:
-            return "ドラッグで Motion 位置を調整・ダブルクリックで 0（0.00）にリセット"
+            return PhaslitL10n.string("spectrum.map.help.motion")
         }
     }
 
@@ -520,11 +521,11 @@ struct SpatialSpectrumMapView: View {
         case .stopped:
             message = Self.stoppedStatusMessage(for: inputMode)
         case .reconfiguring:
-            message = "再接続中…"
+            message = PhaslitL10n.string("status.reconfiguring")
         case .paused:
-            message = "一時停止"
+            message = PhaslitL10n.string("status.paused")
         case .active, .bypassed:
-            message = snapshot.isSilent ? "無音" : nil
+            message = snapshot.isSilent ? PhaslitL10n.string("spectrum.map.silent") : nil
         }
 
         guard let message else {

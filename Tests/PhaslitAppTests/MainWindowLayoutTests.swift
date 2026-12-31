@@ -6,6 +6,7 @@ import PhaslitDSP
 import PhaslitFilePlayback
 import PhaslitInputMonitor
 import PhaslitLiveCapture
+import PhaslitLocalization
 import SwiftUI
 import Testing
 
@@ -144,8 +145,18 @@ struct MainWindowLayoutTests {
         }
     }
 
-    @Test("Default window size fits all primary controls without vertical scrolling across modes and tabs")
-    func defaultWindowFitsWithoutVerticalScrolling() throws {
+    @Test(
+        "Default window size fits all primary controls without vertical scrolling across modes and tabs in English and Japanese",
+        arguments: [PhaslitLanguage.en, PhaslitLanguage.ja]
+    )
+    func defaultWindowFitsWithoutVerticalScrolling(language: PhaslitLanguage) throws {
+        try PhaslitL10n.withLanguage(language) {
+            #expect(PhaslitL10n.currentLanguage == language)
+            try runDefaultWindowFitsWithoutVerticalScrolling()
+        }
+    }
+
+    private func runDefaultWindowFitsWithoutVerticalScrolling() throws {
         let liveBackend = LayoutTestLiveBackend()
         let fileBackend = LayoutTestFileBackend()
         let viewModel = PhaslitViewModel(
@@ -258,6 +269,13 @@ struct MainWindowLayoutTests {
 
     @Test("Window resize between two-column and single-column preserves spectrum attachment and avoids clipping")
     func resizeAndModeTransitionsPreserveSpectrumAttachment() {
+        PhaslitL10n.withLanguage(.en) {
+            #expect(PhaslitL10n.currentLanguage == .en)
+            runResizeAndModeTransitionsPreserveSpectrumAttachment()
+        }
+    }
+
+    private func runResizeAndModeTransitionsPreserveSpectrumAttachment() {
         let buffer = SpatialSpectrumBuffer()
         let liveBackend = LayoutTestLiveBackend()
         let fileBackend = LayoutTestFileBackend()
@@ -361,6 +379,13 @@ struct MainWindowLayoutTests {
         "Output device picker, non-displacing fallback notice overlay, and input monitor feedback warning lay out cleanly"
     )
     func outputDeviceUIAndFeedbackWarningLayout() throws {
+        try PhaslitL10n.withLanguage(.en) {
+            #expect(PhaslitL10n.currentLanguage == .en)
+            try runOutputDeviceUIAndFeedbackWarningLayout()
+        }
+    }
+
+    private func runOutputDeviceUIAndFeedbackWarningLayout() throws {
         let builtInSpeakers = AudioOutputDevice(
             id: 10,
             uid: "builtin-speakers",
@@ -499,6 +524,13 @@ struct MainWindowLayoutTests {
         "Spectrum, dock, header, footer, and panel headers stay invariant across mode, panel, transport, and overlay transitions"
     )
     func layoutFramesRemainInvariantAcrossStateTransitions() async throws {
+        try await PhaslitL10n.withLanguage(.en) {
+            #expect(PhaslitL10n.currentLanguage == .en)
+            try await runLayoutFramesRemainInvariantAcrossStateTransitions()
+        }
+    }
+
+    private func runLayoutFramesRemainInvariantAcrossStateTransitions() async throws {
         let builtInSpeakers = AudioOutputDevice(
             id: 10,
             uid: "builtin-speakers",
@@ -884,6 +916,13 @@ struct MainWindowLayoutTests {
 
     @Test("ContentView auto-dismisses status notices, preserves errors, and announces overlay updates via VoiceOver")
     func contentViewOverlayAutoDismissAndVoiceOverAnnouncements() async throws {
+        try await PhaslitL10n.withLanguage(.en) {
+            #expect(PhaslitL10n.currentLanguage == .en)
+            try await runContentViewOverlayAutoDismissAndVoiceOverAnnouncements()
+        }
+    }
+
+    private func runContentViewOverlayAutoDismissAndVoiceOverAnnouncements() async throws {
         let builtInSpeakers = AudioOutputDevice(
             id: 10,
             uid: "builtin-speakers",
@@ -1078,6 +1117,13 @@ struct MainWindowLayoutTests {
 
     @Test("Permission guidance handles failed System Settings launch without shifting layout frames")
     func permissionGuidanceSettingsFailurePreservesLayout() async throws {
+        try await PhaslitL10n.withLanguage(.en) {
+            #expect(PhaslitL10n.currentLanguage == .en)
+            try await runPermissionGuidanceSettingsFailurePreservesLayout()
+        }
+    }
+
+    private func runPermissionGuidanceSettingsFailurePreservesLayout() async throws {
         let builtInSpeakers = AudioOutputDevice(
             id: 10,
             uid: "builtin-speakers",

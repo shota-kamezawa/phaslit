@@ -3,6 +3,7 @@ import Observation
 import PhaslitCoreAudioHAL
 import PhaslitDSP
 import PhaslitLiveCapture
+import PhaslitLocalization
 
 /// Coordinates live audio process discovery, capture source selection/restoration,
 /// audio capture permission checks, and live capture engine lifecycle on the main actor.
@@ -122,8 +123,8 @@ final class LiveCaptureController {
     func openAudioCaptureSettings() -> Bool {
         guard let url = permissionChecker.systemSettingsURL, urlOpener(url) else {
             onPresentRawError?(
-                "システム設定を開けませんでした。",
-                "システム設定の「プライバシーとセキュリティ」＞「画面収録とシステムオーディオ録音」を手動で開き、Phaslit を許可してください。"
+                PhaslitL10n.string("error.systemSettings.openFailed"),
+                PhaslitL10n.string("error.capture.recovery.openSettingsManually")
             )
             return false
         }
@@ -305,7 +306,7 @@ final class LiveCaptureController {
             if case .process(let selected) = selectedSource, selected.id == process.id {
                 selectedSource = .systemAudio
             }
-            onStatusNotice?("「\(process.name)」が終了したため、キャプチャを停止しました。")
+            onStatusNotice?(PhaslitL10n.format("notice.capture.processTerminated", process.name))
             refreshProcesses()
 
         case .outputDeviceFallbackToSystemDefault(let unavailableDeviceUID, let fallbackDevice):

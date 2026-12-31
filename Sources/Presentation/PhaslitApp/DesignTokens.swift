@@ -223,7 +223,7 @@ enum DesignTokens {
         static let sourceDockHeight: CGFloat = 232
         static let spectrumPlotMinHeight: CGFloat = 168
         static let minSpectrumCardHeight: CGFloat = 244
-        static let statusBadgeWidth: CGFloat = 104
+        static let statusBadgeWidth: CGFloat = 120
         static let bypassButtonWidth: CGFloat = 124
         static let primaryActionWidth: CGFloat = 124
         static let footerLatencyPillWidth: CGFloat = 112

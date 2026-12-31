@@ -1,4 +1,5 @@
 import PhaslitApplication
+import PhaslitLocalization
 import SwiftUI
 
 /// Menu bar icon label reflecting capture and bypass state via SF Symbols.
@@ -38,24 +39,24 @@ struct MenuBarMenuContentView: View {
     @ViewBuilder
     private var statusSection: some View {
         Text("Phaslit — \(viewModel.menuBarIconPresentation.statusSummary)")
-        Text("ソース: \(viewModel.menuBarSourceSummary)")
+        Text(PhaslitL10n.format("menuBar.status.source", viewModel.menuBarSourceSummary))
 
         if let outputDeviceName = viewModel.activeOutputDeviceName {
             if let sampleRateText = viewModel.activeOutputSampleRateText {
-                Text("出力: \(outputDeviceName) (\(sampleRateText))")
+                Text(PhaslitL10n.format("menuBar.status.outputWithRate", outputDeviceName, sampleRateText))
             } else {
-                Text("出力: \(outputDeviceName)")
+                Text(PhaslitL10n.format("menuBar.status.output", outputDeviceName))
             }
         }
 
         if let compactLatency = viewModel.compactLatencyText {
-            Text("遅延: \(compactLatency)")
+            Text(PhaslitL10n.format("menuBar.status.latency", compactLatency))
         }
 
         if viewModel.shouldShowPermissionGuidance {
-            Text("音声キャプチャ権限が必要です")
+            Text(PhaslitL10n.string("menuBar.status.audioPermissionRequired"))
         } else if let errorMessage = viewModel.errorMessage {
-            Text("エラー: \(errorMessage)")
+            Text(PhaslitL10n.format("menuBar.status.error", errorMessage))
         }
     }
 
@@ -67,7 +68,7 @@ struct MenuBarMenuContentView: View {
                 viewModel.toggleCapture()
             } label: {
                 Label(
-                    viewModel.isActive ? "停止" : "開始",
+                    PhaslitL10n.string(viewModel.isActive ? "transport.stop" : "transport.start"),
                     systemImage: viewModel.isActive ? "stop.fill" : "play.fill"
                 )
             }
@@ -76,7 +77,7 @@ struct MenuBarMenuContentView: View {
                 viewModel.toggleFilePlayback()
             } label: {
                 Label(
-                    viewModel.isFilePlaying ? "一時停止" : "再生",
+                    PhaslitL10n.string(viewModel.isFilePlaying ? "transport.pause" : "transport.play"),
                     systemImage: viewModel.isFilePlaying ? "pause.fill" : "play.fill"
                 )
             }
@@ -85,7 +86,7 @@ struct MenuBarMenuContentView: View {
             Button {
                 viewModel.returnToStart()
             } label: {
-                Label("先頭へ戻る", systemImage: "backward.end.fill")
+                Label(PhaslitL10n.string("transport.returnToStart"), systemImage: "backward.end.fill")
             }
             .disabled(!viewModel.hasLoadedAudioFile)
         }
@@ -97,8 +98,8 @@ struct MenuBarMenuContentView: View {
             )
         }
 
-        Menu("プリセット: \(viewModel.menuBarPresetLabel)") {
-            Section("組み込み") {
+        Menu(PhaslitL10n.format("menuBar.preset.menu", viewModel.menuBarPresetLabel)) {
+            Section(PhaslitL10n.string("preset.section.builtIn")) {
                 ForEach(viewModel.builtInPresets) { preset in
                     Toggle(isOn: presetToggleBinding(for: preset)) {
                         Text(preset.name)
@@ -108,7 +109,7 @@ struct MenuBarMenuContentView: View {
 
             if !viewModel.userPresets.isEmpty {
                 Divider()
-                Section("ユーザー") {
+                Section(PhaslitL10n.string("preset.section.user")) {
                     ForEach(viewModel.userPresets) { preset in
                         Toggle(isOn: presetToggleBinding(for: preset)) {
                             Text(preset.name)
@@ -137,16 +138,18 @@ struct MenuBarMenuContentView: View {
             Button {
                 viewModel.inputMonitor.openMicrophoneSettings()
             } label: {
-                Label("マイク権限のシステム設定を開く", systemImage: "gearshape")
+                Label(PhaslitL10n.string("menuBar.inputMonitor.openMicSettings"), systemImage: "gearshape")
             }
         }
     }
 
     @ViewBuilder
     private var residencySettingsSection: some View {
-        Toggle("メニューバーに常駐", isOn: $viewModel.isMenuBarResidentEnabled)
-        Toggle("閉じたとき Dock を隠す", isOn: $viewModel.hideDockIconWhenWindowClosed)
-            .disabled(!viewModel.isMenuBarResidentEnabled)
+        Toggle(PhaslitL10n.string("settings.general.menuBarResident.title"), isOn: $viewModel.isMenuBarResidentEnabled)
+        Toggle(
+            PhaslitL10n.string("settings.general.hideDockOnClose.title"), isOn: $viewModel.hideDockIconWhenWindowClosed
+        )
+        .disabled(!viewModel.isMenuBarResidentEnabled)
     }
 
     @ViewBuilder
@@ -156,7 +159,7 @@ struct MenuBarMenuContentView: View {
                 openWindow(id: PhaslitApp.mainWindowID)
             }
         } label: {
-            Label("メインウィンドウを開く", systemImage: "macwindow")
+            Label(PhaslitL10n.string("menuBar.openMainWindow"), systemImage: "macwindow")
         }
 
         Button {
@@ -164,7 +167,7 @@ struct MenuBarMenuContentView: View {
                 openSettings()
             }
         } label: {
-            Label("設定…", systemImage: "gearshape")
+            Label(PhaslitL10n.string("menuBar.settings"), systemImage: "gearshape")
         }
         .keyboardShortcut(",", modifiers: .command)
 
@@ -173,7 +176,7 @@ struct MenuBarMenuContentView: View {
         Button {
             onQuit()
         } label: {
-            Label("Phaslit を終了", systemImage: "power")
+            Label(PhaslitL10n.string("menuBar.quit"), systemImage: "power")
         }
         .keyboardShortcut("q")
     }

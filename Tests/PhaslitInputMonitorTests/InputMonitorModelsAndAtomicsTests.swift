@@ -1,6 +1,7 @@
 import CoreAudio
 import Foundation
 import PhaslitCoreAudioHAL
+import PhaslitLocalization
 import Testing
 
 @testable import PhaslitInputMonitor
@@ -133,10 +134,17 @@ struct InputMonitorModelsAndAtomicsTests {
         #expect(!ch34.isValid(forInputChannelCount: 2))
         #expect(!ch34.isValid(forInputChannelCount: 0))
 
-        // Display names and identifiers are 1-based and distinct.
-        #expect(InputMonitorChannelRouting.ch1Mono.displayName == "Ch 1 (Mono → 両耳)")
-        #expect(InputMonitorChannelRouting.ch2Mono.displayName == "Ch 2 (Mono → 両耳)")
-        #expect(InputMonitorChannelRouting.ch1And2Stereo.displayName == "Ch 1-2 (Stereo)")
+        // Display names and identifiers are 1-based and distinct across supported languages.
+        PhaslitL10n.withLanguage(.en) {
+            #expect(InputMonitorChannelRouting.ch1Mono.displayName == "Ch 1 (Mono → Both Ears)")
+            #expect(InputMonitorChannelRouting.ch2Mono.displayName == "Ch 2 (Mono → Both Ears)")
+            #expect(InputMonitorChannelRouting.ch1And2Stereo.displayName == "Ch 1-2 (Stereo)")
+        }
+        PhaslitL10n.withLanguage(.ja) {
+            #expect(InputMonitorChannelRouting.ch1Mono.displayName == "Ch 1 (Mono → 両耳)")
+            #expect(InputMonitorChannelRouting.ch2Mono.displayName == "Ch 2 (Mono → 両耳)")
+            #expect(InputMonitorChannelRouting.ch1And2Stereo.displayName == "Ch 1-2 (Stereo)")
+        }
         #expect(InputMonitorChannelRouting.ch1Mono.isMono)
         #expect(!InputMonitorChannelRouting.ch1Mono.isStereo)
         #expect(InputMonitorChannelRouting.ch1And2Stereo.isStereo)

@@ -5,6 +5,7 @@ import CoreAudio
 import Foundation
 import PhaslitCoreAudioHAL
 import PhaslitDSP
+import PhaslitLocalization
 import Testing
 
 @testable import PhaslitLiveCapture
@@ -874,7 +875,7 @@ struct RealtimePitchShiftStageTests {
         }
     }
 
-    @Test("RealtimePitchShiftError provides Japanese descriptions and recovery suggestions for all cases")
+    @Test("RealtimePitchShiftError provides localized descriptions and recovery suggestions for all cases")
     func errorDescriptionsAndSuggestions() throws {
         let casesWithExpectedTokens: [(RealtimePitchShiftError, [String])] = [
             (.invalidSampleRate(0), ["0.0"]),
@@ -882,17 +883,24 @@ struct RealtimePitchShiftStageTests {
             (.audioUnitComponentNotFound, ["NewTimePitch"]),
             (.audioUnitFailure(operation: "AudioUnitInitialize", status: -50), ["AudioUnitInitialize", "-50"]),
         ]
-        var seenDescriptions: Set<String> = []
-        for (error, expectedTokens) in casesWithExpectedTokens {
-            let description = try #require(error.errorDescription)
-            #expect(!description.isEmpty)
-            #expect(error.recoverySuggestion?.isEmpty == false)
-            for token in expectedTokens {
-                #expect(description.contains(token), "Expected '\(token)' in '\(description)'")
+        for language in [PhaslitLanguage.en, .ja] {
+            try PhaslitL10n.withLanguage(language) {
+                var seenDescriptions: Set<String> = []
+                for (error, expectedTokens) in casesWithExpectedTokens {
+                    let description = try #require(error.errorDescription)
+                    #expect(!description.isEmpty)
+                    #expect(error.recoverySuggestion?.isEmpty == false)
+                    for token in expectedTokens {
+                        #expect(
+                            description.contains(token),
+                            "Expected '\(token)' in '\(description)' [\(language.rawValue)]"
+                        )
+                    }
+                    seenDescriptions.insert(description)
+                }
+                #expect(seenDescriptions.count == casesWithExpectedTokens.count)
             }
-            seenDescriptions.insert(description)
         }
-        #expect(seenDescriptions.count == casesWithExpectedTokens.count)
     }
 }
 

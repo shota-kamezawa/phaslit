@@ -1,5 +1,6 @@
 import CoreAudio
 import Foundation
+import PhaslitLocalization
 
 /// Errors that can occur during Core Audio Process Tap capture and passthrough.
 package enum AudioCaptureError: Error, LocalizedError, Sendable, Equatable {
@@ -68,54 +69,61 @@ package enum AudioCaptureError: Error, LocalizedError, Sendable, Equatable {
         switch self {
         case .permissionDenied(let status):
             if let status {
-                return "システムオーディオ録音の権限が許可されていません（\(Self.formatStatus(status))）。"
+                return PhaslitL10n.format(
+                    "error.capture.permissionDeniedWithStatus",
+                    Self.formatStatus(status)
+                )
             }
-            return "システムオーディオ録音の権限が許可されていません。"
+            return PhaslitL10n.string("error.capture.permissionDenied")
         case .noDefaultOutputDevice:
-            return "デフォルトのオーディオ出力デバイスが見つかりません。"
+            return PhaslitL10n.string("error.capture.noDefaultOutputDevice")
         case .noDefaultInputDevice:
-            return "デフォルトのオーディオ入力デバイスが見つかりません。"
+            return PhaslitL10n.string("error.capture.noDefaultInputDevice")
         case .outputDeviceUnavailable(let name):
-            return "出力デバイス「\(name)」が利用できない状態です。"
+            return PhaslitL10n.format("error.capture.outputDeviceUnavailable", name)
         case .devicePropertyUnavailable(let property, let status):
-            return "オーディオプロパティ（\(property)）の取得に失敗しました（\(Self.formatStatus(status))）。"
+            return PhaslitL10n.format(
+                "error.capture.devicePropertyUnavailable",
+                property,
+                Self.formatStatus(status)
+            )
         case .selfProcessNotFound:
-            return "自プロセスの AudioObjectID を特定できないため、フィードバックループ防止のためシステム全体のキャプチャを中止しました。"
+            return PhaslitL10n.string("error.capture.selfProcessNotFound")
         case .processNotFound(let objectID):
-            return "選択されたアプリ（ObjectID: \(objectID)）が見つかりません。一覧を更新して再度お試しください。"
+            return PhaslitL10n.format("error.capture.processNotFound", UInt64(objectID))
         case .tapCreationFailed(let status):
-            return "Process Tap の作成に失敗しました（\(Self.formatStatus(status))）。"
+            return PhaslitL10n.format("error.capture.tapCreationFailed", Self.formatStatus(status))
         case .aggregateDeviceCreationFailed(let status):
-            return "Aggregate Device の作成に失敗しました（\(Self.formatStatus(status))）。"
+            return PhaslitL10n.format("error.capture.aggregateDeviceCreationFailed", Self.formatStatus(status))
         case .unsupportedAudioFormat(let description):
-            return "未対応のオーディオフォーマットです（\(description)）。"
+            return PhaslitL10n.format("error.capture.unsupportedAudioFormat", description)
         case .ioProcCreationFailed(let status):
-            return "オーディオ IO コールバックの登録に失敗しました（\(Self.formatStatus(status))）。"
+            return PhaslitL10n.format("error.capture.ioProcCreationFailed", Self.formatStatus(status))
         case .ioStartFailed(let status):
-            return "オーディオ出力の開始に失敗しました（\(Self.formatStatus(status))）。"
+            return PhaslitL10n.format("error.capture.ioStartFailed", Self.formatStatus(status))
         case .unexpected(let description):
-            return "オーディオ処理で予期しないエラーが発生しました（\(description)）。"
+            return PhaslitL10n.format("error.capture.unexpected", description)
         }
     }
 
     package var recoverySuggestion: String? {
         switch self {
         case .permissionDenied, .tapCreationFailed:
-            return "システム設定の「プライバシーとセキュリティ」＞「画面収録とシステムオーディオ録音」で Phaslit を許可し、再試行してください。"
+            return PhaslitL10n.string("error.capture.recovery.permissionDenied")
         case .noDefaultOutputDevice, .outputDeviceUnavailable:
-            return "ヘッドホンやスピーカーなどの出力デバイスが接続されているか確認し、再度開始してください。"
+            return PhaslitL10n.string("error.capture.recovery.outputDevice")
         case .noDefaultInputDevice:
-            return "オーディオインターフェースやマイクなどの入力デバイスが接続されているか確認し、再度お試しください。"
+            return PhaslitL10n.string("error.capture.recovery.inputDevice")
         case .devicePropertyUnavailable, .aggregateDeviceCreationFailed, .ioProcCreationFailed, .ioStartFailed:
-            return "出力デバイスの接続状態を確認のうえ、もう一度開始をお試しください。"
+            return PhaslitL10n.string("error.capture.recovery.deviceOperation")
         case .selfProcessNotFound:
-            return "アプリを再起動してからもう一度お試しください。"
+            return PhaslitL10n.string("error.capture.recovery.restartApp")
         case .processNotFound:
-            return "対象アプリが起動しているか確認し、一覧を更新して選択し直してください。"
+            return PhaslitL10n.string("error.capture.recovery.processNotFound")
         case .unsupportedAudioFormat:
-            return "Audio MIDI 設定で出力デバイスのフォーマット（32-bit Float PCM 対応）を確認してください。"
+            return PhaslitL10n.string("error.capture.recovery.unsupportedFormat")
         case .unexpected:
-            return "問題が続く場合はアプリを再起動してお試しください。"
+            return PhaslitL10n.string("error.capture.recovery.unexpected")
         }
     }
 

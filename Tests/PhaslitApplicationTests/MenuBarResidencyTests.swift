@@ -6,6 +6,7 @@ import PhaslitDSP
 import PhaslitFilePlayback
 import PhaslitInputMonitor
 import PhaslitLiveCapture
+import PhaslitLocalization
 import Testing
 
 @testable import PhaslitApplication
@@ -22,10 +23,18 @@ struct MenuBarResidencyTests {
         #expect(Set(presentations.map(\.systemImageName)).count == statuses.count)
         #expect(Set(presentations.map(\.accessibilityLabel)).count == statuses.count)
 
-        let pausedPresentation = MenuBarIconPresentation(status: .paused)
-        #expect(pausedPresentation.systemImageName == "pause.circle")
-        #expect(pausedPresentation.accessibilityLabel == "Phaslit（一時停止）")
-        #expect(pausedPresentation.statusSummary == "一時停止")
+        PhaslitL10n.withLanguage(.en) {
+            let pausedPresentation = MenuBarIconPresentation(status: .paused)
+            #expect(pausedPresentation.systemImageName == "pause.circle")
+            #expect(pausedPresentation.accessibilityLabel == "Phaslit: Paused")
+            #expect(pausedPresentation.statusSummary == "Paused")
+        }
+        PhaslitL10n.withLanguage(.ja) {
+            let pausedPresentation = MenuBarIconPresentation(status: .paused)
+            #expect(pausedPresentation.systemImageName == "pause.circle")
+            #expect(pausedPresentation.accessibilityLabel == "Phaslit: 一時停止")
+            #expect(pausedPresentation.statusSummary == "一時停止")
+        }
 
         for presentation in presentations {
             #expect(
@@ -294,13 +303,25 @@ struct MenuBarResidencyTests {
         )
         harness.controller.handleApplicationDidFinishLaunching()
 
-        #expect(harness.viewModel.inputMonitor.menuBarToggleLabel == "入力モニター")
-        #expect(harness.viewModel.inputMonitor.menuBarStatusDetail == nil)
+        PhaslitL10n.withLanguage(.en) {
+            #expect(harness.viewModel.inputMonitor.menuBarToggleLabel == "Input Monitor")
+            #expect(harness.viewModel.inputMonitor.menuBarStatusDetail == nil)
+        }
+        PhaslitL10n.withLanguage(.ja) {
+            #expect(harness.viewModel.inputMonitor.menuBarToggleLabel == "入力モニター")
+            #expect(harness.viewModel.inputMonitor.menuBarStatusDetail == nil)
+        }
 
         await harness.viewModel.inputMonitor.startMonitoringAsync()
         #expect(harness.viewModel.inputMonitor.isRunning)
-        #expect(harness.viewModel.inputMonitor.menuBarToggleLabel == "入力モニター: ON (8.4 ms)")
-        #expect(harness.viewModel.inputMonitor.menuBarStatusDetail == "入力: USB Guitar (8.4 ms)")
+        PhaslitL10n.withLanguage(.en) {
+            #expect(harness.viewModel.inputMonitor.menuBarToggleLabel == "Input Monitor: ON (8.4 ms)")
+            #expect(harness.viewModel.inputMonitor.menuBarStatusDetail == "Input: USB Guitar (8.4 ms)")
+        }
+        PhaslitL10n.withLanguage(.ja) {
+            #expect(harness.viewModel.inputMonitor.menuBarToggleLabel == "入力モニター: ON (8.4 ms)")
+            #expect(harness.viewModel.inputMonitor.menuBarStatusDetail == "入力: USB Guitar (8.4 ms)")
+        }
         #expect(harness.suddenTermination.disableCount == 1)
         #expect(harness.suddenTermination.enableCount == 0)
 
@@ -309,7 +330,9 @@ struct MenuBarResidencyTests {
         #expect(harness.viewModel.inputMonitor.isRunning)
         #expect(!harness.viewModel.inputMonitor.isLevelPollingTimerActive)
         #expect(!harness.viewModel.inputMonitor.isLatencyPollingTimerActive)
-        #expect(harness.viewModel.inputMonitor.menuBarToggleLabel == "入力モニター: ON (8.4 ms)")
+        PhaslitL10n.withLanguage(.en) {
+            #expect(harness.viewModel.inputMonitor.menuBarToggleLabel == "Input Monitor: ON (8.4 ms)")
+        }
 
         // Reconfiguring state updates menu bar summary cleanly.
         harness.viewModel.inputMonitor.handleEngineEvent(
@@ -321,8 +344,14 @@ struct MenuBarResidencyTests {
                 )
             )
         )
-        #expect(harness.viewModel.inputMonitor.menuBarToggleLabel == "入力モニター: 再接続中…")
-        #expect(harness.viewModel.inputMonitor.menuBarStatusDetail == "入力: USB Guitar（再接続中…）")
+        PhaslitL10n.withLanguage(.en) {
+            #expect(harness.viewModel.inputMonitor.menuBarToggleLabel == "Input Monitor (Reconnecting…)")
+            #expect(harness.viewModel.inputMonitor.menuBarStatusDetail == "Input: USB Guitar (Reconnecting…)")
+        }
+        PhaslitL10n.withLanguage(.ja) {
+            #expect(harness.viewModel.inputMonitor.menuBarToggleLabel == "入力モニター（再接続中…）")
+            #expect(harness.viewModel.inputMonitor.menuBarStatusDetail == "入力: USB Guitar（再接続中…）")
+        }
 
         // Quitting from menu bar tears down the active input monitor session and releases sudden termination protection.
         harness.controller.requestQuit()

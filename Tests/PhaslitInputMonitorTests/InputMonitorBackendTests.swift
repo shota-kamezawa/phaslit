@@ -2,13 +2,14 @@ import CPhaslitAtomics
 import CoreAudio
 import Foundation
 import PhaslitCoreAudioHAL
+import PhaslitLocalization
 import Testing
 
 @testable import PhaslitInputMonitor
 
 @Suite("InputMonitorBackend and IOProc Tests")
 struct InputMonitorBackendTests {
-    @Test("InputMonitorError provides Japanese descriptions, recovery suggestions, and AudioCaptureError wrapping")
+    @Test("InputMonitorError provides localized descriptions, recovery suggestions, and AudioCaptureError wrapping")
     func errorClassificationAndWrapping() throws {
         #expect(InputMonitorError.microphonePermissionDenied(status: .denied).isPermissionError)
         #expect(InputMonitorError.microphonePermissionDenied(status: .notDetermined).isPermissionError)
@@ -94,12 +95,19 @@ struct InputMonitorBackendTests {
             (.ioStartFailed(status: -1), ["-1"]),
             (.unexpected(description: "boom"), ["boom"]),
         ]
-        for (error, expectedTokens) in errorsWithExpectedTokens {
-            let description = try #require(error.errorDescription)
-            #expect(!description.isEmpty)
-            #expect(error.recoverySuggestion?.isEmpty == false)
-            for token in expectedTokens {
-                #expect(description.contains(token), "Expected '\(token)' in '\(description)'")
+        for language in [PhaslitLanguage.en, .ja] {
+            try PhaslitL10n.withLanguage(language) {
+                for (error, expectedTokens) in errorsWithExpectedTokens {
+                    let description = try #require(error.errorDescription)
+                    #expect(!description.isEmpty)
+                    #expect(error.recoverySuggestion?.isEmpty == false)
+                    for token in expectedTokens {
+                        #expect(
+                            description.contains(token),
+                            "Expected '\(token)' in '\(description)' [\(language.rawValue)]"
+                        )
+                    }
+                }
             }
         }
     }

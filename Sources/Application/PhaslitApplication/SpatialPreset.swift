@@ -1,5 +1,6 @@
 import Foundation
 import PhaslitDSP
+import PhaslitLocalization
 
 /// Validation errors returned when creating, renaming, updating, or deleting presets.
 package enum PresetValidationError: LocalizedError, Equatable, Sendable {
@@ -12,15 +13,15 @@ package enum PresetValidationError: LocalizedError, Equatable, Sendable {
     package var errorDescription: String? {
         switch self {
         case .emptyName:
-            return "プリセット名を入力してください。"
+            return PhaslitL10n.string("error.preset.emptyName")
         case .nameTooLong(let maxLength):
-            return "プリセット名は \(maxLength) 文字以内で入力してください。"
+            return PhaslitL10n.format("error.preset.nameTooLong", maxLength)
         case .duplicateName(let name):
-            return "「\(name)」は既に存在します。別の名前を入力してください。"
+            return PhaslitL10n.format("error.preset.duplicateName", name)
         case .builtInReadOnly:
-            return "組み込みプリセットは変更・削除できません。"
+            return PhaslitL10n.string("error.preset.builtInReadOnly")
         case .presetNotFound:
-            return "指定されたプリセットが見つかりません。"
+            return PhaslitL10n.string("error.preset.notFound")
         }
     }
 }

@@ -1,6 +1,7 @@
 import CoreAudio
 import Foundation
 import PhaslitCoreAudioHAL
+import PhaslitLocalization
 
 /// Input channel routing mode for hardware input monitoring.
 ///
@@ -36,9 +37,13 @@ package enum InputMonitorChannelRouting: Hashable, Identifiable, Sendable, Codab
     package var displayName: String {
         switch self {
         case .mono(let channelIndex):
-            return "Ch \(max(0, channelIndex) + 1) (Mono → 両耳)"
+            return PhaslitL10n.format("audio.inputMonitor.channel.mono", max(0, channelIndex) + 1)
         case .stereo(let leftChannelIndex, let rightChannelIndex):
-            return "Ch \(max(0, leftChannelIndex) + 1)-\(max(0, rightChannelIndex) + 1) (Stereo)"
+            return PhaslitL10n.format(
+                "audio.inputMonitor.channel.stereo",
+                max(0, leftChannelIndex) + 1,
+                max(0, rightChannelIndex) + 1
+            )
         }
     }
 

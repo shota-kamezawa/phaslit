@@ -5,6 +5,7 @@ import PhaslitDSP
 import PhaslitFilePlayback
 import PhaslitInputMonitor
 import PhaslitLiveCapture
+import PhaslitLocalization
 import Testing
 
 @testable import PhaslitApplication
@@ -405,43 +406,45 @@ struct InputMonitorViewModelTests {
         )
         #expect(fixture.viewModel.statusNotice?.contains("USB Headphones") == true)
 
-        fixture.viewModel.handleEngineEvent(
-            .outputDeviceFallbackToSystemDefault(
-                unavailableDeviceUID: usbHeadphones.uid,
-                fallbackDevice: builtInSpeakers
-            )
-        )
-        #expect(fixture.viewModel.currentOutputDevice == builtInSpeakers)
-        #expect(fixture.viewModel.statusNotice?.contains("システムデフォルト") == true)
-        #expect(fixture.viewModel.statusNotice?.contains("MacBook Pro Speakers") == true)
-
-        // Disconnect reconfigured -> fallback -> stateChanged(.running) preserves fallback notice.
-        fixture.viewModel.handleEngineEvent(
-            .reconfigured(
-                reason: .outputDeviceDisconnected,
-                inputDevice: builtInMic,
-                outputDevice: builtInSpeakers,
-                isAggregateDevice: true
-            )
-        )
-        fixture.viewModel.handleEngineEvent(
-            .outputDeviceFallbackToSystemDefault(
-                unavailableDeviceUID: usbHeadphones.uid,
-                fallbackDevice: builtInSpeakers
-            )
-        )
-        fixture.viewModel.handleEngineEvent(
-            .stateChanged(
-                .running(
-                    inputDevice: builtInMic,
-                    outputDevice: builtInSpeakers,
-                    bufferSize: .frames128
+        PhaslitL10n.withLanguage(.en) {
+            fixture.viewModel.handleEngineEvent(
+                .outputDeviceFallbackToSystemDefault(
+                    unavailableDeviceUID: usbHeadphones.uid,
+                    fallbackDevice: builtInSpeakers
                 )
             )
-        )
-        #expect(fixture.viewModel.currentOutputDevice == builtInSpeakers)
-        #expect(fixture.viewModel.statusNotice?.contains("システムデフォルト") == true)
-        #expect(fixture.viewModel.statusNotice?.contains("MacBook Pro Speakers") == true)
+            #expect(fixture.viewModel.currentOutputDevice == builtInSpeakers)
+            #expect(fixture.viewModel.statusNotice?.contains("System Default") == true)
+            #expect(fixture.viewModel.statusNotice?.contains("MacBook Pro Speakers") == true)
+
+            // Disconnect reconfigured -> fallback -> stateChanged(.running) preserves fallback notice.
+            fixture.viewModel.handleEngineEvent(
+                .reconfigured(
+                    reason: .outputDeviceDisconnected,
+                    inputDevice: builtInMic,
+                    outputDevice: builtInSpeakers,
+                    isAggregateDevice: true
+                )
+            )
+            fixture.viewModel.handleEngineEvent(
+                .outputDeviceFallbackToSystemDefault(
+                    unavailableDeviceUID: usbHeadphones.uid,
+                    fallbackDevice: builtInSpeakers
+                )
+            )
+            fixture.viewModel.handleEngineEvent(
+                .stateChanged(
+                    .running(
+                        inputDevice: builtInMic,
+                        outputDevice: builtInSpeakers,
+                        bufferSize: .frames128
+                    )
+                )
+            )
+            #expect(fixture.viewModel.currentOutputDevice == builtInSpeakers)
+            #expect(fixture.viewModel.statusNotice?.contains("System Default") == true)
+            #expect(fixture.viewModel.statusNotice?.contains("MacBook Pro Speakers") == true)
+        }
 
         // Reconfiguration failure clears telemetry and shows error message.
         fixture.viewModel.handleEngineEvent(
@@ -574,11 +577,20 @@ struct InputMonitorViewModelTests {
             isMeasured: true
         )
         #expect(InputMonitorViewModel.formatCompactLatency(metrics) == "9.4 ms")
-        let breakdown = InputMonitorViewModel.formatLatencyBreakdown(metrics)
-        #expect(breakdown.contains("9.4 ms"))
-        #expect(breakdown.contains("実測 / 128 frames"))
-        #expect(breakdown.contains("Private Aggregate"))
-        #expect(breakdown.contains("48 kHz"))
+        PhaslitL10n.withLanguage(.en) {
+            let breakdown = InputMonitorViewModel.formatLatencyBreakdown(metrics)
+            #expect(breakdown.contains("9.4 ms"))
+            #expect(breakdown.contains("Measured, 128 frames"))
+            #expect(breakdown.contains("Private Aggregate"))
+            #expect(breakdown.contains("48 kHz"))
+        }
+        PhaslitL10n.withLanguage(.ja) {
+            let breakdown = InputMonitorViewModel.formatLatencyBreakdown(metrics)
+            #expect(breakdown.contains("9.4 ms"))
+            #expect(breakdown.contains("実測・128 frames"))
+            #expect(breakdown.contains("集約デバイス"))
+            #expect(breakdown.contains("48 kHz"))
+        }
     }
 
     // MARK: - Helpers

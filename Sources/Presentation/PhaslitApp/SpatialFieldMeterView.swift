@@ -1,6 +1,7 @@
 import Foundation
 import PhaslitApplication
 import PhaslitDSP
+import PhaslitLocalization
 import SwiftUI
 
 /// Visual preview of the stereo spatial soft-mask curve across L (-1.0) to R (+1.0),
@@ -24,9 +25,9 @@ struct SpatialFieldMeterView: View {
     static func interactionHelpText(for axis: SpatialSlitAxis) -> String {
         switch axis {
         case .space:
-            return "ダブルクリックで Pan を中央（0.00）にリセット"
+            return PhaslitL10n.string("spectrum.curve.help.space")
         case .motion:
-            return "ダブルクリックで Motion 位置を 0（0.00）にリセット"
+            return PhaslitL10n.string("spectrum.curve.help.motion")
         }
     }
 
