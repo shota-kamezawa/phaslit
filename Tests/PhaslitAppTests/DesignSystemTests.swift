@@ -416,6 +416,35 @@ struct DesignSystemTests {
             }
         }
     }
+    @Test("OffscreenThemeIsolation pins standard macOS accent keys without dropping existing argumentDomain entries")
+    func offscreenThemeIsolationPreservesExistingArgumentDomainEntries() {
+        // Given
+        let defaults = UserDefaults.standard
+        let originalDomain = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        defer {
+            if originalDomain.isEmpty {
+                defaults.removeVolatileDomain(forName: UserDefaults.argumentDomain)
+            } else {
+                defaults.setVolatileDomain(originalDomain, forName: UserDefaults.argumentDomain)
+            }
+        }
+
+        let sentinelKey = "phaslit.offscreenThemeTest.sentinel"
+        var seededDomain = originalDomain
+        seededDomain[sentinelKey] = "preserved"
+        seededDomain["AppleAccentColor"] = 5
+        defaults.setVolatileDomain(seededDomain, forName: UserDefaults.argumentDomain)
+
+        // When
+        OffscreenThemeIsolation.applyStandardMacOSTheme(to: defaults)
+
+        // Then
+        let updated = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        #expect(updated[sentinelKey] as? String == "preserved")
+        #expect(updated["AppleAccentColor"] as? Int == OffscreenThemeIsolation.standardAccentColorValue)
+        #expect(updated["AppleAquaColorVariant"] as? Int == OffscreenThemeIsolation.standardAquaColorVariantValue)
+        #expect(updated["AppleHighlightColor"] as? String == OffscreenThemeIsolation.standardHighlightColorValue)
+    }
 }
 
 private final class HoverStateBox {

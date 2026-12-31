@@ -12,6 +12,35 @@ import Testing
 
 @testable import PhaslitApp
 
+// MARK: - Offscreen Theme Isolation
+
+/// Pins the process-local AppKit accent and Aqua variant defaults to standard macOS blue
+/// before `NSApplication.shared` caches system colors, avoiding host theme leakage in renders.
+@MainActor
+enum OffscreenThemeIsolation {
+    static let standardAccentColorValue = 4
+    static let standardAquaColorVariantValue = 1
+    static let standardHighlightColorValue = "0.698039 0.843137 1.000000 Blue"
+
+    private static var isApplied = false
+
+    static func applyStandardMacOSThemeIfNeeded(to userDefaults: UserDefaults = .standard) {
+        guard !isApplied else {
+            return
+        }
+        applyStandardMacOSTheme(to: userDefaults)
+        isApplied = true
+    }
+
+    static func applyStandardMacOSTheme(to userDefaults: UserDefaults = .standard) {
+        var domain = userDefaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        domain["AppleAccentColor"] = standardAccentColorValue
+        domain["AppleAquaColorVariant"] = standardAquaColorVariantValue
+        domain["AppleHighlightColor"] = standardHighlightColorValue
+        userDefaults.setVolatileDomain(domain, forName: UserDefaults.argumentDomain)
+    }
+}
+
 // MARK: - Shared Offscreen Render Host
 
 enum OffscreenCaptureError: Error {
@@ -32,6 +61,7 @@ final class OffscreenRenderHost {
         size: CGSize,
         windowTitle: String = "Phaslit"
     ) {
+        OffscreenThemeIsolation.applyStandardMacOSThemeIfNeeded()
         _ = NSApplication.shared
         self.size = size
         self.previousAppAppearance = NSApp.appearance
