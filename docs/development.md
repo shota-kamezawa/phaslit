@@ -55,20 +55,23 @@ mise x -- lefthook install
 | 対象領域 | 想定読者・用途 | 言語 | 例外・補足 |
 | - | - | - | - |
 | `README.md`・`AGENTS.md`・`docs/*.md` | メンテナー・コントリビュータ・開発エージェント | 日本語 | `README.md` は日本語原本。識別子・コマンド・コード例は原表記 |
-| `README.en.md` | 日本語圏外のユーザー | 英語 | `README.md` と 1 行ずつ構造・リンクを同期（言語切替リンクの日本語表記のみ例外） |
+| `README.en.md` | 日本語圏外のユーザー | 英語 | `README.md` と 1 行ずつ構造・リンク・`docs/images/{ja,en}/` 対応を同期（言語切替リンクの日本語表記のみ例外） |
 | `specs/quint/*.qnt` のコメント | メンテナー・仕様レビュー | 日本語 | モデル定義・識別子は英語 |
-| macOS アプリ UI 文言・`LocalizedError`（`Sources/`） | エンドユーザー | 日本語 | 技術用語・単位は英語表記可 |
+| macOS アプリ UI 文言・`LocalizedError`・権限説明（`*.lproj/*.strings`） | エンドユーザー | 英語（ベース）＋日本語 | `PhaslitLocalization` の `Localizable.strings` と `Resources/<lang>.lproj/InfoPlist.strings` で管理。技術用語・単位・組み込みプリセット名は英語共通維持 |
 | GitHub リリースノート・依存更新 PR の自動生成本文 | GitHub 閲覧者・レビュアー | 日本語 | `check:lang` の許可リスト登録済み関数内のみ |
+| `Sources/` の Swift 文字列リテラル | アプリ実装・CLI | 英語のみ | バッククォート例外なし（UI 文言の日本語直書きを禁止し `.strings` へ外出し） |
 | `Sources/`・`Tests/` のコメント・Doc コメント | 開発者・コードレビュー | 英語 | バッククォート内の UI 文言引用は許容 |
 | `Tests/` の `@Test("...")` / `@Suite("...")` 表示名 | 開発者・CI ログ | 英語 | バッククォート内の UI 文言引用は許容 |
-| `Sources/Presentation/PhaslitBenchmark/` のエラー文・ヘルプ・出力 | 開発者・CLI 実行ログ | 英語 | バッククォート例外なし（全文字列を検査） |
+| `Sources/Presentation/PhaslitBenchmark/` のエラー文・ヘルプ・出力 | 開発者・CLI 実行ログ | 英語 | `PhaslitDSP` の `STFTPipelineError` とともに英語固定 |
 | `mise-tasks/` のコメント（`# MISE` / `# USAGE` 含む）・docstring・`# noqa` 理由 | 開発者・コードレビュー | 英語 | バッククォート内の UI 文言引用は許容 |
 | `mise-tasks/`（`_tests/` 除く）の CLI 出力・例外・違反メッセージ | 開発者・CI ログ | 英語 | 上記 GitHub 本文生成関数内の文字列のみ除外 |
 
 ### 機械検証と例外運用（`mise run check:lang`）
 
-- `mise run check:lang` が英語原則領域への日本語混入および `README.md` / `README.en.md` の同期状態を静的に検知します。
-- `README.md` と `README.en.md` は総行数・行ごとの Markdown/HTML 構造（`alt` / `title` 属性を除く）・リンク／画像パスの一致、および `README.en.md` の日本語残存（言語切替リンクの `README.md` アンカー内を除く）を検査します。
+- `mise run check:lang` が英語原則領域への日本語混入、`.strings` リソースの整合性、および `README.md` / `README.en.md` の同期状態を静的に検知します。
+- `Sources/` 配下の Swift 文字列リテラルにはバッククォート例外を設けず、日本語直書きを全面禁止します（ユーザー向け文言は `PhaslitL10n` 経由で `.strings` から参照します）。
+- `.strings` 検証では `Sources/Core/PhaslitLocalization/Resources/<lang>.lproj/Localizable.strings` と `Resources/<lang>.lproj/InfoPlist.strings` を対象に、`plutil -lint` 構文検査・重複キー／空値禁止・ベースロケール（`en`）とのキー完全一致・位置指定子を含む書式指定子一致・両バンドル間の `<lang>.lproj` ロケール一覧一致を検証します。
+- `README.md` と `README.en.md` は総行数・行ごとの Markdown/HTML 構造（`alt` / `title` 属性を除く）・リンク／画像パスの一致、および `README.en.md` の日本語残存（言語切替リンクの `README.md` アンカー内を除く）を検査します。ローカライズ済みスクリーンショットは `README.md` の `docs/images/ja/<filename>` と `README.en.md` の `docs/images/en/<filename>` が同一ファイル名で対応していること、`docs/images/ja/` ↔ `docs/images/en/` の実ファイル存在およびディレクトリ内のペア一致を検証し、それ以外のリンク・共有アイコン（`docs/images/phaslit-app-icon-*.png` 等）は完全一致を要求します。
 - 英語コメント・docstring・`@Test` / `@Suite` 表示名の中で macOS アプリの UI 文言を引用する場合は、インラインのバッククォート（例: `` `システムデフォルト` ``）で囲みます。バッククォート外や未閉じバッククォートの日本語は違反として検知されます。
 - GitHub 向け日本語本文（リリースノート・依存更新 PR 本文）は、`check:lang` の許可リストに登録された本文生成関数内の文字列リテラルのみ検査対象から除外します（関数内のコメント・docstring は通常どおり英語で記述します）。
 
@@ -96,7 +99,7 @@ mise x -- lefthook install
 各生成タスクの引数・出力先オプションは `mise run <task> --help` を参照してください。環境依存のフォールバックや通常テストとの分離設計のみ補足します。
 
 - **`.app` バンドル生成（`mise run build`）**: Xcode（`actool`）導入済み環境では `Resources/AppIcon.icon` から Liquid Glass 対応の `Assets.car` をコンパイルしつつ互換 `Resources/AppIcon.icns` を同梱し、Command Line Tools のみの環境では互換 `Resources/AppIcon.icns` へフォールバックします（生成後の起動は `open build/Phaslit.app`）。
-- **README スクリーンショット / UI ビジュアルカタログ（`mise run generate:screenshots` / `mise run generate:ui-catalog`）**: 実音声ファイルを使わず合成データとモック状態のオフスクリーン描画テストで決定的に生成します。通常の `mise run test` / `mise run coverage` 実行時は対応環境変数未指定のため自動スキップされ、カバレッジ計測から分離されます（UI カタログの必須シーン・制約は [docs/design.md](design.md) を参照）。
+- **README スクリーンショット / UI ビジュアルカタログ（`mise run generate:screenshots` / `mise run generate:ui-catalog`）**: 実音声ファイルを使わず合成データとモック状態のオフスクリーン描画テストで決定的に生成します。`generate:screenshots` は 1 回の実行で `docs/images/ja/`（`README.md` 用）と `docs/images/en/`（`README.en.md` 用）の両方に計 8 枚の Retina PNG を生成し、`generate:ui-catalog` は `--locale en|ja`（既定 `en`）で指定言語の 15 シーン × Light / Dark カタログを生成します。通常の `mise run test` / `mise run coverage` 実行時は対応環境変数未指定のため自動スキップされ、カバレッジ計測から分離されます（UI カタログの必須シーン・制約は [docs/design.md](design.md) を参照）。
 - **アプリアイコン派生アセット（`mise run generate:icons`）**: `Resources/AppIcon.icon` 更新時に Xcode 同梱の Icon Composer（`ictool`）と `iconutil` で README 用 Light/Dark PNG と互換 `.icns` を再生成します（`ictool` は `xcode-select -p` 配下から自動検出）。
 
 ## オフライン DSP 定量解析 CLI（`phaslit-analyze`）
