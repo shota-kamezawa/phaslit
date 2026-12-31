@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -31,6 +32,109 @@ BASE_LOCALIZATION = "en"
 INFO_PLIST_STRINGS_NAME = "InfoPlist.strings"
 MIN_MACOS_DEPLOYMENT_TARGET = "14.2"
 VALID_CONFIGURATIONS: frozenset[str] = frozenset({"debug", "release"})
+SDK_VERSION_PATTERN = re.compile(r"\d+(?:\.\d+){1,2}")
+LC_BUILD_VERSION_MINOS_PATTERN = re.compile(r"^\s*minos\s+(\S+)\s*$")
+LC_BUILD_VERSION_SDK_PATTERN = re.compile(r"^\s*sdk\s+(\S+)\s*$")
+
+
+def resolve_macos_sdk_version(
+    *,
+    runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+) -> str | None:
+    """Resolve the active macOS SDK version string via xcrun."""
+    try:
+        res = runner(
+            ["xcrun", "--sdk", "macosx", "--show-sdk-version"],
+            capture_output=True,
+            text=True,
+        )
+    except OSError as exc:
+        print(f"Error: Failed to invoke xcrun to resolve macOS SDK version: {exc}", file=sys.stderr)
+        return None
+    if res.returncode != 0:
+        detail = res.stderr.strip() or res.stdout.strip() or f"exit code {res.returncode}"
+        print(f"Error: Failed to resolve macOS SDK version via xcrun: {detail}", file=sys.stderr)
+        return None
+    version = res.stdout.strip()
+    if not version or SDK_VERSION_PATTERN.fullmatch(version) is None:
+        print(
+            f"Error: Unexpected macOS SDK version reported by xcrun: '{version}'.",
+            file=sys.stderr,
+        )
+        return None
+    return version
+
+
+def normalize_version_tuple(version: str) -> tuple[int, int, int]:
+    """Normalize a 2- or 3-component dotted version string to a 3-integer tuple."""
+    parts = [int(part) for part in version.strip().split(".")]
+    while len(parts) < 3:
+        parts.append(0)
+    return (parts[0], parts[1], parts[2])
+
+
+def parse_lc_build_version(otool_output: str) -> tuple[str, str] | None:
+    """Extract (minos, sdk) version strings from the LC_BUILD_VERSION section of otool -l output."""
+    in_block = False
+    minos: str | None = None
+    sdk: str | None = None
+    for line in otool_output.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("cmd "):
+            if in_block:
+                break
+            in_block = stripped == "cmd LC_BUILD_VERSION"
+            continue
+        if not in_block:
+            continue
+        minos_match = LC_BUILD_VERSION_MINOS_PATTERN.match(line)
+        if minos_match:
+            minos = minos_match.group(1)
+            continue
+        sdk_match = LC_BUILD_VERSION_SDK_PATTERN.match(line)
+        if sdk_match:
+            sdk = sdk_match.group(1)
+    if minos is None or sdk is None:
+        return None
+    return (minos, sdk)
+
+
+def verify_executable_build_version(
+    executable: Path,
+    *,
+    expected_minos: str,
+    expected_sdk: str,
+    runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+) -> int:
+    """Verify that the built Mach-O records expected minos and sdk versions in LC_BUILD_VERSION."""
+    try:
+        res = runner(
+            ["otool", "-l", str(executable)],
+            capture_output=True,
+            text=True,
+        )
+    except OSError as exc:
+        print(f"Error: Failed to invoke otool to inspect {executable}: {exc}", file=sys.stderr)
+        return 1
+    if res.returncode != 0:
+        detail = res.stderr.strip() or res.stdout.strip() or f"exit code {res.returncode}"
+        print(f"Error: otool -l failed for {executable}: {detail}", file=sys.stderr)
+        return 1
+    parsed = parse_lc_build_version(res.stdout)
+    if parsed is None:
+        print(f"Error: LC_BUILD_VERSION (minos/sdk) not found in {executable}.", file=sys.stderr)
+        return 1
+    actual_minos, actual_sdk = parsed
+    if normalize_version_tuple(actual_minos) != normalize_version_tuple(expected_minos) or normalize_version_tuple(
+        actual_sdk
+    ) != normalize_version_tuple(expected_sdk):
+        print(
+            f"Error: Unexpected LC_BUILD_VERSION in {executable}: "
+            f"minos={actual_minos} sdk={actual_sdk} (expected minos={expected_minos} sdk={expected_sdk}).",
+            file=sys.stderr,
+        )
+        return 1
+    return 0
 
 
 def configuration_from_env(environ: Mapping[str, str] | None = None) -> str:
@@ -227,7 +331,11 @@ def main(
             )
             return 1
 
-    print(f"==> Building {PRODUCT_NAME} ({configuration})...")
+    sdk_version = resolve_macos_sdk_version(runner=runner)
+    if sdk_version is None:
+        return 1
+
+    print(f"==> Building {PRODUCT_NAME} ({configuration}, minos={MIN_MACOS_DEPLOYMENT_TARGET}, sdk={sdk_version})...")
     scratch_args: list[str] = []
     resolved_scratch = resolve_scratch_path(resolved_root, usage_str("scratch_path", environ=environ))
     if resolved_scratch is not None:
@@ -244,6 +352,14 @@ def main(
             configuration,
             "--product",
             PRODUCT_NAME,
+            "-Xlinker",
+            "-platform_version",
+            "-Xlinker",
+            "macos",
+            "-Xlinker",
+            MIN_MACOS_DEPLOYMENT_TARGET,
+            "-Xlinker",
+            sdk_version,
         ]
     )
     if build_res.returncode != 0:
@@ -273,6 +389,15 @@ def main(
     if not (executable_src.is_file() and os.access(executable_src, os.X_OK)):
         print(f"Error: Built executable not found at {executable_src}", file=sys.stderr)
         return 1
+
+    build_version_code = verify_executable_build_version(
+        executable_src,
+        expected_minos=MIN_MACOS_DEPLOYMENT_TARGET,
+        expected_sdk=sdk_version,
+        runner=runner,
+    )
+    if build_version_code != 0:
+        return build_version_code
 
     localization_bundle_src = bin_dir / LOCALIZATION_BUNDLE_NAME
     if not localization_bundle_src.is_dir():
