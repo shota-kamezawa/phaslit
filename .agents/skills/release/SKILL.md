@@ -33,14 +33,13 @@ description: >-
 
 1. クリーンな作業ツリーで `origin/main` からブランチを作成する:
    ```bash
-   git checkout -b release/vX.Y.Z origin/main
+   git switch --no-track -c release/vX.Y.Z origin/main
    ```
-2. `Resources/Info.plist` を更新し、整形と整合性検証を行う:
+2. `Resources/Info.plist` を更新して整形する（形式検証は後続の `mise run check` で実行される）:
    ```bash
    /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString X.Y.Z" Resources/Info.plist
    /usr/libexec/PlistBuddy -c "Set :CFBundleVersion <NEW_BUILD_NUMBER>" Resources/Info.plist
    mise run format:dprint
-   mise run check:release-version X.Y.Z
    ```
 3. [`docs/development.md`](../../../docs/development.md) に沿って README 用サムネイル（スクリーンショット）とアイコン派生アセットを最新化する:
    - スクリーンショット再生成: `mise run generate:screenshots` を実行し、`docs/images/ja/`・`docs/images/en/` の差分を確認・反映する。
@@ -63,9 +62,9 @@ description: >-
    本番リリースを実行する前に、[`.github/arbitre.yaml`](../../../.github/arbitre.yaml) の `required-checks` に定義された必須チェックの最新実行（最大 ID）がすべて `completed` かつ `success` であることを確認する。
 2. ユーザーの最終承認を得てから、[`docs/release.md`](../../../docs/release.md) の入口コマンドでワークフローを実行する:
    ```bash
-   gh workflow run release.yml --ref main -f version=X.Y.Z
+   gh workflow run release.yml --ref main
    ```
-   （事前検証のみの場合は `-f dry_run=true` を付与する。）
+   （公開バージョンは `origin/main` の `Resources/Info.plist` から自動解決される。事前検証のみの場合は `-f dry_run=true` を付与する。）
 
 ## 4. 実行監視と公開結果の確認
 

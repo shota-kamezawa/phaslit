@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# MISE description="Verify release branch, version, tag uniqueness, and required CI checks"
+# MISE description="Verify branch, Info.plist version/build, remote tag/release absence, and required CI checks"
 # MISE hide=true
 """Release helper: preflight verification."""
 
