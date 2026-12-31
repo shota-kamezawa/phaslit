@@ -25,7 +25,7 @@ class OutputDirFromEnvTests(unittest.TestCase):
 
 
 class MainTests(unittest.TestCase):
-    def test_runs_screenshot_test_and_verifies_all_expected_files(self) -> None:
+    def test_runs_screenshot_test_and_verifies_all_expected_localized_files(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             out_dir = root / "custom-out"
@@ -36,8 +36,10 @@ class MainTests(unittest.TestCase):
                     return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
                 captured["cmd"] = cmd
                 captured["env"] = kwargs.get("env")
-                for filename in screenshots.EXPECTED_FILES:
-                    (out_dir / filename).write_bytes(b"PNGDATA")
+                for rel_path in screenshots.expected_relative_paths():
+                    target = out_dir / rel_path
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(b"PNGDATA")
                 return subprocess.CompletedProcess(cmd, 0)
 
             out = io.StringIO()
@@ -50,6 +52,7 @@ class MainTests(unittest.TestCase):
                 )
 
             self.assertEqual(code, 0, msg=err.getvalue())
+            self.assertEqual(len(screenshots.expected_relative_paths()), 8)
             cmd = captured["cmd"]
             self.assertIsInstance(cmd, list)
             assert isinstance(cmd, list)
@@ -60,8 +63,8 @@ class MainTests(unittest.TestCase):
             assert isinstance(env, dict)
             self.assertEqual(env["PHASLIT_SCREENSHOT_OUTPUT_DIR"], str(out_dir))
             self.assertEqual(env["EXISTING"], "1")
-            for filename in screenshots.EXPECTED_FILES:
-                self.assertIn(f"{filename} (7 bytes)", out.getvalue())
+            for rel_path in screenshots.expected_relative_paths():
+                self.assertIn(f"{rel_path} (7 bytes)", out.getvalue())
 
     def test_fails_when_expected_screenshot_is_missing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -71,7 +74,9 @@ class MainTests(unittest.TestCase):
             def fake_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
                 if cmd[:2] == ["xcrun", "--find"]:
                     return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
-                (out_dir / screenshots.EXPECTED_FILES[0]).write_bytes(b"PNG")
+                first = out_dir / screenshots.expected_relative_paths()[0]
+                first.parent.mkdir(parents=True, exist_ok=True)
+                first.write_bytes(b"PNG")
                 return subprocess.CompletedProcess(cmd, 0)
 
             err = io.StringIO()
@@ -84,6 +89,31 @@ class MainTests(unittest.TestCase):
 
             self.assertEqual(code, 1)
             self.assertIn("Expected screenshot was not created", err.getvalue())
+
+    def test_fails_when_generated_screenshot_is_empty(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out_dir = root / "out"
+
+            def fake_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+                if cmd[:2] == ["xcrun", "--find"]:
+                    return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
+                for rel_path in screenshots.expected_relative_paths():
+                    target = out_dir / rel_path
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(b"")
+                return subprocess.CompletedProcess(cmd, 0)
+
+            err = io.StringIO()
+            with redirect_stdout(io.StringIO()), redirect_stderr(err):
+                code = screenshots.main(
+                    root_dir=root,
+                    environ={"usage_output_dir": str(out_dir)},
+                    runner=fake_runner,
+                )
+
+            self.assertEqual(code, 1)
+            self.assertIn("Generated screenshot is empty", err.getvalue())
 
     def test_propagates_test_runner_failure(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

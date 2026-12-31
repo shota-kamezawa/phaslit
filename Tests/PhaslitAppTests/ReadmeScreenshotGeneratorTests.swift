@@ -6,6 +6,7 @@ import PhaslitDSP
 import PhaslitFilePlayback
 import PhaslitInputMonitor
 import PhaslitLiveCapture
+import PhaslitLocalization
 import SwiftUI
 import Testing
 
@@ -61,7 +62,7 @@ struct ReadmeScreenshotGeneratorTests {
     }
 
     @Test(
-        "Renders deterministic offscreen ContentView PNGs and exports when output directory is set",
+        "Renders deterministic offscreen ContentView PNGs for every supported locale and exports when output directory is set",
         .enabled(if: Self.isScreenshotGenerationEnabled)
     )
     func generateAndVerifyScreenshots() throws {
@@ -73,29 +74,37 @@ struct ReadmeScreenshotGeneratorTests {
         let outputDirectoryURL = URL(fileURLWithPath: rawOutputDirPath, isDirectory: true)
         try FileManager.default.createDirectory(at: outputDirectoryURL, withIntermediateDirectories: true)
 
-        for scene in Self.allScenes {
-            let pngData = try renderScene(scene)
-            OffscreenTestFixtures.assertValidPNG(
-                pngData,
-                expectedSize: Self.renderSize,
-                sceneName: scene.fileName
-            )
+        for language in PhaslitLanguage.allCases {
+            let localeDirectoryURL = outputDirectoryURL.appendingPathComponent(language.rawValue, isDirectory: true)
+            try FileManager.default.createDirectory(at: localeDirectoryURL, withIntermediateDirectories: true)
 
-            let destination = outputDirectoryURL.appendingPathComponent(scene.fileName)
-            try pngData.write(to: destination, options: .atomic)
+            try PhaslitL10n.withLanguage(language) {
+                for scene in Self.allScenes {
+                    let pngData = try renderScene(scene, language: language)
+                    OffscreenTestFixtures.assertValidPNG(
+                        pngData,
+                        expectedSize: Self.renderSize,
+                        sceneName: "\(language.rawValue)/\(scene.fileName)"
+                    )
+
+                    let destination = localeDirectoryURL.appendingPathComponent(scene.fileName)
+                    try pngData.write(to: destination, options: .atomic)
+                }
+            }
         }
     }
 
     // MARK: - Scene Rendering
 
-    private func renderScene(_ scene: ScreenshotScene) throws -> Data {
+    private func renderScene(_ scene: ScreenshotScene, language: PhaslitLanguage) throws -> Data {
         let buffer = SpatialSpectrumBuffer()
         let store = SpatialParameterStore()
         let liveBackend = OffscreenMockLiveBackend()
         let fileBackend = OffscreenMockFileBackend()
 
-        let builtInSpeakers = OffscreenTestFixtures.builtInSpeakers
+        let builtInSpeakers = OffscreenTestFixtures.builtInSpeakers(for: language)
         let studioHeadphones = OffscreenTestFixtures.studioHeadphones
+        let builtInMic = OffscreenTestFixtures.builtInMic(for: language)
         let outputCatalog = OffscreenMockOutputDeviceCatalog(
             devices: [builtInSpeakers, studioHeadphones],
             defaultDevice: builtInSpeakers
@@ -104,7 +113,7 @@ struct ReadmeScreenshotGeneratorTests {
             backend: OffscreenMockMonitorBackend(outputDevice: builtInSpeakers),
             permissionChecker: OffscreenMockMicPermissionChecker(status: .authorized),
             deviceCatalog: OffscreenMockInputDeviceCatalog(
-                devices: [OffscreenTestFixtures.usbInterfaceInput, OffscreenTestFixtures.builtInMic],
+                devices: [OffscreenTestFixtures.usbInterfaceInput, builtInMic],
                 defaultDevice: OffscreenTestFixtures.usbInterfaceInput
             ),
             reconfigurationDebounceInterval: 0,

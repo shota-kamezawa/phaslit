@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-# MISE description="Regenerate Retina README screenshots via offscreen SwiftUI rendering"
-# USAGE flag "--output-dir <dir>" help="Destination directory for PNG files (default: docs/images)"
-"""Generate deterministic Retina (2x) README screenshots."""
+# MISE description="Regenerate Retina README screenshots (en/ja) via offscreen SwiftUI rendering"
+# USAGE flag "--output-dir <dir>" help="Root output directory for <locale>/ PNGs (default: docs/images)"
+"""Generate deterministic Retina (2x) README screenshots for every supported locale."""
 
 from __future__ import annotations
 
@@ -18,6 +18,8 @@ from _lib.usage_env import usage_path
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
 
+LOCALES: tuple[str, ...] = ("ja", "en")
+
 EXPECTED_FILES: tuple[str, ...] = (
     "phaslit-main-dark.png",
     "phaslit-main-light.png",
@@ -26,17 +28,24 @@ EXPECTED_FILES: tuple[str, ...] = (
 )
 
 
+def expected_relative_paths() -> tuple[Path, ...]:
+    return tuple(Path(locale) / filename for locale in LOCALES for filename in EXPECTED_FILES)
+
+
 def output_dir_from_env(default_output_dir: Path, environ: Mapping[str, str] | None = None) -> Path:
     return usage_path("output_dir", default=default_output_dir, environ=environ) or default_output_dir
 
 
 def verify_generated_files(output_dir: Path) -> list[tuple[Path, int]]:
     results: list[tuple[Path, int]] = []
-    for filename in EXPECTED_FILES:
-        target = output_dir / filename
+    for rel_path in expected_relative_paths():
+        target = output_dir / rel_path
         if not target.is_file():
             raise FileNotFoundError(f"Expected screenshot was not created: {target}")
-        results.append((target, target.stat().st_size))
+        size = target.stat().st_size
+        if size <= 0:
+            raise ValueError(f"Generated screenshot is empty: {target}")
+        results.append((target, size))
     return results
 
 
@@ -66,7 +75,7 @@ def main(
     print("==> Generated files:")
     try:
         generated = verify_generated_files(output_dir)
-    except FileNotFoundError as exc:
+    except (FileNotFoundError, ValueError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 
