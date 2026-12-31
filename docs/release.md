@@ -26,20 +26,17 @@ Phaslit のバージョニング規約と、GitHub Actions（[`.github/workflows
 
 リリースは **バージョン更新 PR のマージ** と **`Release` ワークフロー実行** の 2 段階で進めます（`origin/main` の `Resources/Info.plist` が既に対象バージョンと一致し、タグ `vX.Y.Z` が未存在であれば段階 1 は不要です）。
 
-1. **バージョン更新 PR の作成・マージ**: [`Resources/Info.plist`](../Resources/Info.plist) を更新して整合性を確認し、PR 経由で `main` へマージします。
-   ```bash
-   mise run check:release-version X.Y.Z
-   ```
-2. **`Release` ワークフローの実行**: `main` ブランチから [`.github/workflows/release.yml`](../.github/workflows/release.yml) を `workflow_dispatch` で実行します。
+1. **バージョン更新 PR の作成・マージ**: [`Resources/Info.plist`](../Resources/Info.plist) を更新し、PR 経由で `main` へマージします（形式検証は `mise run check` および CI で自動実行されます）。
+2. **`Release` ワークフローの実行**: `main` ブランチから [`.github/workflows/release.yml`](../.github/workflows/release.yml) を `workflow_dispatch` で実行します。公開バージョンは対象コミットの [`Resources/Info.plist`](../Resources/Info.plist) から自動決定されます。
    ```bash
    # 本番リリース実行（タグ・GitHub Release を同時作成）
-   gh workflow run release.yml --ref main -f version=X.Y.Z
+   gh workflow run release.yml --ref main
 
    # 事前検証のみ（タグ・GitHub Release を作成しない）
-   gh workflow run release.yml --ref main -f version=X.Y.Z -f dry_run=true
+   gh workflow run release.yml --ref main -f dry_run=true
    ```
 
-本番リリース（`dry_run=false`）時の `release.yml` は、対象コミットに対する `main` ブランチの必須 CI（[`.github/arbitre.yaml`](../.github/arbitre.yaml) の `required-checks` で定義）の完了・成功を事前検証したうえで、リリースビルド・SHA-256 生成・Artifact Attestation 付与がすべて通った場合のみタグと GitHub Release を同時作成する設計となっており、途中失敗時にはタグを作成しません（`dry_run=true` の事前検証実行時は必須 CI チェックをスキップします）。
+本番リリース（`dry_run=false`）時の `release.yml` は、事前検証（`preflight`）で [`Resources/Info.plist`](../Resources/Info.plist) のバージョン検証、リモートに同一タグおよび GitHub Release が存在しないことの確認、最新リリースからのビルド番号（`CFBundleVersion`）単調増加確認、および対象コミットに対する `main` ブランチの必須 CI（[`.github/arbitre.yaml`](../.github/arbitre.yaml) の `required-checks` で定義）の完了・成功を通過したうえで、リリースビルド・SHA-256 生成・Artifact Attestation 付与がすべて通った場合のみタグと GitHub Release を同時作成する設計となっており、途中失敗時にはタグを作成しません（`dry_run=true` の事前検証実行時は必須 CI チェックをスキップします）。
 
 ## 配布バイナリ仕様と署名方針
 

@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 import sys
+import urllib.parse
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -54,17 +55,14 @@ def write_github_output(
             fh.write(f"{key}={value}\n")
 
 
-def read_info_plist_versions(info_plist_path: Path) -> tuple[str, str]:
-    if not info_plist_path.is_file():
-        raise ReleaseError(f"Info.plist not found: {info_plist_path}")
+def parse_info_plist_versions(content: bytes, *, source: str) -> tuple[str, str]:
     try:
-        with info_plist_path.open("rb") as fh:
-            data = plistlib.load(fh)
-    except (OSError, plistlib.InvalidFileException, ValueError) as exc:
-        raise ReleaseError(f"Failed to read Info.plist ({info_plist_path}): {exc}") from exc
+        data = plistlib.loads(content)
+    except (plistlib.InvalidFileException, ValueError) as exc:
+        raise ReleaseError(f"Failed to read Info.plist ({source}): {exc}") from exc
 
     if not isinstance(data, dict):
-        raise ReleaseError(f"Invalid Info.plist root structure: {info_plist_path}")
+        raise ReleaseError(f"Invalid Info.plist root structure: {source}")
 
     short_version = data.get("CFBundleShortVersionString")
     build_version = data.get("CFBundleVersion")
@@ -75,13 +73,17 @@ def read_info_plist_versions(info_plist_path: Path) -> tuple[str, str]:
     return short_version, build_version
 
 
-def verify_release_version(
-    expected_version: str,
-    info_plist_path: Path,
-) -> VerifiedVersion:
-    if not SEMVER_PATTERN.match(expected_version):
-        raise ReleaseError(f"Version must be a 3-part SemVer (X.Y.Z) without leading 'v' (got: '{expected_version}').")
+def read_info_plist_versions(info_plist_path: Path) -> tuple[str, str]:
+    if not info_plist_path.is_file():
+        raise ReleaseError(f"Info.plist not found: {info_plist_path}")
+    try:
+        content = info_plist_path.read_bytes()
+    except OSError as exc:
+        raise ReleaseError(f"Failed to read Info.plist ({info_plist_path}): {exc}") from exc
+    return parse_info_plist_versions(content, source=str(info_plist_path))
 
+
+def verify_info_plist_version(info_plist_path: Path) -> VerifiedVersion:
     plist_version, plist_build = read_info_plist_versions(info_plist_path)
 
     if not SEMVER_PATTERN.match(plist_version):
@@ -90,11 +92,6 @@ def verify_release_version(
         )
     if not POSITIVE_INT_PATTERN.match(plist_build):
         raise ReleaseError(f"Info.plist CFBundleVersion is not a positive integer (got: '{plist_build}').")
-    if plist_version != expected_version:
-        raise ReleaseError(
-            "Version mismatch "
-            f"(expected: '{expected_version}', Info.plist CFBundleShortVersionString: '{plist_version}')."
-        )
 
     return VerifiedVersion(
         version=plist_version,
@@ -507,22 +504,115 @@ def _run_release_action(action: Callable[[], int]) -> int:
         return 1
 
 
-def run_verify_version(
-    expected_version: str | None,
-    *,
-    info_plist: str | Path | None = None,
-    root_dir: Path | None = None,
-) -> int:
-    def _action() -> int:
-        if not expected_version:
-            raise ReleaseError("Missing required version argument (X.Y.Z).")
-        resolved_root = resolve_repo_root(Path(__file__)) if root_dir is None else root_dir
-        info_plist_path = Path(info_plist) if info_plist is not None else resolved_root / "Resources" / "Info.plist"
-        verified = verify_release_version(expected_version, info_plist_path)
-        print(f"OK: version={verified.version}, build={verified.build_number} ({verified.info_plist_path})")
-        return 0
+def _is_not_found_error(result: subprocess.CompletedProcess[str]) -> bool:
+    detail = f"{result.stderr or ''}\n{result.stdout or ''}".lower()
+    return "404" in detail or "not found" in detail
 
-    return _run_release_action(_action)
+
+def verify_remote_release_and_tag_absent(
+    *,
+    target_repo: str,
+    tag: str,
+    runner: Callable[..., subprocess.CompletedProcess[str]],
+) -> None:
+    release_view = runner(
+        ["gh", "release", "view", tag, "--repo", target_repo],
+        capture_output=True,
+        text=True,
+    )
+    if release_view.returncode == 0:
+        raise ReleaseError(f"GitHub Release {tag} already exists.")
+    if not _is_not_found_error(release_view):
+        detail = (release_view.stderr or release_view.stdout or "").strip()
+        suffix = f": {detail}" if detail else ""
+        raise ReleaseError(
+            f"Failed to check GitHub Release {tag} in {target_repo} (exit code {release_view.returncode}){suffix}"
+        )
+
+    tag_api = runner(
+        ["gh", "api", f"repos/{target_repo}/git/ref/tags/{tag}"],
+        capture_output=True,
+        text=True,
+    )
+    if tag_api.returncode == 0:
+        raise ReleaseError(f"Remote tag {tag} already exists.")
+    if not _is_not_found_error(tag_api):
+        detail = (tag_api.stderr or tag_api.stdout or "").strip()
+        suffix = f": {detail}" if detail else ""
+        raise ReleaseError(
+            f"Failed to check remote tag {tag} in {target_repo} (exit code {tag_api.returncode}){suffix}"
+        )
+
+
+def verify_build_number_monotonic(
+    *,
+    target_repo: str,
+    current_build_number: str,
+    runner: Callable[..., subprocess.CompletedProcess[str]],
+) -> tuple[str, str] | None:
+    if not POSITIVE_INT_PATTERN.match(current_build_number):
+        raise ReleaseError(f"Info.plist CFBundleVersion is not a positive integer (got: '{current_build_number}').")
+
+    latest_res = runner(
+        ["gh", "api", f"repos/{target_repo}/releases/latest"],
+        capture_output=True,
+        text=True,
+    )
+    if latest_res.returncode != 0:
+        if _is_not_found_error(latest_res):
+            return None
+        detail = (latest_res.stderr or latest_res.stdout or "").strip()
+        suffix = f": {detail}" if detail else ""
+        raise ReleaseError(
+            f"Failed to fetch latest GitHub Release in {target_repo} (exit code {latest_res.returncode}){suffix}"
+        )
+
+    try:
+        latest_payload = json.loads(latest_res.stdout)
+    except json.JSONDecodeError as exc:
+        raise ReleaseError(f"Failed to parse latest GitHub Release JSON response: {exc}") from exc
+
+    if not isinstance(latest_payload, dict):
+        raise ReleaseError("Unexpected latest GitHub Release JSON root structure (expected object).")
+
+    previous_tag = latest_payload.get("tag_name")
+    if not isinstance(previous_tag, str) or not previous_tag.strip():
+        raise ReleaseError("Latest GitHub Release JSON is missing non-empty string 'tag_name'.")
+    previous_tag = previous_tag.strip()
+
+    encoded_ref = urllib.parse.quote(previous_tag, safe="")
+    plist_res = runner(
+        [
+            "gh",
+            "api",
+            "-H",
+            "Accept: application/vnd.github.raw+json",
+            f"repos/{target_repo}/contents/Resources/Info.plist?ref={encoded_ref}",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if plist_res.returncode != 0:
+        detail = (plist_res.stderr or plist_res.stdout or "").strip()
+        suffix = f": {detail}" if detail else ""
+        raise ReleaseError(
+            f"Failed to fetch Resources/Info.plist for latest release {previous_tag} in {target_repo} "
+            f"(exit code {plist_res.returncode}){suffix}"
+        )
+
+    source = f"{target_repo}@{previous_tag}:Resources/Info.plist"
+    _, previous_build = parse_info_plist_versions(plist_res.stdout.encode("utf-8"), source=source)
+    if not POSITIVE_INT_PATTERN.match(previous_build):
+        raise ReleaseError(
+            f"Latest release {previous_tag} Info.plist CFBundleVersion is not a positive integer "
+            f"(got: '{previous_build}')."
+        )
+    if int(current_build_number) <= int(previous_build):
+        raise ReleaseError(
+            f"Info.plist CFBundleVersion must be greater than latest release {previous_tag} "
+            f"(latest: {previous_build}, current: {current_build_number})."
+        )
+    return previous_tag, previous_build
 
 
 def run_preflight(
@@ -535,7 +625,6 @@ def run_preflight(
         resolved_root = resolve_repo_root(Path(__file__)) if root_dir is None else root_dir
         env = os.environ if environ is None else environ
 
-        input_version = _require_env(env, "INPUT_VERSION")
         dry_run = env.get("DRY_RUN", "false").strip()
         target_ref = _require_env(env, "TARGET_REF")
 
@@ -545,24 +634,30 @@ def run_preflight(
                 "Set dry_run=true to run verification only."
             )
 
-        verified = verify_release_version(input_version, resolved_root / "Resources" / "Info.plist")
+        verified = verify_info_plist_version(resolved_root / "Resources" / "Info.plist")
         print(f"OK: version={verified.version}, build={verified.build_number} ({verified.info_plist_path})")
 
         tag = f"v{verified.version}"
-        tag_check = runner(
-            ["git", "-C", str(resolved_root), "rev-parse", "-q", "--verify", f"refs/tags/{tag}"],
-            capture_output=True,
-            text=True,
+        target_repo = _require_env(env, "TARGET_REPO")
+        verify_remote_release_and_tag_absent(target_repo=target_repo, tag=tag, runner=runner)
+        print(f"OK: remote GitHub Release and tag {tag} do not exist in {target_repo}")
+
+        previous_release = verify_build_number_monotonic(
+            target_repo=target_repo,
+            current_build_number=verified.build_number,
+            runner=runner,
         )
-        if tag_check.returncode == 0:
-            raise ReleaseError(f"Tag {tag} already exists.")
+        if previous_release is None:
+            print("SKIP: no previous GitHub Release found; skipping CFBundleVersion monotonicity check")
+        else:
+            previous_tag, previous_build = previous_release
+            print(f"OK: CFBundleVersion {verified.build_number} > {previous_build} (latest release: {previous_tag})")
 
         required_checks = load_required_ci_checks(resolved_root)
 
         if dry_run == "true":
             print(f"SKIP: required CI checks skipped for dry_run=true (configured: {len(required_checks)})")
         else:
-            target_repo = _require_env(env, "TARGET_REPO")
             target_sha = _require_env(env, "TARGET_SHA")
             verified_checks = verify_required_ci_checks(
                 target_repo=target_repo,
@@ -693,21 +788,7 @@ def run_publish(
         archive_name = _require_env(env, "ARCHIVE_NAME")
         checksum_name = _require_env(env, "CHECKSUM_NAME")
 
-        release_view = runner(
-            ["gh", "release", "view", tag, "--repo", target_repo],
-            capture_output=True,
-            text=True,
-        )
-        if release_view.returncode == 0:
-            raise ReleaseError(f"GitHub Release {tag} already exists.")
-
-        tag_api = runner(
-            ["gh", "api", f"repos/{target_repo}/git/ref/tags/{tag}"],
-            capture_output=True,
-            text=True,
-        )
-        if tag_api.returncode == 0:
-            raise ReleaseError(f"Remote tag {tag} already exists.")
+        verify_remote_release_and_tag_absent(target_repo=target_repo, tag=tag, runner=runner)
 
         notes = render_release_notes(
             build_number=build_number,

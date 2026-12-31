@@ -3,10 +3,6 @@ name: Release
 on:
   workflow_dispatch:
     inputs:
-      version:
-        description: "リリースするバージョン（SemVer: X.Y.Z、例: 0.1.0。Resources/Info.plist と一致必須）"
-        required: true
-        type: string
       dry_run:
         description: "検証・ビルド・成果物生成のみ実行し、タグおよび GitHub Release を作成しない"
         required: false
@@ -24,24 +20,24 @@ defaults:
     shell: bash
 
 jobs:
-  verify-and-build:
-    name: Verify & Build (macOS arm64)
-    runs-on: xcode-27
-    timeout-minutes: 25
+  preflight:
+    name: Preflight Checks
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
     permissions:
       contents: read
       checks: read # main ブランチの必須 CI 完了・成功を事前検証するため
     outputs:
       tag: ${{ steps.verify-version.outputs.tag }}
       build_number: ${{ steps.verify-version.outputs.build_number }}
-      archive_name: ${{ steps.package.outputs.archive_name }}
-      checksum_name: ${{ steps.package.outputs.checksum_name }}
-      archive_sha256: ${{ steps.package.outputs.archive_sha256 }}
     steps:
-      - name: Checkout repository
+      - name: Checkout preflight files
         uses: actions/checkout@v7.0.1
         with:
-          fetch-depth: 0
+          sparse-checkout: |
+            .github
+            mise-tasks
+            Resources
           persist-credentials: false
 
       - name: Setup mise (python)
@@ -50,16 +46,39 @@ jobs:
           install_args: python
           cache: false
 
-      - name: Verify branch, version, CI checks, and tag uniqueness
+      - name: Verify branch, Info.plist version, build number, tag/release uniqueness, and CI checks
         id: verify-version
         env:
           GH_TOKEN: ${{ github.token }}
           TARGET_REPO: ${{ github.repository }}
           TARGET_SHA: ${{ github.sha }}
-          INPUT_VERSION: ${{ inputs.version }}
           DRY_RUN: ${{ inputs.dry_run }}
           TARGET_REF: ${{ github.ref }}
         run: mise run --skip-tools release:preflight
+
+  build:
+    name: Build & Package (macOS arm64)
+    needs:
+      - preflight
+    runs-on: xcode-27
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    outputs:
+      archive_name: ${{ steps.package.outputs.archive_name }}
+      checksum_name: ${{ steps.package.outputs.checksum_name }}
+      archive_sha256: ${{ steps.package.outputs.archive_sha256 }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup mise (python)
+        uses: $/.github/actions/setup-mise
+        with:
+          install_args: python
+          cache: false
 
       - name: Build release .app bundle
         run: mise run --skip-tools build --configuration release
@@ -67,13 +86,13 @@ jobs:
       - name: Package .zip archive and SHA-256 checksum
         id: package
         env:
-          TAG: ${{ steps.verify-version.outputs.tag }}
+          TAG: ${{ needs.preflight.outputs.tag }}
         run: mise run --skip-tools release:package
 
       - name: Upload release artifacts
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: release-assets-${{ steps.verify-version.outputs.tag }}
+          name: release-assets-${{ needs.preflight.outputs.tag }}
           path: |
             dist/${{ steps.package.outputs.archive_name }}
             dist/${{ steps.package.outputs.checksum_name }}
@@ -83,7 +102,8 @@ jobs:
   attest:
     name: Attest Build Provenance
     needs:
-      - verify-and-build
+      - preflight
+      - build
     if: ${{ !inputs.dry_run && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 10
@@ -107,25 +127,26 @@ jobs:
       - name: Download release artifacts
         uses: actions/download-artifact@v8.0.2
         with:
-          name: release-assets-${{ needs.verify-and-build.outputs.tag }}
+          name: release-assets-${{ needs.preflight.outputs.tag }}
           path: dist
 
       - name: Verify checksum and expected digest
         env:
-          ARCHIVE_NAME: ${{ needs.verify-and-build.outputs.archive_name }}
-          CHECKSUM_NAME: ${{ needs.verify-and-build.outputs.checksum_name }}
-          EXPECTED_SHA256: ${{ needs.verify-and-build.outputs.archive_sha256 }}
+          ARCHIVE_NAME: ${{ needs.build.outputs.archive_name }}
+          CHECKSUM_NAME: ${{ needs.build.outputs.checksum_name }}
+          EXPECTED_SHA256: ${{ needs.build.outputs.archive_sha256 }}
         run: mise run --skip-tools release:verify-checksum
 
       - name: Attest build provenance
         uses: actions/attest@v4.2.2
         with:
-          subject-path: dist/${{ needs.verify-and-build.outputs.archive_name }}
+          subject-path: dist/${{ needs.build.outputs.archive_name }}
 
   publish:
     name: Publish GitHub Release
     needs:
-      - verify-and-build
+      - preflight
+      - build
       - attest
     if: ${{ !inputs.dry_run && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-26.04
@@ -148,14 +169,14 @@ jobs:
       - name: Download release artifacts
         uses: actions/download-artifact@v8.0.2
         with:
-          name: release-assets-${{ needs.verify-and-build.outputs.tag }}
+          name: release-assets-${{ needs.preflight.outputs.tag }}
           path: dist
 
       - name: Verify checksum and expected digest
         env:
-          ARCHIVE_NAME: ${{ needs.verify-and-build.outputs.archive_name }}
-          CHECKSUM_NAME: ${{ needs.verify-and-build.outputs.checksum_name }}
-          EXPECTED_SHA256: ${{ needs.verify-and-build.outputs.archive_sha256 }}
+          ARCHIVE_NAME: ${{ needs.build.outputs.archive_name }}
+          CHECKSUM_NAME: ${{ needs.build.outputs.checksum_name }}
+          EXPECTED_SHA256: ${{ needs.build.outputs.archive_sha256 }}
         run: mise run --skip-tools release:verify-checksum
 
       - name: Create GitHub Release and tag
@@ -163,8 +184,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TARGET_REPO: ${{ github.repository }}
           TARGET_SHA: ${{ github.sha }}
-          TAG: ${{ needs.verify-and-build.outputs.tag }}
-          BUILD_NUMBER: ${{ needs.verify-and-build.outputs.build_number }}
-          ARCHIVE_NAME: ${{ needs.verify-and-build.outputs.archive_name }}
-          CHECKSUM_NAME: ${{ needs.verify-and-build.outputs.checksum_name }}
+          TAG: ${{ needs.preflight.outputs.tag }}
+          BUILD_NUMBER: ${{ needs.preflight.outputs.build_number }}
+          ARCHIVE_NAME: ${{ needs.build.outputs.archive_name }}
+          CHECKSUM_NAME: ${{ needs.build.outputs.checksum_name }}
         run: mise run --skip-tools release:publish

@@ -8,7 +8,6 @@ from unittest import mock
 from _loader import load_task_module
 
 test_default = load_task_module("task_test_default", "test/_default.py")
-check_release_version = load_task_module("task_check_release_version", "check/release-version.py")
 ci_swift_version_hash = load_task_module("task_ci_swift_version_hash", "ci/swift-version-hash.py")
 ci_source_mtimes = load_task_module("task_ci_source_mtimes", "ci/source-mtimes.py")
 ci_prepare_mise = load_task_module("task_ci_prepare_mise", "ci/prepare-mise-update-pr.py")
@@ -52,18 +51,6 @@ class ThinTaskEntrypointTests(unittest.TestCase):
                 scratch_path=".build/custom",
                 environ=env,
             )
-
-    def test_check_release_version_delegates_to_run_verify_version(self) -> None:
-        # Given
-        env = {"usage_version": "1.2.3", "usage_info_plist": "Resources/Info.plist"}
-
-        with mock.patch.object(check_release_version, "run_verify_version", return_value=0) as patched:
-            # When
-            code = check_release_version.main(environ=env)
-
-            # Then
-            self.assertEqual(code, 0)
-            patched.assert_called_once_with("1.2.3", info_plist="Resources/Info.plist")
 
     def test_ci_wrappers_delegate_directly(self) -> None:
         # Given
