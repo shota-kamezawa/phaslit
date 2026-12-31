@@ -3,6 +3,7 @@ import Foundation
 import Observation
 import PhaslitCoreAudioHAL
 import PhaslitInputMonitor
+import PhaslitLocalization
 
 /// State and control coordinator for independent low-latency hardware input monitoring.
 ///
@@ -204,30 +205,30 @@ package final class InputMonitorViewModel {
     /// Menu bar toggle label summarizing input monitoring state and round-trip latency.
     package var menuBarToggleLabel: String {
         if isReconfiguring {
-            return "入力モニター: 再接続中…"
+            return PhaslitL10n.string("inputMonitor.menuBar.reconfiguring")
         }
         if isRunning {
             if let latency = compactLatencyText {
-                return "入力モニター: ON (\(latency))"
+                return PhaslitL10n.format("inputMonitor.menuBar.onWithLatency", latency)
             }
-            return "入力モニター: ON"
+            return PhaslitL10n.string("inputMonitor.menuBar.on")
         }
-        return "入力モニター"
+        return PhaslitL10n.string("inputMonitor.title")
     }
 
     /// Secondary status line for the menu bar when input monitoring is active or requires permission.
     package var menuBarStatusDetail: String? {
         if shouldShowPermissionGuidance {
-            return "マイク権限が必要です"
+            return PhaslitL10n.string("inputMonitor.menuBar.micPermissionRequired")
         }
         if isReconfiguring, let input = engineState.activeInputDevice {
-            return "入力: \(input.name)（再接続中…）"
+            return PhaslitL10n.format("inputMonitor.menuBar.detail.reconfiguring", input.name)
         }
         if isRunning, let input = engineState.activeInputDevice {
             if let latency = compactLatencyText {
-                return "入力: \(input.name) (\(latency))"
+                return PhaslitL10n.format("inputMonitor.menuBar.detail.activeWithLatency", input.name, latency)
             }
-            return "入力: \(input.name)"
+            return PhaslitL10n.format("inputMonitor.menuBar.detail.active", input.name)
         }
         return nil
     }
@@ -526,9 +527,8 @@ package final class InputMonitorViewModel {
     @discardableResult
     package func openMicrophoneSettings() -> Bool {
         guard let url = engine.microphoneSettingsURL, urlOpener(url) else {
-            errorMessage = "システム設定を開けませんでした。"
-            errorRecoverySuggestion =
-                "システム設定の「プライバシーとセキュリティ」＞「マイク」を手動で開き、Phaslit を許可してください。"
+            errorMessage = PhaslitL10n.string("error.systemSettings.openFailed")
+            errorRecoverySuggestion = PhaslitL10n.string("error.inputMonitor.recovery.openSettingsManually")
             return false
         }
         return true
@@ -596,7 +596,7 @@ package final class InputMonitorViewModel {
             latencyMetrics = nil
             errorMessage = nil
             errorRecoverySuggestion = nil
-            statusNotice = "入力デバイス「\(disconnectedDevice.name)」が切断されたため、入力モニターを停止しました。"
+            statusNotice = PhaslitL10n.format("notice.inputMonitor.deviceDisconnected", disconnectedDevice.name)
             refreshInputDevices()
 
         case .reconfigured(let reason, let inputDevice, let outputDevice, _):
@@ -670,35 +670,37 @@ package final class InputMonitorViewModel {
         let inputMs = formatLatencyMilliseconds(metrics.inputDeviceLatencySeconds)
         let ioMs = formatLatencyMilliseconds(metrics.audioIOBufferLatencySeconds)
         let outputMs = formatLatencyMilliseconds(metrics.outputDeviceLatencySeconds)
-        let sourceKind = metrics.isMeasured ? "実測" : "推定"
-        let ioDetail: String
-        if metrics.ioBufferFrameSize > 0 {
-            ioDetail = "（\(sourceKind) / \(metrics.ioBufferFrameSize) frames）"
-        } else {
-            ioDetail = "（\(sourceKind)）"
-        }
-        let topologyLabel = metrics.isAggregateDevice ? "Private Aggregate 構成" : "単一デバイス直結"
+        let sourceKind = PhaslitL10n.string(metrics.isMeasured ? "latency.source.measured" : "latency.source.estimated")
+        let ioLine =
+            metrics.ioBufferFrameSize > 0
+            ? PhaslitL10n.format(
+                "latency.breakdown.ioBufferWithFrames", ioMs, sourceKind, Int(metrics.ioBufferFrameSize))
+            : PhaslitL10n.format("latency.breakdown.ioBuffer", ioMs, sourceKind)
+        let topologyLabel = PhaslitL10n.string(
+            metrics.isAggregateDevice ? "latency.topology.privateAggregate" : "latency.topology.singleDevice"
+        )
         var lines = [
-            "入力モニター 往復レイテンシー: \(totalMs)",
-            "・入力デバイス遅延 (A/D): \(inputMs)",
-            "・Audio I/O バッファ: \(ioMs)\(ioDetail)",
-            "・出力デバイス遅延 (D/A): \(outputMs)",
+            PhaslitL10n.format("latency.breakdown.inputMonitor.header", totalMs),
+            PhaslitL10n.format("latency.breakdown.inputMonitor.inputAD", inputMs),
+            ioLine,
+            PhaslitL10n.format("latency.breakdown.inputMonitor.outputDA", outputMs),
         ]
         if metrics.sampleRate > 0 {
             let rateLabel = PhaslitFormatting.formatSampleRate(metrics.sampleRate)
-            lines.append("構成: \(topologyLabel)（\(rateLabel)）")
+            lines.append(
+                PhaslitL10n.format("latency.breakdown.inputMonitor.topologyWithRate", topologyLabel, rateLabel))
         } else {
-            lines.append("構成: \(topologyLabel)")
+            lines.append(PhaslitL10n.format("latency.breakdown.inputMonitor.topology", topologyLabel))
         }
         return lines.joined(separator: "\n")
     }
 
     package static func formatDeviceLabel(_ device: AudioInputDevice) -> String {
-        let chLabel = device.inputChannelCount == 1 ? "1 ch" : "\(device.inputChannelCount) ch"
+        let chLabel = "\(device.inputChannelCount) ch"
         if device.isDefault {
-            return "\(device.name)（デフォルト・\(chLabel)）"
+            return PhaslitL10n.format("inputMonitor.device.defaultWithChannels", device.name, chLabel)
         }
-        return "\(device.name)（\(chLabel)）"
+        return PhaslitL10n.format("inputMonitor.device.withChannels", device.name, chLabel)
     }
 
     package static func formatBufferSizeChipLabel(_ bufferSize: InputMonitorBufferSize) -> String {
@@ -710,22 +712,16 @@ package final class InputMonitorViewModel {
         inputDevice: AudioInputDevice,
         outputDevice: AudioOutputDevice
     ) -> String {
-        let rateSuffix: String
-        if outputDevice.sampleRate > 0 {
-            rateSuffix = "（\(PhaslitViewModel.formatSampleRate(outputDevice.sampleRate))）"
-        } else {
-            rateSuffix = ""
-        }
-
+        let outputLabel = PhaslitFormatting.formatEffectiveOutputDeviceLabel(outputDevice)
         switch reason {
         case .defaultOutputDeviceChanged, .outputDeviceSelectionChanged:
-            return "入力モニターの出力先を「\(outputDevice.name)」\(rateSuffix)へ切り替えました。"
+            return PhaslitL10n.format("notice.inputMonitor.outputDeviceChanged", outputLabel)
         case .outputDeviceDisconnected:
-            return "出力デバイスの切断を検知し、入力モニターを「\(outputDevice.name)」\(rateSuffix)へ再接続しました。"
+            return PhaslitL10n.format("notice.inputMonitor.outputDeviceDisconnected", outputLabel)
         case .inputSampleRateChanged, .outputSampleRateChanged:
-            return "サンプルレート変更に合わせて入力モニター（「\(inputDevice.name)」→「\(outputDevice.name)」\(rateSuffix)）を再初期化しました。"
+            return PhaslitL10n.format("notice.inputMonitor.sampleRateChanged", inputDevice.name, outputLabel)
         case .inputStreamConfigurationChanged, .outputStreamConfigurationChanged:
-            return "オーディオ構成の変化に合わせて入力モニターを再初期化しました。"
+            return PhaslitL10n.string("notice.inputMonitor.streamConfigChanged")
         }
     }
 

@@ -3,6 +3,7 @@ import PhaslitCoreAudioHAL
 import PhaslitFilePlayback
 import PhaslitInputMonitor
 import PhaslitLiveCapture
+import PhaslitLocalization
 
 // MARK: - PhaslitViewModel Presentation Bridge
 
@@ -70,7 +71,9 @@ extension PhaslitViewModel {
         processes.map { process in
             CaptureSourceOption(
                 id: Self.processSourceOptionID(for: process),
-                label: process.isRunningOutput ? "\(process.name)（再生中）" : process.name,
+                label: process.isRunningOutput
+                    ? PhaslitL10n.format("source.process.playing", process.name)
+                    : process.name,
                 isSystemAudio: false
             )
         }
@@ -81,7 +84,7 @@ extension PhaslitViewModel {
         orphanedSelectedProcess.map { process in
             CaptureSourceOption(
                 id: Self.processSourceOptionID(for: process),
-                label: "\(process.name)（リスト外）",
+                label: PhaslitL10n.format("source.process.unlisted", process.name),
                 isSystemAudio: false,
                 isOrphaned: true
             )
@@ -147,7 +150,7 @@ extension PhaslitViewModel {
         }
         return OutputDeviceOption(
             id: Self.outputDeviceOptionID(forUID: uid),
-            label: "\(uid)（未接続）",
+            label: PhaslitL10n.format("outputDevice.disconnected", uid),
             isSystemDefaultOption: false,
             isOrphaned: true
         )
@@ -259,6 +262,11 @@ extension InputMonitorViewModel {
         let resolvedRate = rate > 0 ? rate : 48_000.0
         let singleBufferMs = bufferSize.durationSeconds(atSampleRate: resolvedRate) * 1_000.0
         let rateLabel = PhaslitFormatting.formatSampleRate(resolvedRate)
-        return String(format: "%u samples（1バッファ %.1f ms @ %@）", bufferSize.rawValue, singleBufferMs, rateLabel)
+        return PhaslitL10n.format(
+            "inputMonitor.bufferEstimate",
+            Int(bufferSize.rawValue),
+            singleBufferMs,
+            rateLabel
+        )
     }
 }

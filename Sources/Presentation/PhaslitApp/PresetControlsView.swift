@@ -1,6 +1,7 @@
 import Observation
 import PhaslitApplication
 import PhaslitDSP
+import PhaslitLocalization
 import SwiftUI
 
 /// Compact single-row preset selector and management controls for the main window.
@@ -15,17 +16,17 @@ struct PresetBarView: View {
 
     var body: some View {
         HStack(spacing: DesignTokens.Spacing.sm) {
-            Text("プリセット")
+            Text(PhaslitL10n.string("preset.title"))
                 .font(DesignTokens.Typography.parameterLabel)
 
-            Picker("プリセット", selection: presetSelectionBinding) {
+            Picker(PhaslitL10n.string("preset.title"), selection: presetSelectionBinding) {
                 if viewModel.selectedPresetID == nil {
-                    Text("カスタム")
+                    Text(PhaslitL10n.string("preset.custom"))
                         .tag(Optional<String>.none)
                     Divider()
                 }
 
-                Section("組み込み") {
+                Section(PhaslitL10n.string("preset.section.builtIn")) {
                     ForEach(viewModel.builtInPresets) { preset in
                         Text(preset.name)
                             .tag(Optional(preset.id))
@@ -33,7 +34,7 @@ struct PresetBarView: View {
                 }
 
                 if !viewModel.userPresets.isEmpty {
-                    Section("ユーザー") {
+                    Section(PhaslitL10n.string("preset.section.user")) {
                         ForEach(viewModel.userPresets) { preset in
                             Text(preset.name)
                                 .tag(Optional(preset.id))
@@ -44,7 +45,7 @@ struct PresetBarView: View {
             .labelsHidden()
             .pickerStyle(.menu)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .help("プリセットを切り替え（⌘1〜⌘9）")
+            .help(PhaslitL10n.string("preset.picker.help"))
 
             Button {
                 uiState.presentSaveNew()
@@ -53,24 +54,24 @@ struct PresetBarView: View {
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
-            .help("現在の設定をプリセットとして保存")
+            .help(PhaslitL10n.string("preset.saveNew.help"))
 
             Menu {
                 if let selected = viewModel.selectedPreset, !selected.isBuiltIn {
-                    Button("名前を変更…") {
+                    Button(PhaslitL10n.string("preset.menu.rename")) {
                         uiState.presentRename(selected)
                     }
-                    Button("削除", role: .destructive) {
+                    Button(PhaslitL10n.string("common.delete"), role: .destructive) {
                         uiState.presetPendingDeletion = selected
                     }
                     Divider()
                 }
 
-                Button("現在の設定を保存…") {
+                Button(PhaslitL10n.string("preset.menu.saveCurrent")) {
                     uiState.presentSaveNew()
                 }
 
-                Button("プリセットを管理…") {
+                Button(PhaslitL10n.string("preset.menu.manage")) {
                     uiState.presentManager()
                 }
             } label: {
@@ -79,15 +80,15 @@ struct PresetBarView: View {
             }
             .menuStyle(.borderlessButton)
             .fixedSize()
-            .help("プリセットの編集・管理")
+            .help(PhaslitL10n.string("preset.menu.help"))
         }
         .sheet(item: $uiState.activeSheet) { sheet in
             switch sheet {
             case .saveNew:
                 PresetNameEditorSheet(
-                    title: "プリセットを保存",
-                    actionLabel: "保存",
-                    placeholder: "例: アコースティックギター抽出",
+                    title: PhaslitL10n.string("preset.sheet.saveTitle"),
+                    actionLabel: PhaslitL10n.string("common.save"),
+                    placeholder: PhaslitL10n.string("preset.sheet.savePlaceholder"),
                     name: $uiState.editorName,
                     validationMessage: $uiState.editorValidationMessage,
                     onCancel: { uiState.dismissActiveSheet() },
@@ -98,9 +99,9 @@ struct PresetBarView: View {
                 )
             case .rename(let preset):
                 PresetNameEditorSheet(
-                    title: "プリセット名を変更",
-                    actionLabel: "変更",
-                    placeholder: "新しいプリセット名",
+                    title: PhaslitL10n.string("preset.sheet.renameTitle"),
+                    actionLabel: PhaslitL10n.string("preset.sheet.renameAction"),
+                    placeholder: PhaslitL10n.string("preset.sheet.renamePlaceholder"),
                     name: $uiState.editorName,
                     validationMessage: $uiState.editorValidationMessage,
                     onCancel: { uiState.dismissActiveSheet() },
@@ -118,19 +119,19 @@ struct PresetBarView: View {
             }
         }
         .alert(
-            "プリセットを削除しますか？",
+            PhaslitL10n.string("preset.deleteAlert.title"),
             isPresented: deletionAlertBinding,
             presenting: uiState.presetPendingDeletion
         ) { preset in
-            Button("削除", role: .destructive) {
+            Button(PhaslitL10n.string("common.delete"), role: .destructive) {
                 _ = try? viewModel.deleteUserPreset(id: preset.id)
                 uiState.presetPendingDeletion = nil
             }
-            Button("キャンセル", role: .cancel) {
+            Button(PhaslitL10n.string("common.cancel"), role: .cancel) {
                 uiState.presetPendingDeletion = nil
             }
         } message: { preset in
-            Text("「\(preset.name)」を削除すると元に戻せません。")
+            Text(PhaslitL10n.format("preset.deleteAlert.message", preset.name))
         }
     }
 
@@ -191,7 +192,7 @@ private struct PresetNameEditorSheet: View {
 
             HStack {
                 Spacer()
-                Button("キャンセル") {
+                Button(PhaslitL10n.string("common.cancel")) {
                     onCancel()
                 }
                 .keyboardShortcut(.cancelAction)
@@ -226,19 +227,19 @@ internal struct PresetManagerSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("プリセット管理")
+                Text(PhaslitL10n.string("preset.manager.title"))
                     .font(.headline)
                 Spacer()
-                Button("閉じる") {
+                Button(PhaslitL10n.string("common.close")) {
                     onClose()
                 }
                 .keyboardShortcut(.cancelAction)
             }
 
             List {
-                Section("ユーザープリセット") {
+                Section(PhaslitL10n.string("preset.manager.userSection")) {
                     if viewModel.userPresets.isEmpty {
-                        Text("保存済みのユーザープリセットはありません。メイン画面の「＋」から現在の設定を保存できます。")
+                        Text(PhaslitL10n.string("preset.manager.emptyUser"))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     } else {
@@ -248,7 +249,7 @@ internal struct PresetManagerSheet: View {
                     }
                 }
 
-                Section("組み込みプリセット") {
+                Section(PhaslitL10n.string("preset.manager.builtInSection")) {
                     ForEach(viewModel.builtInPresets) { preset in
                         builtInPresetRow(preset)
                     }
@@ -260,9 +261,9 @@ internal struct PresetManagerSheet: View {
         .frame(width: 400, height: 360)
         .sheet(item: $uiState.managerRenamingPreset) { preset in
             PresetNameEditorSheet(
-                title: "プリセット名を変更",
-                actionLabel: "変更",
-                placeholder: "新しいプリセット名",
+                title: PhaslitL10n.string("preset.sheet.renameTitle"),
+                actionLabel: PhaslitL10n.string("preset.sheet.renameAction"),
+                placeholder: PhaslitL10n.string("preset.sheet.renamePlaceholder"),
                 name: $uiState.managerRenameText,
                 validationMessage: $uiState.managerRenameValidationMessage,
                 onCancel: { uiState.dismissManagerRename() },
@@ -273,19 +274,19 @@ internal struct PresetManagerSheet: View {
             )
         }
         .alert(
-            "プリセットを削除しますか？",
+            PhaslitL10n.string("preset.deleteAlert.title"),
             isPresented: deletionAlertBinding,
             presenting: uiState.managerDeletingPreset
         ) { preset in
-            Button("削除", role: .destructive) {
+            Button(PhaslitL10n.string("common.delete"), role: .destructive) {
                 _ = try? viewModel.deleteUserPreset(id: preset.id)
                 uiState.managerDeletingPreset = nil
             }
-            Button("キャンセル", role: .cancel) {
+            Button(PhaslitL10n.string("common.cancel"), role: .cancel) {
                 uiState.managerDeletingPreset = nil
             }
         } message: { preset in
-            Text("「\(preset.name)」を削除すると元に戻せません。")
+            Text(PhaslitL10n.format("preset.deleteAlert.message", preset.name))
         }
     }
 
@@ -297,7 +298,7 @@ internal struct PresetManagerSheet: View {
                         .font(.subheadline.weight(.medium))
                         .lineLimit(1)
                     if viewModel.selectedPresetID == preset.id {
-                        Text("適用中")
+                        Text(PhaslitL10n.string("preset.manager.active"))
                             .font(.caption2.weight(.medium))
                             .foregroundStyle(.secondary)
                     }
@@ -308,7 +309,7 @@ internal struct PresetManagerSheet: View {
                     .lineLimit(1)
             }
             Spacer(minLength: 4)
-            Button("適用") {
+            Button(PhaslitL10n.string("preset.manager.apply")) {
                 viewModel.applyPreset(id: preset.id)
             }
             .buttonStyle(.bordered)
@@ -320,7 +321,7 @@ internal struct PresetManagerSheet: View {
                 Image(systemName: "pencil")
             }
             .buttonStyle(.borderless)
-            .help("名前を変更")
+            .help(PhaslitL10n.string("preset.manager.rename.help"))
 
             Button(role: .destructive) {
                 uiState.managerDeletingPreset = preset
@@ -328,7 +329,7 @@ internal struct PresetManagerSheet: View {
                 Image(systemName: "trash")
             }
             .buttonStyle(.borderless)
-            .help("削除")
+            .help(PhaslitL10n.string("common.delete"))
         }
         .padding(.vertical, 2)
     }
@@ -341,7 +342,7 @@ internal struct PresetManagerSheet: View {
                         .font(.subheadline.weight(.medium))
                         .lineLimit(1)
                     if viewModel.selectedPresetID == preset.id {
-                        Text("適用中")
+                        Text(PhaslitL10n.string("preset.manager.active"))
                             .font(.caption2.weight(.medium))
                             .foregroundStyle(.secondary)
                     }
@@ -352,7 +353,7 @@ internal struct PresetManagerSheet: View {
                     .lineLimit(1)
             }
             Spacer(minLength: 4)
-            Button("適用") {
+            Button(PhaslitL10n.string("preset.manager.apply")) {
                 viewModel.applyPreset(id: preset.id)
             }
             .buttonStyle(.bordered)
@@ -373,33 +374,39 @@ internal struct PresetManagerSheet: View {
     }
 
     internal static func summaryText(for parameters: SpatialParameters) -> String {
-        let modeText = parameters.mode == .isolate ? "Isolate" : "Cut"
+        let modeText = PhaslitL10n.string(parameters.mode == .isolate ? "spatial.mode.isolate" : "spatial.mode.cut")
         var parts: [String]
         switch parameters.axis {
         case .space:
             parts = [
                 modeText,
-                "Pan \(PhaslitViewModel.formatPan(parameters.pan))",
+                "\(PhaslitL10n.string("spatial.position.pan")) \(PhaslitViewModel.formatPan(parameters.pan))",
             ]
         case .motion:
             parts = [
-                "Motion",
+                PhaslitL10n.string("spatial.axis.motion"),
                 modeText,
                 PhaslitViewModel.formatPosition(parameters.pan, axis: .motion),
             ]
         }
-        parts.append("W \(PhaslitViewModel.formatWidth(parameters.width))")
-        parts.append("D \(PhaslitViewModel.formatDepth(parameters.depth))")
+        parts.append("\(PhaslitL10n.string("spatial.width.title")) \(PhaslitViewModel.formatWidth(parameters.width))")
+        parts.append("\(PhaslitL10n.string("spatial.depth.title")) \(PhaslitViewModel.formatDepth(parameters.depth))")
         if abs(parameters.makeupGainDb - SpatialParameters.defaultMakeupGainDb)
             >= PhaslitFormatting.makeupGainDefaultTolerance
         {
-            parts.append("Gain \(PhaslitViewModel.formatMakeupGain(parameters.makeupGainDb))")
+            parts.append(
+                "\(PhaslitL10n.string("spatial.gain.title")) \(PhaslitViewModel.formatMakeupGain(parameters.makeupGainDb))"
+            )
         }
         if parameters.hpfEnabled {
-            parts.append("HPF \(PhaslitViewModel.formatFrequency(parameters.hpfFrequencyHz))")
+            parts.append(
+                "\(PhaslitL10n.string("filter.hpf.short")) \(PhaslitViewModel.formatFrequency(parameters.hpfFrequencyHz))"
+            )
         }
         if parameters.lpfEnabled {
-            parts.append("LPF \(PhaslitViewModel.formatFrequency(parameters.lpfFrequencyHz))")
+            parts.append(
+                "\(PhaslitL10n.string("filter.lpf.short")) \(PhaslitViewModel.formatFrequency(parameters.lpfFrequencyHz))"
+            )
         }
         return parts.joined(separator: " / ")
     }

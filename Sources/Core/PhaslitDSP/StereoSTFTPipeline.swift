@@ -10,12 +10,12 @@ public enum STFTPipelineError: Error, Equatable, Sendable, LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .invalidConfiguration(let fftSize, let hopSize):
-            return "STFT 設定が無効です (fftSize: \(fftSize), hopSize: \(hopSize))。"
-                + "fftSize は 4 以上の 2 の累乗、hopSize は fftSize/2 以下の約数である必要があります。"
+            return "Invalid STFT configuration (fftSize: \(fftSize), hopSize: \(hopSize)). "
+                + "fftSize must be a power of 2 >= 4, and hopSize must be a divisor <= fftSize / 2."
         case .invalidSampleRate(let sampleRate):
-            return "サンプルレートが無効です (sampleRate: \(sampleRate))。正の有限値である必要があります。"
+            return "Invalid sample rate (sampleRate: \(sampleRate)). Must be a positive finite value."
         case .fftSetupCreationFailed(let fftSize):
-            return "vDSP FFT セットアップの初期化に失敗しました (fftSize: \(fftSize))。"
+            return "Failed to initialize vDSP FFT setup (fftSize: \(fftSize))."
         }
     }
 }

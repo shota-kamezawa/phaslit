@@ -3,6 +3,7 @@ import Foundation
 import PhaslitConcurrencyTestSupport
 import PhaslitCoreAudioHAL
 import PhaslitDSP
+import PhaslitLocalization
 import Testing
 
 @testable import PhaslitLiveCapture
@@ -119,12 +120,6 @@ struct ProcessTapAudioEngineTests {
             Issue.record("Expected non-AudioCaptureError to be wrapped in .unexpected")
         }
 
-        let permissionWithStatus = AudioCaptureError.permissionDenied(
-            status: OSStatus(kAudioHardwareIllegalOperationError)
-        ).errorDescription
-        let permissionWithoutStatus = AudioCaptureError.permissionDenied(status: nil).errorDescription
-        #expect(permissionWithStatus != permissionWithoutStatus)
-
         let errorsWithExpectedTokens: [(AudioCaptureError, [String])] = [
             (.permissionDenied(status: OSStatus(kAudioHardwareIllegalOperationError)), []),
             (.permissionDenied(status: nil), []),
@@ -140,12 +135,25 @@ struct ProcessTapAudioEngineTests {
             (.ioStartFailed(status: -1), ["-1"]),
             (.unexpected(description: "boom"), ["boom"]),
         ]
-        for (error, expectedTokens) in errorsWithExpectedTokens {
-            let description = error.errorDescription ?? ""
-            #expect(!description.isEmpty)
-            #expect(error.recoverySuggestion?.isEmpty == false)
-            for token in expectedTokens {
-                #expect(description.contains(token), "Expected '\(token)' in '\(description)'")
+        for language in [PhaslitLanguage.en, .ja] {
+            PhaslitL10n.withLanguage(language) {
+                let permissionWithStatus = AudioCaptureError.permissionDenied(
+                    status: OSStatus(kAudioHardwareIllegalOperationError)
+                ).errorDescription
+                let permissionWithoutStatus = AudioCaptureError.permissionDenied(status: nil).errorDescription
+                #expect(permissionWithStatus != permissionWithoutStatus)
+
+                for (error, expectedTokens) in errorsWithExpectedTokens {
+                    let description = error.errorDescription ?? ""
+                    #expect(!description.isEmpty)
+                    #expect(error.recoverySuggestion?.isEmpty == false)
+                    for token in expectedTokens {
+                        #expect(
+                            description.contains(token),
+                            "Expected '\(token)' in '\(description)' [\(language.rawValue)]"
+                        )
+                    }
+                }
             }
         }
 

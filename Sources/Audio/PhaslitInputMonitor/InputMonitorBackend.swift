@@ -2,6 +2,7 @@ import CPhaslitAtomics
 import CoreAudio
 import Foundation
 import PhaslitCoreAudioHAL
+import PhaslitLocalization
 
 /// Errors that can occur during low-latency hardware input monitoring.
 package enum InputMonitorError: Error, LocalizedError, Sendable, Equatable {
@@ -81,32 +82,45 @@ package enum InputMonitorError: Error, LocalizedError, Sendable, Equatable {
         case .microphonePermissionDenied(let status):
             switch status {
             case .notDetermined:
-                return "マイク（オーディオ入力）へのアクセス権限が未許可です。"
+                return PhaslitL10n.string("error.inputMonitor.micPermissionNotDetermined")
             case .restricted:
-                return "システムポリシーによりマイク（オーディオ入力）へのアクセスが制限されています。"
+                return PhaslitL10n.string("error.inputMonitor.micPermissionRestricted")
             case .denied, .authorized:
-                return "マイク（オーディオ入力）へのアクセス権限が許可されていません。"
+                return PhaslitL10n.string("error.inputMonitor.micPermissionDenied")
             }
         case .noDefaultInputDevice:
-            return "利用可能なオーディオ入力デバイスが見つかりません。"
+            return PhaslitL10n.string("error.inputMonitor.noDefaultInputDevice")
         case .noDefaultOutputDevice:
-            return "デフォルトのオーディオ出力デバイスが見つかりません。"
+            return PhaslitL10n.string("error.inputMonitor.noDefaultOutputDevice")
         case .inputDeviceUnavailable(let name):
-            return "入力デバイス「\(name)」が利用できない状態です。"
+            return PhaslitL10n.format("error.inputMonitor.inputDeviceUnavailable", name)
         case .outputDeviceUnavailable(let name):
-            return "出力デバイス「\(name)」が利用できない状態です。"
+            return PhaslitL10n.format("error.inputMonitor.outputDeviceUnavailable", name)
         case .devicePropertyUnavailable(let property, let status):
-            return "オーディオプロパティ（\(property)）の操作に失敗しました（\(AudioCaptureError.formatStatus(status))）。"
+            return PhaslitL10n.format(
+                "error.inputMonitor.devicePropertyUnavailable",
+                property,
+                AudioCaptureError.formatStatus(status)
+            )
         case .aggregateDeviceCreationFailed(let status):
-            return "入力モニター用 Aggregate Device の作成に失敗しました（\(AudioCaptureError.formatStatus(status))）。"
+            return PhaslitL10n.format(
+                "error.inputMonitor.aggregateDeviceCreationFailed",
+                AudioCaptureError.formatStatus(status)
+            )
         case .unsupportedAudioFormat(let description):
-            return "未対応のオーディオフォーマットです（\(description)）。"
+            return PhaslitL10n.format("error.inputMonitor.unsupportedAudioFormat", description)
         case .ioProcCreationFailed(let status):
-            return "入力モニター IO コールバックの登録に失敗しました（\(AudioCaptureError.formatStatus(status))）。"
+            return PhaslitL10n.format(
+                "error.inputMonitor.ioProcCreationFailed",
+                AudioCaptureError.formatStatus(status)
+            )
         case .ioStartFailed(let status):
-            return "入力モニターの開始に失敗しました（\(AudioCaptureError.formatStatus(status))）。"
+            return PhaslitL10n.format(
+                "error.inputMonitor.ioStartFailed",
+                AudioCaptureError.formatStatus(status)
+            )
         case .unexpected(let description):
-            return "入力モニター処理で予期しないエラーが発生しました（\(description)）。"
+            return PhaslitL10n.format("error.inputMonitor.unexpected", description)
         }
     }
 
@@ -115,22 +129,22 @@ package enum InputMonitorError: Error, LocalizedError, Sendable, Equatable {
         case .microphonePermissionDenied(let status):
             switch status {
             case .notDetermined:
-                return "マイク権限の許可ダイアログで Phaslit を許可してから再度お試しください。"
+                return PhaslitL10n.string("error.inputMonitor.recovery.micNotDetermined")
             case .restricted:
-                return "スクリーンタイムや管理プロファイルの制限設定を確認してください。"
+                return PhaslitL10n.string("error.inputMonitor.recovery.micRestricted")
             case .denied, .authorized:
-                return "システム設定の「プライバシーとセキュリティ」＞「マイク」で Phaslit を許可し、再試行してください。"
+                return PhaslitL10n.string("error.inputMonitor.recovery.micDenied")
             }
         case .noDefaultInputDevice, .inputDeviceUnavailable:
-            return "オーディオインターフェースやマイクが正しく接続されているか確認し、デバイス一覧を更新してください。"
+            return PhaslitL10n.string("error.inputMonitor.recovery.inputDevice")
         case .noDefaultOutputDevice, .outputDeviceUnavailable:
-            return "ヘッドホンやスピーカーなどの出力デバイスが接続されているか確認し、再度お試しください。"
+            return PhaslitL10n.string("error.inputMonitor.recovery.outputDevice")
         case .devicePropertyUnavailable, .aggregateDeviceCreationFailed, .ioProcCreationFailed, .ioStartFailed:
-            return "入出力デバイスの接続状態やサンプルレート設定を確認のうえ、もう一度お試しください。"
+            return PhaslitL10n.string("error.inputMonitor.recovery.deviceOperation")
         case .unsupportedAudioFormat:
-            return "Audio MIDI 設定で入出力デバイスのフォーマット（32-bit Float PCM 対応）を確認してください。"
+            return PhaslitL10n.string("error.inputMonitor.recovery.unsupportedFormat")
         case .unexpected:
-            return "問題が続く場合はアプリを再起動してお試しください。"
+            return PhaslitL10n.string("error.inputMonitor.recovery.unexpected")
         }
     }
 }

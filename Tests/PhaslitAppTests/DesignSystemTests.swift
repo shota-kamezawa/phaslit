@@ -1,6 +1,7 @@
 import AppKit
 import PhaslitApplication
 import PhaslitDSP
+import PhaslitLocalization
 import SwiftUI
 import Testing
 
@@ -18,7 +19,7 @@ struct DesignSystemTests {
         #expect(DesignTokens.Layout.twoColumnBreakpoint == 760)
         #expect(DesignTokens.Layout.sourceDockHeight == 232)
         #expect(DesignTokens.Layout.minSpectrumCardHeight == 244)
-        #expect(DesignTokens.Layout.statusBadgeWidth == 104)
+        #expect(DesignTokens.Layout.statusBadgeWidth == 120)
         #expect(DesignTokens.Layout.bypassButtonWidth == 124)
         #expect(DesignTokens.Layout.primaryActionWidth == 124)
         #expect(DesignTokens.Layout.footerLatencyPillWidth == 112)
@@ -368,46 +369,52 @@ struct DesignSystemTests {
     }
 
     @Test(
-        "StatusBadge maintains identical 104x24 pt bounds across all five operational statuses",
+        "StatusBadge maintains identical 120x24 pt bounds across all five operational statuses in English and Japanese",
         arguments: [OperationalStatus.stopped, .active, .bypassed, .reconfiguring, .paused]
     )
     func statusBadgeFrameRemainsInvariantAcrossStatuses(status: OperationalStatus) throws {
         // Given
         let expectedWidth = DesignTokens.Layout.statusBadgeWidth
         let expectedHeight: CGFloat = 24
-        let recorder = BadgeFrameRecorder()
-        let view = StatusBadge(status: status)
-            .background(
-                GeometryReader { proxy in
-                    Color.clear.preference(
-                        key: BadgeFramePreferenceKey.self,
-                        value: proxy.size
+        for language in [PhaslitLanguage.en, .ja] {
+            try PhaslitL10n.withLanguage(language) {
+                let recorder = BadgeFrameRecorder()
+                let view = StatusBadge(status: status)
+                    .background(
+                        GeometryReader { proxy in
+                            Color.clear.preference(
+                                key: BadgeFramePreferenceKey.self,
+                                value: proxy.size
+                            )
+                        }
                     )
-                }
-            )
-            .onPreferenceChange(BadgeFramePreferenceKey.self) { size in
-                recorder.size = size
+                    .onPreferenceChange(BadgeFramePreferenceKey.self) { size in
+                        recorder.size = size
+                    }
+
+                // When
+                let host = OffscreenRenderHost(
+                    rootView: view,
+                    appearanceName: .aqua,
+                    size: CGSize(width: 160, height: 60)
+                )
+                defer { host.tearDown() }
+                host.pumpRunLoop(for: 0.05)
+
+                // Then
+                let measured = try #require(
+                    recorder.size, "Missing size for status \(status) [\(language.rawValue)]"
+                )
+                #expect(
+                    abs(measured.width - expectedWidth) <= 1.0,
+                    "StatusBadge width shifted for \(status) [\(language.rawValue)]: \(measured.width) vs \(expectedWidth)"
+                )
+                #expect(
+                    abs(measured.height - expectedHeight) <= 1.0,
+                    "StatusBadge height shifted for \(status) [\(language.rawValue)]: \(measured.height) vs \(expectedHeight)"
+                )
             }
-
-        // When
-        let host = OffscreenRenderHost(
-            rootView: view,
-            appearanceName: .aqua,
-            size: CGSize(width: 160, height: 60)
-        )
-        defer { host.tearDown() }
-        host.pumpRunLoop(for: 0.05)
-
-        // Then
-        let measured = try #require(recorder.size, "Missing size for status \(status)")
-        #expect(
-            abs(measured.width - expectedWidth) <= 1.0,
-            "StatusBadge width shifted for \(status): \(measured.width) vs \(expectedWidth)"
-        )
-        #expect(
-            abs(measured.height - expectedHeight) <= 1.0,
-            "StatusBadge height shifted for \(status): \(measured.height) vs \(expectedHeight)"
-        )
+        }
     }
 }
 

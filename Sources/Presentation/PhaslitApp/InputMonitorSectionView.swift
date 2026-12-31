@@ -1,9 +1,10 @@
 import PhaslitApplication
+import PhaslitLocalization
 import SwiftUI
 
 /// Dedicated inspector tab content for low-latency hardware input monitoring.
 ///
-/// Always displays full controls inside the `入力モニター` inspector tab (no collapse toggle);
+/// Always displays full controls inside the Input Monitor inspector tab (no collapse toggle);
 /// low-frequency buffer size selection lives in `SettingsView` (`⌘,`).
 struct InputMonitorSectionView: View {
     @Bindable var monitor: InputMonitorViewModel
@@ -33,16 +34,18 @@ struct InputMonitorSectionView: View {
     // MARK: - Header Row
 
     private var headerRow: some View {
-        SectionHeader("入力モニター") {
+        SectionHeader(PhaslitL10n.string("inputMonitor.title")) {
             HStack(spacing: DesignTokens.Spacing.sm) {
                 statusIndicator
                     .frame(width: 14, height: 14, alignment: .center)
-                Toggle("入力モニター", isOn: monitoringToggleBinding)
+                Toggle(PhaslitL10n.string("inputMonitor.title"), isOn: monitoringToggleBinding)
                     .labelsHidden()
                     .toggleStyle(.switch)
                     .controlSize(.mini)
                     .disabled(monitor.isRequestingPermission)
-                    .help(monitor.isActive ? "入力モニターを停止" : "ハードウェア入力の低遅延モニターを開始")
+                    .help(
+                        PhaslitL10n.string(
+                            monitor.isActive ? "inputMonitor.toggle.stop.help" : "inputMonitor.toggle.start.help"))
             }
         }
         .reportMainWindowLayoutFrame("inputMonitorHeader")
@@ -74,9 +77,9 @@ struct InputMonitorSectionView: View {
                     .foregroundStyle(DesignTokens.Status.warning)
                     .font(.subheadline)
                 VStack(alignment: .leading, spacing: DesignTokens.Spacing.xxs) {
-                    Text("マイク（オーディオ入力）権限が必要です")
+                    Text(PhaslitL10n.string("permission.mic.title"))
                         .font(DesignTokens.Typography.sectionHeader)
-                    Text("「システム設定」＞「プライバシーとセキュリティ」＞「マイク」で Phaslit を許可し、再試行してください。")
+                    Text(PhaslitL10n.string("permission.mic.description"))
                         .font(DesignTokens.Typography.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -105,21 +108,21 @@ struct InputMonitorSectionView: View {
                 Button {
                     monitor.openMicrophoneSettings()
                 } label: {
-                    Label("システム設定を開く", systemImage: "gearshape")
+                    Label(PhaslitL10n.string("permission.openSystemSettings"), systemImage: "gearshape")
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(DesignTokens.Status.warning)
                 .controlSize(.small)
-                .accessibilityLabel("システム設定のマイク権限を開く")
+                .accessibilityLabel(PhaslitL10n.string("permission.mic.openSettings.accessibility"))
 
                 Button {
                     monitor.retryAfterPermissionGrant()
                 } label: {
-                    Label("再試行", systemImage: "arrow.clockwise")
+                    Label(PhaslitL10n.string("common.retry"), systemImage: "arrow.clockwise")
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-                .accessibilityLabel("マイク権限を再試行")
+                .accessibilityLabel(PhaslitL10n.string("permission.mic.retry.accessibility"))
             }
             .padding(.leading, 22)
         }
@@ -141,27 +144,27 @@ struct InputMonitorSectionView: View {
     private var deviceSelectionRow: some View {
         VStack(alignment: .leading, spacing: DesignTokens.Spacing.xxs) {
             HStack {
-                Text("入力デバイス")
+                Text(PhaslitL10n.string("inputMonitor.device.title"))
                     .font(DesignTokens.Typography.parameterLabel)
                 Spacer()
                 Button {
                     monitor.refreshInputDevices()
                 } label: {
-                    Label("更新", systemImage: "arrow.clockwise")
+                    Label(PhaslitL10n.string("common.refresh"), systemImage: "arrow.clockwise")
                         .font(DesignTokens.Typography.caption2)
                 }
                 .buttonStyle(.borderless)
-                .help("オーディオ入力デバイス一覧を更新")
+                .help(PhaslitL10n.string("inputMonitor.device.refresh.help"))
             }
 
             if monitor.deviceOptions.isEmpty {
-                Text("利用可能な入力デバイスがありません")
+                Text(PhaslitL10n.string("inputMonitor.device.noneAvailable"))
                     .font(DesignTokens.Typography.caption)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.vertical, 2)
             } else {
-                Picker("入力デバイス", selection: inputDeviceSelectionBinding) {
+                Picker(PhaslitL10n.string("inputMonitor.device.title"), selection: inputDeviceSelectionBinding) {
                     ForEach(monitor.deviceOptions) { option in
                         Text(option.label)
                             .tag(option.id)
@@ -177,10 +180,10 @@ struct InputMonitorSectionView: View {
 
     private var channelRoutingRow: some View {
         HStack(alignment: .center, spacing: DesignTokens.Spacing.sm) {
-            Text("チャンネル")
+            Text(PhaslitL10n.string("inputMonitor.channel.title"))
                 .font(DesignTokens.Typography.parameterLabel)
             Spacer(minLength: DesignTokens.Spacing.xxs)
-            Picker("チャンネル", selection: channelRoutingBinding) {
+            Picker(PhaslitL10n.string("inputMonitor.channel.title"), selection: channelRoutingBinding) {
                 ForEach(monitor.channelOptions) { option in
                     Text(option.displayName)
                         .tag(option.id)
@@ -199,7 +202,7 @@ struct InputMonitorSectionView: View {
     private var gainAndLevelSection: some View {
         VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
             HStack(spacing: DesignTokens.Spacing.xs) {
-                Text("モニター音量")
+                Text(PhaslitL10n.string("inputMonitor.volume.title"))
                     .font(DesignTokens.Typography.parameterLabel)
                 Spacer()
                 Button {
@@ -211,13 +214,18 @@ struct InputMonitorSectionView: View {
                 }
                 .buttonStyle(.plain)
                 .help(
-                    monitor.isMuted
-                        ? "モニターミュートを解除（⇧⌘M / M）"
-                        : "モニター出力をミュート（⇧⌘M / M・入力レベル計測は継続）"
+                    PhaslitL10n.string(
+                        monitor.isMuted
+                            ? "inputMonitor.mute.unmute.help"
+                            : "inputMonitor.mute.mute.help"
+                    )
                 )
-                .accessibilityLabel(monitor.isMuted ? "モニターミュートを解除" : "モニター出力をミュート")
+                .accessibilityLabel(
+                    PhaslitL10n.string(
+                        monitor.isMuted
+                            ? "inputMonitor.mute.unmute.accessibility" : "inputMonitor.mute.mute.accessibility"))
 
-                Text(monitor.isMuted ? "ミュート" : monitor.formattedGain)
+                Text(monitor.isMuted ? PhaslitL10n.string("inputMonitor.muted") : monitor.formattedGain)
                     .font(DesignTokens.Typography.numericCaption)
                     .foregroundStyle(monitor.isMuted ? DesignTokens.Status.warning : .secondary)
                     .frame(minWidth: 48, alignment: .trailing)
@@ -241,12 +249,12 @@ struct InputMonitorSectionView: View {
 
     private var latencySummaryRow: some View {
         HStack(alignment: .center, spacing: DesignTokens.Spacing.xs) {
-            Text("入力レイテンシー")
+            Text(PhaslitL10n.string("inputMonitor.latency.title"))
                 .font(DesignTokens.Typography.caption)
                 .foregroundStyle(.secondary)
             Spacer(minLength: DesignTokens.Spacing.xxs)
             if monitor.isReconfiguring {
-                Text("再接続中…")
+                Text(PhaslitL10n.string("status.reconfiguring"))
                     .font(DesignTokens.Typography.caption2)
                     .foregroundStyle(.secondary)
             } else if let presentation = monitor.latencyPresentation {
@@ -267,7 +275,7 @@ struct InputMonitorSectionView: View {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .foregroundStyle(DesignTokens.Status.warning)
                         .font(DesignTokens.Typography.caption)
-                    Text("内蔵マイクと内蔵出力の組み合わせはハウリングの恐れがあります。ヘッドホンの使用や音量調整を推奨します。")
+                    Text(PhaslitL10n.string("inputMonitor.feedbackWarning"))
                         .font(DesignTokens.Typography.caption2)
                         .foregroundStyle(.primary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -365,7 +373,7 @@ internal struct InputMonitorCompactLevelBar: View {
         }
         .frame(width: 48, height: 6)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("入力レベル")
+        .accessibilityLabel(PhaslitL10n.string("inputMonitor.level.accessibility"))
         .accessibilityValue(
             InputMonitorLevelMeterMath.formatPeakDecibels(levelDisplay, isRunning: true)
         )
@@ -448,10 +456,13 @@ private struct InputMonitorLevelMeterView: View {
                 )
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("入力レベル")
+        .accessibilityLabel(PhaslitL10n.string("inputMonitor.level.accessibility"))
         .accessibilityValue(
             isClipping
-                ? "クリッピング検出（\(InputMonitorLevelMeterMath.formatPeakDecibels(levelDisplay, isRunning: isRunning))）"
+                ? PhaslitL10n.format(
+                    "inputMonitor.level.clippingValue",
+                    InputMonitorLevelMeterMath.formatPeakDecibels(levelDisplay, isRunning: isRunning)
+                )
                 : InputMonitorLevelMeterMath.formatPeakDecibels(levelDisplay, isRunning: isRunning)
         )
     }

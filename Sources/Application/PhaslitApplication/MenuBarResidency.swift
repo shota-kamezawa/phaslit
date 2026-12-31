@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import PhaslitLocalization
 
 /// Visual representation of Phaslit's current operational status in the macOS menu bar.
 package struct MenuBarIconPresentation: Equatable, Sendable {
@@ -11,25 +12,17 @@ package struct MenuBarIconPresentation: Equatable, Sendable {
         switch status {
         case .stopped:
             self.systemImageName = "waveform"
-            self.accessibilityLabel = "Phaslit（停止中）"
-            self.statusSummary = status.label
         case .active:
             self.systemImageName = "waveform.circle.fill"
-            self.accessibilityLabel = "Phaslit（稼働中）"
-            self.statusSummary = status.label
         case .bypassed:
             self.systemImageName = "arrow.triangle.branch"
-            self.accessibilityLabel = "Phaslit（バイパス中）"
-            self.statusSummary = status.label
         case .reconfiguring:
             self.systemImageName = "arrow.triangle.2.circlepath"
-            self.accessibilityLabel = "Phaslit（再接続中…）"
-            self.statusSummary = status.label
         case .paused:
             self.systemImageName = "pause.circle"
-            self.accessibilityLabel = "Phaslit（一時停止）"
-            self.statusSummary = status.label
         }
+        self.statusSummary = status.label
+        self.accessibilityLabel = PhaslitL10n.format("menuBar.icon.accessibility", status.label)
     }
 }
 

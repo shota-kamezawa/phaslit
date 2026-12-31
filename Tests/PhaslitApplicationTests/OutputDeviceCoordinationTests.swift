@@ -5,6 +5,7 @@ import PhaslitDSP
 import PhaslitFilePlayback
 import PhaslitInputMonitor
 import PhaslitLiveCapture
+import PhaslitLocalization
 import Testing
 
 @testable import PhaslitApplication
@@ -333,10 +334,18 @@ struct OutputDeviceCoordinationTests {
 
         #expect(viewModel.outputDeviceSelection == .systemDefault)
         #expect(viewModel.defaultOutputDevice == fallbackHeadphones)
-        #expect(
-            viewModel.systemDefaultOutputDeviceOption.label
-                == "システムデフォルト（\(fallbackHeadphones.name)）"
-        )
+        PhaslitL10n.withLanguage(.en) {
+            #expect(
+                viewModel.systemDefaultOutputDeviceOption.label
+                    == "System Default (\(fallbackHeadphones.name))"
+            )
+        }
+        PhaslitL10n.withLanguage(.ja) {
+            #expect(
+                viewModel.systemDefaultOutputDeviceOption.label
+                    == "システムデフォルト（\(fallbackHeadphones.name)）"
+            )
+        }
 
         viewModel.shutdown()
     }

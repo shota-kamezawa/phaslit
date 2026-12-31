@@ -5,6 +5,7 @@ import PhaslitDSP
 import PhaslitFilePlayback
 import PhaslitInputMonitor
 import PhaslitLiveCapture
+import PhaslitLocalization
 import Testing
 
 @testable import PhaslitApplication
@@ -252,7 +253,12 @@ struct PhaslitViewModelTests {
         )
 
         #expect(viewModel.operationalStatus == .stopped)
-        #expect(viewModel.operationalStatus.label == "停止中")
+        PhaslitL10n.withLanguage(.en) {
+            #expect(viewModel.operationalStatus.label == "Stopped")
+        }
+        PhaslitL10n.withLanguage(.ja) {
+            #expect(viewModel.operationalStatus.label == "停止中")
+        }
 
         // Toggling bypass while stopped keeps status stopped and preserves bypass for next start.
         viewModel.toggleBypass()
@@ -262,7 +268,12 @@ struct PhaslitViewModelTests {
         viewModel.start()
         #expect(viewModel.isRunning)
         #expect(viewModel.operationalStatus == .bypassed)
-        #expect(viewModel.operationalStatus.label == "バイパス中")
+        PhaslitL10n.withLanguage(.en) {
+            #expect(viewModel.operationalStatus.label == "Bypass")
+        }
+        PhaslitL10n.withLanguage(.ja) {
+            #expect(viewModel.operationalStatus.label == "原音比較中")
+        }
         #expect(store.tryLoadRealtime()?.bypass == true)
         #expect(backend.createdSessions.count == 1)
 
@@ -270,7 +281,12 @@ struct PhaslitViewModelTests {
         viewModel.toggleBypass()
         #expect(!viewModel.bypass)
         #expect(viewModel.operationalStatus == .active)
-        #expect(viewModel.operationalStatus.label == "稼働中")
+        PhaslitL10n.withLanguage(.en) {
+            #expect(viewModel.operationalStatus.label == "Active")
+        }
+        PhaslitL10n.withLanguage(.ja) {
+            #expect(viewModel.operationalStatus.label == "稼働中")
+        }
         #expect(store.tryLoadRealtime()?.bypass == false)
         #expect(backend.createdSessions.count == 1)
         #expect(backend.createdSessions[0].teardownCount == 0)
@@ -521,7 +537,12 @@ struct PhaslitViewModelTests {
             .stateChanged(.reconfiguring(source: .process(music), reason: .defaultOutputDeviceChanged))
         )
         #expect(viewModel.operationalStatus == .reconfiguring)
-        #expect(viewModel.operationalStatus.label == "再接続中…")
+        PhaslitL10n.withLanguage(.en) {
+            #expect(viewModel.operationalStatus.label == "Reconnecting…")
+        }
+        PhaslitL10n.withLanguage(.ja) {
+            #expect(viewModel.operationalStatus.label == "再接続中…")
+        }
         #expect(viewModel.isReconfiguring)
         #expect(viewModel.isActive)
 
@@ -1060,7 +1081,12 @@ struct PhaslitViewModelTests {
         #expect(!viewModel.shouldShowPermissionGuidance)
         #expect(liveBackend.createdSessions[0].teardownCount == 1)
         #expect(settingsStore.load().inputMode == .filePlayback)
-        #expect(viewModel.menuBarSourceSummary == "ファイル未選択")
+        PhaslitL10n.withLanguage(.en) {
+            #expect(viewModel.menuBarSourceSummary == "No File Selected")
+        }
+        PhaslitL10n.withLanguage(.ja) {
+            #expect(viewModel.menuBarSourceSummary == "ファイル未選択")
+        }
 
         // Switching back to live capture restores permission guidance if still denied.
         permissionChecker.status = .denied
@@ -1138,7 +1164,12 @@ struct PhaslitViewModelTests {
         viewModel.toggleFilePlayback()
         #expect(viewModel.filePlaybackState.isPaused)
         #expect(viewModel.operationalStatus == .paused)
-        #expect(viewModel.operationalStatus.label == "一時停止")
+        PhaslitL10n.withLanguage(.en) {
+            #expect(viewModel.operationalStatus.label == "Paused")
+        }
+        PhaslitL10n.withLanguage(.ja) {
+            #expect(viewModel.operationalStatus.label == "一時停止")
+        }
         #expect(viewModel.menuBarIconPresentation == MenuBarIconPresentation(status: .paused))
         #expect(!viewModel.isRunning)
         #expect(!viewModel.isSpectrumRenderingActive)
@@ -1193,7 +1224,12 @@ struct PhaslitViewModelTests {
             frameCount: 441_000,
             formatLabel: "WAV"
         )
-        #expect(PhaslitViewModel.formatFileSummary(mono) == "WAV ・ 44.1 kHz ・ モノラル → ステレオ")
+        PhaslitL10n.withLanguage(.en) {
+            #expect(PhaslitViewModel.formatFileSummary(mono) == "WAV · 44.1 kHz · Mono → Stereo")
+        }
+        PhaslitL10n.withLanguage(.ja) {
+            #expect(PhaslitViewModel.formatFileSummary(mono) == "WAV・44.1 kHz・モノラル→ステレオ")
+        }
 
         let stereo = AudioFileMetadata(
             url: URL(fileURLWithPath: "/tmp/mix.flac"),
@@ -1204,7 +1240,12 @@ struct PhaslitViewModelTests {
             frameCount: 480_000,
             formatLabel: "FLAC"
         )
-        #expect(PhaslitViewModel.formatFileSummary(stereo) == "FLAC ・ 48 kHz ・ ステレオ")
+        PhaslitL10n.withLanguage(.en) {
+            #expect(PhaslitViewModel.formatFileSummary(stereo) == "FLAC · 48 kHz · Stereo")
+        }
+        PhaslitL10n.withLanguage(.ja) {
+            #expect(PhaslitViewModel.formatFileSummary(stereo) == "FLAC・48 kHz・ステレオ")
+        }
 
         #expect(PhaslitViewModel.formatPlaybackRate(1.0) == "1.00x")
         #expect(PhaslitViewModel.formatPlaybackRate(0.75) == "0.75x")
@@ -1272,7 +1313,12 @@ struct PhaslitViewModelTests {
         #expect(viewModel.filePitchTranspose == .zero)
         #expect(viewModel.filePitchTransposeSemitones == 0)
         #expect(viewModel.isFilePitchTransposeDefault)
-        #expect(viewModel.formattedFilePitchTranspose == "0 半音")
+        PhaslitL10n.withLanguage(.en) {
+            #expect(viewModel.formattedFilePitchTranspose == "0 st")
+        }
+        PhaslitL10n.withLanguage(.ja) {
+            #expect(viewModel.formattedFilePitchTranspose == "0 半音")
+        }
 
         viewModel.loadAudioFile(at: URL(fileURLWithPath: "/tmp/transpose.wav"))
         viewModel.playFile()
@@ -1284,13 +1330,23 @@ struct PhaslitViewModelTests {
         } else {
             Issue.record("Expected file playback latency metrics")
         }
-        #expect(viewModel.latencyBreakdownText?.contains("バイパス中") == true)
+        PhaslitL10n.withLanguage(.en) {
+            #expect(viewModel.latencyBreakdownText?.contains("off") == true)
+        }
+        PhaslitL10n.withLanguage(.ja) {
+            #expect(viewModel.latencyBreakdownText?.contains("オフ") == true)
+        }
 
         // Clamps out-of-range values, auto-enables transpose, and activates TimePitch even at 1.0x speed.
         viewModel.setFilePitchTranspose(semitones: -20)
         #expect(viewModel.isFilePitchTransposeEnabled)
         #expect(viewModel.filePitchTranspose == PitchTranspose(semitones: -12))
-        #expect(viewModel.formattedFilePitchTranspose == "-12 半音")
+        PhaslitL10n.withLanguage(.en) {
+            #expect(viewModel.formattedFilePitchTranspose == "-12 st")
+        }
+        PhaslitL10n.withLanguage(.ja) {
+            #expect(viewModel.formattedFilePitchTranspose == "-12 半音")
+        }
         #expect(!viewModel.isFilePitchTransposeDefault)
         #expect(viewModel.playbackRate == 1.0)
         if case .filePlayback(let metrics) = try #require(viewModel.latencyMetrics) {
@@ -1299,17 +1355,23 @@ struct PhaslitViewModelTests {
         } else {
             Issue.record("Expected active TimePitch latency metrics when transposed")
         }
-        #expect(viewModel.latencyBreakdownText?.contains("バイパス中") == false)
+        PhaslitL10n.withLanguage(.en) {
+            #expect(viewModel.latencyBreakdownText?.contains("off") == false)
+        }
 
         viewModel.setFilePitchTranspose(semitones: 20)
         #expect(viewModel.filePitchTransposeSemitones == 12)
-        #expect(viewModel.formattedFilePitchTranspose == "+12 半音")
+        PhaslitL10n.withLanguage(.en) {
+            #expect(viewModel.formattedFilePitchTranspose == "+12 st")
+        }
 
         viewModel.stepFilePitchTranspose(by: -1)
         #expect(viewModel.filePitchTransposeSemitones == 11)
         viewModel.filePitchTransposeSemitones = -2
         #expect(viewModel.filePitchTranspose == PitchTranspose(semitones: -2))
-        #expect(viewModel.formattedFilePitchTranspose == "-2 半音")
+        PhaslitL10n.withLanguage(.en) {
+            #expect(viewModel.formattedFilePitchTranspose == "-2 st")
+        }
 
         // Resetting transpose sets semitones to 0 while keeping ON state and active TimePitch.
         viewModel.resetFilePitchTranspose()
@@ -1323,10 +1385,16 @@ struct PhaslitViewModelTests {
         } else {
             Issue.record("Expected TimePitch to remain active at 0 semitones while enabled")
         }
-        #expect(viewModel.latencyBreakdownText?.contains("バイパス中") == false)
-        let activeZeroPresentation = try #require(viewModel.latencyPresentation)
-        #expect(activeZeroPresentation.primaryRows[1].label == "速度 / ピッチ変換 (TimePitch)")
-        #expect(!activeZeroPresentation.primaryRows[1].isSecondary)
+        try PhaslitL10n.withLanguage(.en) {
+            #expect(viewModel.latencyBreakdownText?.contains("off") == false)
+            let activeZeroPresentation = try #require(viewModel.latencyPresentation)
+            #expect(activeZeroPresentation.primaryRows[1].label == "Speed & Key")
+            #expect(!activeZeroPresentation.primaryRows[1].isSecondary)
+        }
+        try PhaslitL10n.withLanguage(.ja) {
+            let activeZeroPresentation = try #require(viewModel.latencyPresentation)
+            #expect(activeZeroPresentation.primaryRows[1].label == "速度・キー変更")
+        }
 
         // Disabling preserves semitones and bypasses TimePitch at 1.0x; re-enabling restores preserved semitones.
         viewModel.setFilePitchTranspose(semitones: 3)
@@ -1339,11 +1407,18 @@ struct PhaslitViewModelTests {
         } else {
             Issue.record("Expected bypassed TimePitch latency metrics when disabled")
         }
-        #expect(viewModel.latencyBreakdownText?.contains("バイパス中") == true)
-        let disabledPresentation = try #require(viewModel.latencyPresentation)
-        #expect(disabledPresentation.primaryRows[1].label == "速度 / ピッチ変換（バイパス中）")
-        #expect(disabledPresentation.primaryRows[1].value == "0.0 ms")
-        #expect(disabledPresentation.primaryRows[1].isSecondary)
+        try PhaslitL10n.withLanguage(.en) {
+            #expect(viewModel.latencyBreakdownText?.contains("off") == true)
+            let disabledPresentation = try #require(viewModel.latencyPresentation)
+            #expect(disabledPresentation.primaryRows[1].label == "Speed & Key (Off)")
+            #expect(disabledPresentation.primaryRows[1].value == "0.0 ms")
+            #expect(disabledPresentation.primaryRows[1].isSecondary)
+        }
+        try PhaslitL10n.withLanguage(.ja) {
+            #expect(viewModel.latencyBreakdownText?.contains("オフ") == true)
+            let disabledPresentation = try #require(viewModel.latencyPresentation)
+            #expect(disabledPresentation.primaryRows[1].label == "速度・キー変更（オフ）")
+        }
 
         viewModel.setFilePitchTransposeEnabled(true)
         #expect(viewModel.isFilePitchTransposeEnabled)
@@ -1403,7 +1478,12 @@ struct PhaslitViewModelTests {
         #expect(viewModel.livePitchTranspose == .zero)
         #expect(viewModel.livePitchTransposeSemitones == 0)
         #expect(viewModel.isLivePitchTransposeDefault)
-        #expect(viewModel.formattedLivePitchTranspose == "0 半音")
+        PhaslitL10n.withLanguage(.en) {
+            #expect(viewModel.formattedLivePitchTranspose == "0 st")
+        }
+        PhaslitL10n.withLanguage(.ja) {
+            #expect(viewModel.formattedLivePitchTranspose == "0 半音")
+        }
 
         viewModel.start()
         let baselineMetrics = try #require(viewModel.latencyMetrics)
@@ -1414,7 +1494,12 @@ struct PhaslitViewModelTests {
             Issue.record("Expected live capture latency metrics")
         }
         #expect(viewModel.compactLatencyText == "+66 ms")
-        #expect(viewModel.latencyBreakdownText?.contains("ピッチシフト (NewTimePitch): 0.0 ms（バイパス中）") == true)
+        PhaslitL10n.withLanguage(.en) {
+            #expect(viewModel.latencyBreakdownText?.contains("Key shift (off): 0.0 ms") == true)
+        }
+        PhaslitL10n.withLanguage(.ja) {
+            #expect(viewModel.latencyBreakdownText?.contains("キー変更（オフ）: 0.0 ms") == true)
+        }
 
         // Clamps out-of-range values, auto-enables transpose, and reflects pitch-shift lookahead delay immediately.
         viewModel.setLivePitchTranspose(semitones: -20)
@@ -1422,7 +1507,9 @@ struct PhaslitViewModelTests {
         #expect(viewModel.livePitchTranspose == PitchTranspose(semitones: -12))
         #expect(viewModel.livePitchTransposeSemitones == -12)
         #expect(!viewModel.isLivePitchTransposeDefault)
-        #expect(viewModel.formattedLivePitchTranspose == "-12 半音")
+        PhaslitL10n.withLanguage(.en) {
+            #expect(viewModel.formattedLivePitchTranspose == "-12 st")
+        }
         if case .liveCapture(let live) = try #require(viewModel.latencyMetrics) {
             #expect(live.isPitchShiftActive)
             #expect(abs(live.pitchShiftLatencySeconds - (4096.0 / 48_000.0)) < 1e-6)
@@ -1433,8 +1520,14 @@ struct PhaslitViewModelTests {
             Issue.record("Expected active pitch-shift live capture latency metrics")
         }
         #expect(viewModel.compactLatencyText == "+151 ms")
-        #expect(viewModel.latencyBreakdownText?.contains("ピッチシフト (NewTimePitch): 85.3 ms") == true)
-        #expect(viewModel.latencyBreakdownText?.contains("バイパス中") == false)
+        PhaslitL10n.withLanguage(.en) {
+            #expect(viewModel.latencyBreakdownText?.contains("Key shift: 85.3 ms") == true)
+            #expect(viewModel.latencyBreakdownText?.contains("off") == false)
+        }
+        PhaslitL10n.withLanguage(.ja) {
+            #expect(viewModel.latencyBreakdownText?.contains("キー変更: 85.3 ms") == true)
+            #expect(viewModel.latencyBreakdownText?.contains("オフ") == false)
+        }
 
         // Stepping, direct property setter, and clamping at +12.
         viewModel.setLivePitchTranspose(semitones: 20)
@@ -1443,7 +1536,9 @@ struct PhaslitViewModelTests {
         #expect(viewModel.livePitchTransposeSemitones == 11)
         viewModel.livePitchTransposeSemitones = -3
         #expect(viewModel.livePitchTranspose == PitchTranspose(semitones: -3))
-        #expect(viewModel.formattedLivePitchTranspose == "-3 半音")
+        PhaslitL10n.withLanguage(.en) {
+            #expect(viewModel.formattedLivePitchTranspose == "-3 st")
+        }
 
         // File playback transpose enabled/value remain completely independent across mode switches.
         #expect(!viewModel.isFilePitchTransposeEnabled)
@@ -1478,7 +1573,9 @@ struct PhaslitViewModelTests {
         #expect(viewModel.activeOutputDevice == headphones)
         #expect(viewModel.isLivePitchTransposeEnabled)
         #expect(viewModel.livePitchTranspose == PitchTranspose(semitones: -3))
-        #expect(viewModel.formattedLivePitchTranspose == "-3 半音")
+        PhaslitL10n.withLanguage(.en) {
+            #expect(viewModel.formattedLivePitchTranspose == "-3 st")
+        }
         if case .liveCapture(let reconfiguredMetrics) = try #require(viewModel.latencyMetrics) {
             #expect(reconfiguredMetrics.isPitchShiftActive)
             #expect(abs(reconfiguredMetrics.pitchShiftLatencySeconds - (4096.0 / 44_100.0)) < 1e-6)
@@ -1502,10 +1599,16 @@ struct PhaslitViewModelTests {
         } else {
             Issue.record("Expected pitch-shift stage to remain active at 0 semitones while enabled")
         }
-        #expect(viewModel.latencyBreakdownText?.contains("バイパス中") == false)
-        let activeZeroLivePresentation = try #require(viewModel.latencyPresentation)
-        #expect(activeZeroLivePresentation.primaryRows[1].label == "ピッチシフト (NewTimePitch)")
-        #expect(!activeZeroLivePresentation.primaryRows[1].isSecondary)
+        try PhaslitL10n.withLanguage(.en) {
+            #expect(viewModel.latencyBreakdownText?.contains("off") == false)
+            let activeZeroLivePresentation = try #require(viewModel.latencyPresentation)
+            #expect(activeZeroLivePresentation.primaryRows[1].label == "Key Shift")
+            #expect(!activeZeroLivePresentation.primaryRows[1].isSecondary)
+        }
+        try PhaslitL10n.withLanguage(.ja) {
+            let activeZeroLivePresentation = try #require(viewModel.latencyPresentation)
+            #expect(activeZeroLivePresentation.primaryRows[1].label == "キー変更")
+        }
 
         // Disabling preserves semitones and restores bypass state; re-enabling restores preserved semitones.
         viewModel.setLivePitchTranspose(semitones: -4)
@@ -1518,11 +1621,18 @@ struct PhaslitViewModelTests {
         } else {
             Issue.record("Expected bypassed pitch-shift latency metrics after disabling")
         }
-        #expect(viewModel.latencyBreakdownText?.contains("ピッチシフト (NewTimePitch): 0.0 ms（バイパス中）") == true)
-        let disabledLivePresentation = try #require(viewModel.latencyPresentation)
-        #expect(disabledLivePresentation.primaryRows[1].label == "ピッチシフト（バイパス中）")
-        #expect(disabledLivePresentation.primaryRows[1].value == "0.0 ms")
-        #expect(disabledLivePresentation.primaryRows[1].isSecondary)
+        try PhaslitL10n.withLanguage(.en) {
+            #expect(viewModel.latencyBreakdownText?.contains("Key shift (off): 0.0 ms") == true)
+            let disabledLivePresentation = try #require(viewModel.latencyPresentation)
+            #expect(disabledLivePresentation.primaryRows[1].label == "Key Shift (Off)")
+            #expect(disabledLivePresentation.primaryRows[1].value == "0.0 ms")
+            #expect(disabledLivePresentation.primaryRows[1].isSecondary)
+        }
+        try PhaslitL10n.withLanguage(.ja) {
+            #expect(viewModel.latencyBreakdownText?.contains("キー変更（オフ）: 0.0 ms") == true)
+            let disabledLivePresentation = try #require(viewModel.latencyPresentation)
+            #expect(disabledLivePresentation.primaryRows[1].label == "キー変更（オフ）")
+        }
 
         viewModel.setLivePitchTransposeEnabled(true)
         #expect(viewModel.isLivePitchTransposeEnabled)
@@ -1666,12 +1776,22 @@ struct PhaslitViewModelTests {
             )
         )
         #expect(PhaslitViewModel.formatCompactLatency(liveMeasured) == "+66 ms")
-        let liveBreakdown = PhaslitViewModel.formatLatencyBreakdown(liveMeasured)
-        #expect(liveBreakdown.contains("Phaslit 付加レイテンシー: +65.5 ms"))
-        #expect(liveBreakdown.contains("DSP (STFT 2048): 42.7 ms"))
-        #expect(liveBreakdown.contains("ピッチシフト (NewTimePitch): 0.0 ms（バイパス中）"))
-        #expect(liveBreakdown.contains("Audio I/O バッファ: 22.8 ms（実測 / 512 frames）"))
-        #expect(liveBreakdown.contains("出力デバイス遅延（参考）: 10.3 ms"))
+        PhaslitL10n.withLanguage(.en) {
+            let liveBreakdown = PhaslitViewModel.formatLatencyBreakdown(liveMeasured)
+            #expect(liveBreakdown.contains("Estimated added latency: +65.5 ms"))
+            #expect(liveBreakdown.contains("Separation (FFT 2048): 42.7 ms"))
+            #expect(liveBreakdown.contains("Key shift (off): 0.0 ms"))
+            #expect(liveBreakdown.contains("I/O buffer (Measured, 512 frames): 22.8 ms"))
+            #expect(liveBreakdown.contains("Output device latency (ref): 10.3 ms"))
+        }
+        PhaslitL10n.withLanguage(.ja) {
+            let liveBreakdown = PhaslitViewModel.formatLatencyBreakdown(liveMeasured)
+            #expect(liveBreakdown.contains("推定追加遅延: +65.5 ms"))
+            #expect(liveBreakdown.contains("音声分離処理 (FFT 2048): 42.7 ms"))
+            #expect(liveBreakdown.contains("キー変更（オフ）: 0.0 ms"))
+            #expect(liveBreakdown.contains("I/O バッファ（実測・512 frames）: 22.8 ms"))
+            #expect(liveBreakdown.contains("出力デバイス遅延（参考）: 10.3 ms"))
+        }
 
         let liveTransposed = AudioLatencyMetrics.liveCapture(
             LiveCaptureLatencyMetrics(
@@ -1687,10 +1807,18 @@ struct PhaslitViewModelTests {
             )
         )
         #expect(PhaslitViewModel.formatCompactLatency(liveTransposed) == "+151 ms")
-        let liveTransposedBreakdown = PhaslitViewModel.formatLatencyBreakdown(liveTransposed)
-        #expect(liveTransposedBreakdown.contains("Phaslit 付加レイテンシー: +150.8 ms"))
-        #expect(liveTransposedBreakdown.contains("ピッチシフト (NewTimePitch): 85.3 ms"))
-        #expect(!liveTransposedBreakdown.contains("バイパス中"))
+        PhaslitL10n.withLanguage(.en) {
+            let liveTransposedBreakdown = PhaslitViewModel.formatLatencyBreakdown(liveTransposed)
+            #expect(liveTransposedBreakdown.contains("Estimated added latency: +150.8 ms"))
+            #expect(liveTransposedBreakdown.contains("Key shift: 85.3 ms"))
+            #expect(!liveTransposedBreakdown.contains("off"))
+        }
+        PhaslitL10n.withLanguage(.ja) {
+            let liveTransposedBreakdown = PhaslitViewModel.formatLatencyBreakdown(liveTransposed)
+            #expect(liveTransposedBreakdown.contains("推定追加遅延: +150.8 ms"))
+            #expect(liveTransposedBreakdown.contains("キー変更: 85.3 ms"))
+            #expect(!liveTransposedBreakdown.contains("オフ"))
+        }
 
         let liveEstimated = AudioLatencyMetrics.liveCapture(
             LiveCaptureLatencyMetrics(
@@ -1704,7 +1832,12 @@ struct PhaslitViewModelTests {
             )
         )
         #expect(PhaslitViewModel.formatCompactLatency(liveEstimated) == "+44 ms")
-        #expect(PhaslitViewModel.formatLatencyBreakdown(liveEstimated).contains("推定 / 512 frames"))
+        PhaslitL10n.withLanguage(.en) {
+            #expect(PhaslitViewModel.formatLatencyBreakdown(liveEstimated).contains("Estimated, 512 frames"))
+        }
+        PhaslitL10n.withLanguage(.ja) {
+            #expect(PhaslitViewModel.formatLatencyBreakdown(liveEstimated).contains("推定・512 frames"))
+        }
 
         let fileBypassed = AudioLatencyMetrics.filePlayback(
             FilePlaybackLatencyMetrics(
@@ -1716,11 +1849,20 @@ struct PhaslitViewModelTests {
                 isTimePitchActive: false
             )
         )
-        #expect(PhaslitViewModel.formatCompactLatency(fileBypassed) == "出力遅延 44 ms")
-        let fileBypassedBreakdown = PhaslitViewModel.formatLatencyBreakdown(fileBypassed)
-        #expect(fileBypassedBreakdown.contains("DSP (STFT 2048): 42.7 ms"))
-        #expect(fileBypassedBreakdown.contains("速度 / ピッチ変換 (TimePitch): 0.0 ms（バイパス中）"))
-        #expect(fileBypassedBreakdown.contains("出力デバイス提示遅延: 1.4 ms"))
+        PhaslitL10n.withLanguage(.en) {
+            #expect(PhaslitViewModel.formatCompactLatency(fileBypassed) == "Out 44 ms")
+            let fileBypassedBreakdown = PhaslitViewModel.formatLatencyBreakdown(fileBypassed)
+            #expect(fileBypassedBreakdown.contains("Separation (FFT 2048): 42.7 ms"))
+            #expect(fileBypassedBreakdown.contains("Speed & Key (off): 0.0 ms"))
+            #expect(fileBypassedBreakdown.contains("OS output delay: 1.4 ms"))
+        }
+        PhaslitL10n.withLanguage(.ja) {
+            #expect(PhaslitViewModel.formatCompactLatency(fileBypassed) == "出力遅延 44 ms")
+            let fileBypassedBreakdown = PhaslitViewModel.formatLatencyBreakdown(fileBypassed)
+            #expect(fileBypassedBreakdown.contains("音声分離処理 (FFT 2048): 42.7 ms"))
+            #expect(fileBypassedBreakdown.contains("速度・キー変更（オフ）: 0.0 ms"))
+            #expect(fileBypassedBreakdown.contains("OS 出力遅延: 1.4 ms"))
+        }
 
         let fileTimePitch = AudioLatencyMetrics.filePlayback(
             FilePlaybackLatencyMetrics(
@@ -1732,15 +1874,26 @@ struct PhaslitViewModelTests {
                 isTimePitchActive: true
             )
         )
-        #expect(PhaslitViewModel.formatCompactLatency(fileTimePitch) == "出力遅延 122 ms")
-        #expect(!PhaslitViewModel.formatLatencyBreakdown(fileTimePitch).contains("バイパス中"))
-
-        #expect(PhaslitViewModel.formatFFTPresetLabel(.standard) == "標準 (2048)")
-        #expect(PhaslitViewModel.formatFFTPresetLabel(.lowLatency) == "低遅延 (1024)")
-        let help = PhaslitViewModel.formatFFTPresetHelp(preset: .lowLatency, sampleRate: 48_000.0)
-        #expect(help.contains("42.7 ms"))
-        #expect(help.contains("21.3 ms"))
-        #expect(help.contains("低遅延"))
+        PhaslitL10n.withLanguage(.en) {
+            #expect(PhaslitViewModel.formatCompactLatency(fileTimePitch) == "Out 122 ms")
+            #expect(!PhaslitViewModel.formatLatencyBreakdown(fileTimePitch).contains("off"))
+            #expect(PhaslitViewModel.formatFFTPresetLabel(.standard) == "Standard (2048)")
+            #expect(PhaslitViewModel.formatFFTPresetLabel(.lowLatency) == "Low Latency (1024)")
+            let help = PhaslitViewModel.formatFFTPresetHelp(preset: .lowLatency, sampleRate: 48_000.0)
+            #expect(help.contains("42.7 ms"))
+            #expect(help.contains("21.3 ms"))
+            #expect(help.contains("Low Latency"))
+        }
+        PhaslitL10n.withLanguage(.ja) {
+            #expect(PhaslitViewModel.formatCompactLatency(fileTimePitch) == "出力遅延 122 ms")
+            #expect(!PhaslitViewModel.formatLatencyBreakdown(fileTimePitch).contains("オフ"))
+            #expect(PhaslitViewModel.formatFFTPresetLabel(.standard) == "標準 (2048)")
+            #expect(PhaslitViewModel.formatFFTPresetLabel(.lowLatency) == "低遅延 (1024)")
+            let help = PhaslitViewModel.formatFFTPresetHelp(preset: .lowLatency, sampleRate: 48_000.0)
+            #expect(help.contains("42.7 ms"))
+            #expect(help.contains("21.3 ms"))
+            #expect(help.contains("低遅延"))
+        }
     }
 
     @Test("Switching FFT preset updates latency by ~21 ms, follows speed/device changes, and persists across restarts")
@@ -1789,7 +1942,12 @@ struct PhaslitViewModelTests {
         viewModel.playFile()
         let fileLow = try #require(viewModel.latencyMetrics)
         #expect(fileLow.fftSize == 1024)
-        #expect(viewModel.compactLatencyText == "出力遅延 26 ms")
+        PhaslitL10n.withLanguage(.en) {
+            #expect(viewModel.compactLatencyText == "Out 26 ms")
+        }
+        PhaslitL10n.withLanguage(.ja) {
+            #expect(viewModel.compactLatencyText == "出力遅延 26 ms")
+        }
 
         // Changing playback speed from 1.0x to 0.75x updates file latency immediately.
         viewModel.setPlaybackRate(0.75)
@@ -1949,32 +2107,59 @@ struct PhaslitViewModelTests {
 
         // Default axis is .space with Pan labels.
         #expect(viewModel.axis == .space)
-        #expect(viewModel.slitPositionLabel == "Pan")
-        #expect(viewModel.slitPositionResetTitle == "中央")
+        PhaslitL10n.withLanguage(.en) {
+            #expect(viewModel.slitPositionLabel == "Pan")
+            #expect(viewModel.slitPositionResetTitle == "Center")
+            #expect(PhaslitViewModel.horizontalAxisTickLabels(for: .space) == ["L", "L50", "C", "R50", "R"])
+            #expect(
+                PhaslitViewModel.horizontalAxisTickLabels(for: .motion)
+                    == ["Backing", "-0.5", "0", "+0.5", "Lead"]
+            )
+            #expect(PhaslitViewModel.formatAxisLabel(.space) == "Space")
+            #expect(PhaslitViewModel.formatAxisLabel(.motion) == "Motion")
+        }
+        PhaslitL10n.withLanguage(.ja) {
+            #expect(viewModel.slitPositionLabel == "左右位置")
+            #expect(viewModel.slitPositionResetTitle == "中央")
+            #expect(
+                PhaslitViewModel.horizontalAxisTickLabels(for: .motion)
+                    == ["伴奏", "-0.5", "0", "+0.5", "リード"]
+            )
+            #expect(PhaslitViewModel.formatAxisLabel(.space) == "左右")
+            #expect(PhaslitViewModel.formatAxisLabel(.motion) == "動き")
+        }
         #expect(viewModel.formattedSlitPosition == "C (0.00)")
-        #expect(PhaslitViewModel.horizontalAxisTickLabels(for: .space) == ["L", "L50", "C", "R50", "R"])
-        #expect(
-            PhaslitViewModel.horizontalAxisTickLabels(for: .motion)
-                == ["Backing", "-0.5", "0", "+0.5", "Lead"]
-        )
 
         // Switching axis to .motion publishes lock-free and updates labels/formatting.
         viewModel.axis = .motion
         #expect(viewModel.axis == .motion)
         #expect(parameterStore.tryLoadRealtime()?.axis == .motion)
-        #expect(viewModel.slitPositionLabel == "Motion")
+        PhaslitL10n.withLanguage(.en) {
+            #expect(viewModel.slitPositionLabel == "Motion")
+        }
+        PhaslitL10n.withLanguage(.ja) {
+            #expect(viewModel.slitPositionLabel == "動きの位置")
+        }
         #expect(viewModel.slitPositionResetTitle == "0")
         #expect(viewModel.formattedSlitPosition == "0 (0.00)")
 
         viewModel.pan = 0.68
-        #expect(viewModel.formattedSlitPosition == "Lead +0.68")
+        PhaslitL10n.withLanguage(.en) {
+            #expect(viewModel.formattedSlitPosition == "Lead +0.68")
+        }
+        PhaslitL10n.withLanguage(.ja) {
+            #expect(viewModel.formattedSlitPosition == "リード +0.68")
+        }
         viewModel.pan = -0.45
-        #expect(viewModel.formattedSlitPosition == "Backing -0.45")
+        PhaslitL10n.withLanguage(.en) {
+            #expect(viewModel.formattedSlitPosition == "Backing -0.45")
+        }
+        PhaslitL10n.withLanguage(.ja) {
+            #expect(viewModel.formattedSlitPosition == "伴奏 -0.45")
+        }
         viewModel.resetPan()
         #expect(viewModel.formattedSlitPosition == "0 (0.00)")
         #expect(PhaslitViewModel.formatPosition(.nan, axis: .motion) == "0 (0.00)")
-        #expect(PhaslitViewModel.formatAxisLabel(.space) == "Space")
-        #expect(PhaslitViewModel.formatAxisLabel(.motion) == "Motion")
 
         // Applying Motion built-in presets updates axis and DSP parameters while preserving bypass.
         viewModel.bypass = true

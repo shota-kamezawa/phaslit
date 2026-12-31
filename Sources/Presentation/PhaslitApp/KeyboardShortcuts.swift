@@ -1,5 +1,6 @@
 import AppKit
 import PhaslitApplication
+import PhaslitLocalization
 import SwiftUI
 
 /// Logical keyboard shortcut actions supported by the main window and app menu bar
@@ -351,13 +352,13 @@ struct PhaslitAppCommands: Commands {
         let availability = PhaslitCommandAvailability(viewModel: viewModel)
 
         CommandGroup(replacing: .appInfo) {
-            Button("About Phaslit") {
+            Button(PhaslitL10n.string("menu.app.about")) {
                 AboutPanelConfiguration.showStandardAboutPanel()
             }
         }
 
         CommandGroup(replacing: .newItem) {
-            Button("音声ファイルを開く…") {
+            Button(PhaslitL10n.string("menu.file.openAudio")) {
                 _ = MainWindowKeyHandler.perform(
                     .openAudioFile,
                     viewModel: viewModel,
@@ -367,19 +368,19 @@ struct PhaslitAppCommands: Commands {
             .keyboardShortcut("o", modifiers: .command)
         }
 
-        CommandMenu("操作") {
+        CommandMenu(PhaslitL10n.string("menu.controls.title")) {
             switch viewModel.inputMode {
             case .liveCapture:
-                Button(viewModel.isActive ? "停止（Space）" : "開始（Space）") {
+                Button(PhaslitL10n.string(viewModel.isActive ? "menu.controls.stop" : "menu.controls.start")) {
                     _ = MainWindowKeyHandler.perform(.togglePrimaryTransport, viewModel: viewModel)
                 }
             case .filePlayback:
-                Button(viewModel.isFilePlaying ? "一時停止（Space）" : "再生（Space）") {
+                Button(PhaslitL10n.string(viewModel.isFilePlaying ? "menu.controls.pause" : "menu.controls.play")) {
                     _ = MainWindowKeyHandler.perform(.togglePrimaryTransport, viewModel: viewModel)
                 }
                 .disabled(!availability.canToggleFilePlayback)
 
-                Button("先頭へ戻る") {
+                Button(PhaslitL10n.string("transport.returnToStart")) {
                     viewModel.returnToStart()
                 }
                 .disabled(!availability.canReturnToStart)
@@ -387,48 +388,48 @@ struct PhaslitAppCommands: Commands {
 
             Divider()
 
-            Toggle("Bypass", isOn: $viewModel.bypass)
+            Toggle(PhaslitL10n.string("menu.controls.bypass"), isOn: $viewModel.bypass)
                 .keyboardShortcut("b", modifiers: .command)
 
-            Toggle("入力モニターをミュート", isOn: inputMonitorMutedBinding)
+            Toggle(PhaslitL10n.string("menu.controls.muteInputMonitor"), isOn: inputMonitorMutedBinding)
                 .keyboardShortcut("m", modifiers: [.command, .shift])
 
             Divider()
 
-            Menu("シーク") {
-                Button("5 秒戻る（←）") {
+            Menu(PhaslitL10n.string("menu.controls.seek.title")) {
+                Button(PhaslitL10n.string("menu.controls.seek.back5s")) {
                     _ = MainWindowKeyHandler.perform(
                         .seekFile(delta: -MainWindowKeyHandler.defaultSeekStep),
                         viewModel: viewModel
                     )
                 }
-                Button("5 秒進む（→）") {
+                Button(PhaslitL10n.string("menu.controls.seek.forward5s")) {
                     _ = MainWindowKeyHandler.perform(
                         .seekFile(delta: MainWindowKeyHandler.defaultSeekStep),
                         viewModel: viewModel
                     )
                 }
                 Divider()
-                Button("15 秒戻る（⇧←）") {
+                Button(PhaslitL10n.string("menu.controls.seek.back15s")) {
                     _ = MainWindowKeyHandler.perform(
                         .seekFile(delta: -MainWindowKeyHandler.largeSeekStep),
                         viewModel: viewModel
                     )
                 }
-                Button("15 秒進む（⇧→）") {
+                Button(PhaslitL10n.string("menu.controls.seek.forward15s")) {
                     _ = MainWindowKeyHandler.perform(
                         .seekFile(delta: MainWindowKeyHandler.largeSeekStep),
                         viewModel: viewModel
                     )
                 }
                 Divider()
-                Button("1 秒戻る（⌥←）") {
+                Button(PhaslitL10n.string("menu.controls.seek.back1s")) {
                     _ = MainWindowKeyHandler.perform(
                         .seekFile(delta: -MainWindowKeyHandler.fineSeekStep),
                         viewModel: viewModel
                     )
                 }
-                Button("1 秒進む（⌥→）") {
+                Button(PhaslitL10n.string("menu.controls.seek.forward1s")) {
                     _ = MainWindowKeyHandler.perform(
                         .seekFile(delta: MainWindowKeyHandler.fineSeekStep),
                         viewModel: viewModel
@@ -439,7 +440,7 @@ struct PhaslitAppCommands: Commands {
 
             Divider()
 
-            Button("再生速度を上げる (+0.05x)") {
+            Button(PhaslitL10n.string("menu.controls.speed.increase")) {
                 _ = MainWindowKeyHandler.perform(
                     .stepPlaybackRate(delta: PhaslitViewModel.playbackSpeedStep),
                     viewModel: viewModel
@@ -448,7 +449,7 @@ struct PhaslitAppCommands: Commands {
             .keyboardShortcut("=", modifiers: .command)
             .disabled(!availability.canIncreasePlaybackRate)
 
-            Button("再生速度を下げる (−0.05x)") {
+            Button(PhaslitL10n.string("menu.controls.speed.decrease")) {
                 _ = MainWindowKeyHandler.perform(
                     .stepPlaybackRate(delta: -PhaslitViewModel.playbackSpeedStep),
                     viewModel: viewModel
@@ -457,7 +458,7 @@ struct PhaslitAppCommands: Commands {
             .keyboardShortcut("-", modifiers: .command)
             .disabled(!availability.canDecreasePlaybackRate)
 
-            Button("再生速度を 1.0x にリセット") {
+            Button(PhaslitL10n.string("menu.controls.speed.reset")) {
                 _ = MainWindowKeyHandler.perform(.resetPlaybackRate, viewModel: viewModel)
             }
             .keyboardShortcut("0", modifiers: .command)
@@ -465,31 +466,31 @@ struct PhaslitAppCommands: Commands {
 
             Divider()
 
-            Button("A 点を設定") {
+            Button(PhaslitL10n.string("menu.controls.loop.setA")) {
                 _ = MainWindowKeyHandler.perform(.setLoopPointA, viewModel: viewModel)
             }
             .keyboardShortcut("[", modifiers: .command)
             .disabled(!availability.canSetLoopPoints)
 
-            Button("B 点を設定") {
+            Button(PhaslitL10n.string("menu.controls.loop.setB")) {
                 _ = MainWindowKeyHandler.perform(.setLoopPointB, viewModel: viewModel)
             }
             .keyboardShortcut("]", modifiers: .command)
             .disabled(!availability.canSetLoopPoints)
 
-            Toggle("A-B ループ", isOn: loopEnabledBinding)
+            Toggle(PhaslitL10n.string("filePlayback.loop.title"), isOn: loopEnabledBinding)
                 .keyboardShortcut("l", modifiers: .command)
                 .disabled(!availability.canToggleLoop)
 
-            Button("A-B 点をクリア") {
+            Button(PhaslitL10n.string("menu.controls.loop.clear")) {
                 _ = MainWindowKeyHandler.perform(.clearLoopPoints, viewModel: viewModel)
             }
             .keyboardShortcut("l", modifiers: [.command, .shift])
             .disabled(!availability.canClearLoopPoints)
         }
 
-        CommandMenu("プリセット") {
-            Section("組み込み") {
+        CommandMenu(PhaslitL10n.string("preset.title")) {
+            Section(PhaslitL10n.string("preset.section.builtIn")) {
                 ForEach(viewModel.builtInPresets) { preset in
                     presetMenuItem(
                         preset,
@@ -500,7 +501,7 @@ struct PhaslitAppCommands: Commands {
 
             if !viewModel.userPresets.isEmpty {
                 Divider()
-                Section("ユーザー") {
+                Section(PhaslitL10n.string("preset.section.user")) {
                     ForEach(viewModel.userPresets) { preset in
                         presetMenuItem(
                             preset,

@@ -1,6 +1,7 @@
 import CoreAudio
 import Foundation
 import PhaslitCoreAudioHAL
+import PhaslitLocalization
 
 /// A Core Audio client process eligible for tapping.
 package struct AudioProcess: Identifiable, Hashable, Sendable {
@@ -38,7 +39,7 @@ package enum AudioCaptureSource: Hashable, Sendable {
     package var displayName: String {
         switch self {
         case .systemAudio:
-            return "システム全体（Phaslit を除く）"
+            return PhaslitL10n.string("audio.source.systemAudio")
         case .process(let process):
             return process.name
         }

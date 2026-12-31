@@ -1,5 +1,6 @@
 import CoreGraphics
 import Observation
+import PhaslitLocalization
 import SwiftUI
 
 /// Non-persisted tab selection for the trailing inspector pane in the main window.
@@ -10,9 +11,9 @@ enum MainInspectorTab: String, CaseIterable, Hashable, Sendable {
     var label: String {
         switch self {
         case .spatialDSP:
-            return "空間 DSP"
+            return PhaslitL10n.string("inspector.tab.spatialDSP")
         case .inputMonitor:
-            return "入力モニター"
+            return PhaslitL10n.string("inputMonitor.title")
         }
     }
 }

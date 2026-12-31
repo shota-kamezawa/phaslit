@@ -1,5 +1,6 @@
 import PhaslitApplication
 import PhaslitDSP
+import PhaslitLocalization
 import SwiftUI
 
 /// Compact, reusable semitone pitch-transposition control (±12 semitones in 1-semitone steps).
@@ -38,7 +39,7 @@ struct TransposeControlView: View {
 
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: DesignTokens.Spacing.xs) {
-                Label("トランスポーズ", systemImage: "tuningfork")
+                Label(PhaslitL10n.string("transpose.title"), systemImage: "tuningfork")
                     .font(DesignTokens.Typography.caption.weight(.medium))
                     .foregroundStyle(isTransposeEnabled ? .primary : .secondary)
                     .lineLimit(1)
@@ -54,7 +55,7 @@ struct TransposeControlView: View {
                 .controlSize(.mini)
                 .disabled(!isEnabled || !transpose.canDecrease)
                 .opacity(isTransposeEnabled ? 1.0 : 0.75)
-                .help("1 半音下げる（OFF 中は自動で ON）")
+                .help(PhaslitL10n.string("transpose.decrease.help"))
 
                 Text(formattedValue)
                     .font(DesignTokens.Typography.numericCaption.weight(.medium))
@@ -70,7 +71,7 @@ struct TransposeControlView: View {
                 .controlSize(.mini)
                 .disabled(!isEnabled || !transpose.canIncrease)
                 .opacity(isTransposeEnabled ? 1.0 : 0.75)
-                .help("1 半音上げる（OFF 中は自動で ON）")
+                .help(PhaslitL10n.string("transpose.increase.help"))
 
                 Button("0") {
                     onReset()
@@ -79,15 +80,15 @@ struct TransposeControlView: View {
                 .controlSize(.mini)
                 .disabled(!isEnabled || transpose.isDefault)
                 .opacity(isTransposeEnabled ? 1.0 : 0.75)
-                .help("半音数を 0 にリセット（ON/OFF 状態は維持）")
+                .help(PhaslitL10n.string("transpose.reset.help"))
 
-                Toggle("トランスポーズ", isOn: enabledBinding)
+                Toggle(PhaslitL10n.string("transpose.title"), isOn: enabledBinding)
                     .labelsHidden()
                     .toggleStyle(.switch)
                     .controlSize(.mini)
                     .disabled(!isEnabled)
                     .help(Self.toggleHelpText(transpose: transpose, isTransposeEnabled: isTransposeEnabled))
-                    .accessibilityLabel("トランスポーズの有効／無効")
+                    .accessibilityLabel(PhaslitL10n.string("transpose.toggle.accessibility"))
             }
 
             Slider(
@@ -98,8 +99,10 @@ struct TransposeControlView: View {
             .controlSize(.small)
             .disabled(!isEnabled)
             .opacity(isTransposeEnabled ? 1.0 : 0.55)
-            .accessibilityLabel("トランスポーズ")
-            .accessibilityValue(isTransposeEnabled ? "\(formattedValue)（有効）" : "\(formattedValue)（無効）")
+            .accessibilityLabel(PhaslitL10n.string("transpose.title"))
+            .accessibilityValue(
+                Self.accessibilityValueText(transpose: transpose, isTransposeEnabled: isTransposeEnabled)
+            )
         }
     }
 
@@ -126,13 +129,22 @@ struct TransposeControlView: View {
         )
     }
 
+    static func accessibilityValueText(transpose: PitchTranspose, isTransposeEnabled: Bool) -> String {
+        let formattedLong = PhaslitViewModel.formatPitchTransposeLong(transpose)
+        return PhaslitL10n.format(
+            isTransposeEnabled ? "transpose.accessibility.enabled" : "transpose.accessibility.disabled",
+            formattedLong
+        )
+    }
+
     static func toggleHelpText(transpose: PitchTranspose, isTransposeEnabled: Bool) -> String {
         if isTransposeEnabled {
-            return "トランスポーズを無効にする（ピッチシフトをバイパス）"
+            return PhaslitL10n.string("transpose.toggle.disable.help")
         }
         if transpose.isDefault {
-            return "トランスポーズを有効にする（0 半音のままピッチシフト処理を維持）"
+            return PhaslitL10n.string("transpose.toggle.enableZero.help")
         }
-        return "トランスポーズを有効にする（\(PhaslitViewModel.formatPitchTranspose(transpose))を適用）"
+        return PhaslitL10n.format(
+            "transpose.toggle.enableWithValue.help", PhaslitViewModel.formatPitchTransposeLong(transpose))
     }
 }

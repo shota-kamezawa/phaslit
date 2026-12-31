@@ -2,6 +2,7 @@ import AVFAudio
 import Foundation
 import PhaslitCoreAudioHAL
 import PhaslitDSP
+import PhaslitLocalization
 
 /// Metadata describing a successfully opened local audio file.
 package struct AudioFileMetadata: Equatable, Sendable {
@@ -89,29 +90,28 @@ package enum AudioFileLoopError: Error, LocalizedError, Equatable, Sendable {
     package var errorDescription: String? {
         switch self {
         case .nonFiniteTime:
-            return "A-B ループの再生位置が不正です。"
+            return PhaslitL10n.string("error.fileLoop.nonFiniteTime")
         case .outOfBounds:
-            return "A-B ループの区間が音声ファイルの長さを超えています。"
+            return PhaslitL10n.string("error.fileLoop.outOfBounds")
         case .invertedRange:
-            return "B 点は A 点より後の再生位置に設定してください。"
+            return PhaslitL10n.string("error.fileLoop.invertedRange")
         case .rangeTooShort(_, let minimumDuration):
-            let formatted = String(format: "%.2f", minimumDuration)
-            return "A-B ループの区間は \(formatted) 秒以上に設定してください。"
+            return PhaslitL10n.format("error.fileLoop.rangeTooShort", minimumDuration)
         case .incompleteEndpoints:
-            return "A 点と B 点の両方を設定してからループを有効にしてください。"
+            return PhaslitL10n.string("error.fileLoop.incompleteEndpoints")
         }
     }
 
     package var recoverySuggestion: String? {
         switch self {
         case .nonFiniteTime, .outOfBounds:
-            return "音声ファイルの範囲内の再生位置を指定してください。"
+            return PhaslitL10n.string("error.fileLoop.recovery.bounds")
         case .invertedRange:
-            return "再生位置を A 点より後ろへ移動してから B 点を設定してください。"
+            return PhaslitL10n.string("error.fileLoop.recovery.invertedRange")
         case .rangeTooShort:
-            return "A 点と B 点の間隔をもう少し広げてください。"
+            return PhaslitL10n.string("error.fileLoop.recovery.rangeTooShort")
         case .incompleteEndpoints:
-            return "先に A 点と B 点を設定してください。"
+            return PhaslitL10n.string("error.fileLoop.recovery.incompleteEndpoints")
         }
     }
 }
@@ -390,40 +390,40 @@ package enum AudioFilePlaybackError: Error, LocalizedError, Sendable, Equatable 
     package var errorDescription: String? {
         switch self {
         case .fileNotFound(let fileName):
-            return "音声ファイル「\(fileName)」が見つかりません。"
+            return PhaslitL10n.format("error.filePlayback.fileNotFound", fileName)
         case .unsupportedFormat(let fileName, let reason):
-            return "「\(fileName)」は再生できない形式です（\(reason)）。"
+            return PhaslitL10n.format("error.filePlayback.unsupportedFormat", fileName, reason)
         case .emptyAudioFile(let fileName):
-            return "「\(fileName)」には再生できる音声データがありません。"
+            return PhaslitL10n.format("error.filePlayback.emptyAudioFile", fileName)
         case .invalidAudioFormat(let description):
-            return "未対応のオーディオフォーマットです（\(description)）。"
+            return PhaslitL10n.format("error.filePlayback.invalidAudioFormat", description)
         case .noFileLoaded:
-            return "再生する音声ファイルが読み込まれていません。"
+            return PhaslitL10n.string("error.filePlayback.noFileLoaded")
         case .invalidLoopRange(let loopError):
             return loopError.errorDescription
         case .engineSetupFailed(let description):
-            return "オーディオエンジンの準備に失敗しました（\(description)）。"
+            return PhaslitL10n.format("error.filePlayback.engineSetupFailed", description)
         case .playbackStartFailed(let description):
-            return "音声ファイルの再生を開始できませんでした（\(description)）。"
+            return PhaslitL10n.format("error.filePlayback.playbackStartFailed", description)
         case .seekFailed(let description):
-            return "再生位置の移動に失敗しました（\(description)）。"
+            return PhaslitL10n.format("error.filePlayback.seekFailed", description)
         }
     }
 
     package var recoverySuggestion: String? {
         switch self {
         case .fileNotFound:
-            return "ファイルが移動または削除されていないか確認し、もう一度選択してください。"
+            return PhaslitL10n.string("error.filePlayback.recovery.fileNotFound")
         case .unsupportedFormat, .emptyAudioFile, .invalidAudioFormat:
-            return "WAV / MP3 / M4A / AIFF / FLAC などの音声ファイルを選択してください。"
+            return PhaslitL10n.string("error.filePlayback.recovery.unsupportedFormat")
         case .noFileLoaded:
-            return "音声ファイルを選択またはドロップしてください。"
+            return PhaslitL10n.string("error.filePlayback.recovery.noFileLoaded")
         case .invalidLoopRange(let loopError):
             return loopError.recoverySuggestion
         case .engineSetupFailed, .playbackStartFailed:
-            return "出力デバイスの接続状態を確認のうえ、もう一度お試しください。問題が続く場合はアプリを再起動してください。"
+            return PhaslitL10n.string("error.filePlayback.recovery.engineFailure")
         case .seekFailed:
-            return "もう一度お試しください。"
+            return PhaslitL10n.string("error.filePlayback.recovery.seekFailed")
         }
     }
 }

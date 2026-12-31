@@ -4,6 +4,7 @@ import CoreAudio
 import Foundation
 import PhaslitCoreAudioHAL
 import PhaslitDSP
+import PhaslitLocalization
 
 /// Errors thrown while constructing or configuring `RealtimePitchShiftStage`.
 package enum RealtimePitchShiftError: Error, LocalizedError, Equatable, Sendable {
@@ -15,22 +16,26 @@ package enum RealtimePitchShiftError: Error, LocalizedError, Equatable, Sendable
     package var errorDescription: String? {
         switch self {
         case .invalidSampleRate(let sampleRate):
-            return "ピッチシフト処理のサンプルレートが無効です（\(sampleRate) Hz）。"
+            return PhaslitL10n.format("error.pitchShift.invalidSampleRate", String(sampleRate))
         case .invalidMaxFrames(let maxFrames):
-            return "ピッチシフト処理の最大フレーム数が無効です（\(maxFrames)）。"
+            return PhaslitL10n.format("error.pitchShift.invalidMaxFrames", maxFrames)
         case .audioUnitComponentNotFound:
-            return "macOS 標準ピッチシフト Audio Unit（NewTimePitch）が見つかりませんでした。"
+            return PhaslitL10n.string("error.pitchShift.audioUnitComponentNotFound")
         case .audioUnitFailure(let operation, let status):
-            return "ピッチシフト Audio Unit の操作（\(operation)）に失敗しました（\(AudioCaptureError.formatStatus(status))）。"
+            return PhaslitL10n.format(
+                "error.pitchShift.audioUnitFailure",
+                operation,
+                AudioCaptureError.formatStatus(status)
+            )
         }
     }
 
     package var recoverySuggestion: String? {
         switch self {
         case .invalidSampleRate, .invalidMaxFrames:
-            return "出力デバイスのサンプルレート・バッファ設定を確認してから再度開始してください。"
+            return PhaslitL10n.string("error.pitchShift.recovery.deviceConfig")
         case .audioUnitComponentNotFound, .audioUnitFailure:
-            return "出力デバイスの状態を確認のうえ、もう一度開始をお試しください。"
+            return PhaslitL10n.string("error.pitchShift.recovery.outputDevice")
         }
     }
 }

@@ -5,6 +5,7 @@ import PhaslitDSP
 import PhaslitFilePlayback
 import PhaslitInputMonitor
 import PhaslitLiveCapture
+import PhaslitLocalization
 import SwiftUI
 import Testing
 
@@ -15,6 +16,13 @@ import Testing
 struct SettingsViewTests {
     @Test("SettingsView two-pane layout renders cleanly offscreen at default and minimum sizes")
     func settingsTabsRenderOffscreen() throws {
+        try PhaslitL10n.withLanguage(.en) {
+            #expect(PhaslitL10n.currentLanguage == .en)
+            try runSettingsTabsRenderOffscreen()
+        }
+    }
+
+    private func runSettingsTabsRenderOffscreen() throws {
         let builtInSpeakers = OffscreenTestFixtures.builtInSpeakers
         let studioHeadphones = OffscreenTestFixtures.studioHeadphones
         let outputCatalog = OffscreenMockOutputDeviceCatalog(
@@ -124,8 +132,14 @@ struct SettingsViewTests {
 
     @Test("SettingsTab exposes localized labels and SF Symbols for general and audio categories")
     func settingsTabMetadata() {
-        #expect(SettingsTab.general.label == "一般")
-        #expect(SettingsTab.audio.label == "オーディオ")
+        PhaslitL10n.withLanguage(.en) {
+            #expect(SettingsTab.general.label == "General")
+            #expect(SettingsTab.audio.label == "Audio")
+        }
+        PhaslitL10n.withLanguage(.ja) {
+            #expect(SettingsTab.general.label == "一般")
+            #expect(SettingsTab.audio.label == "オーディオ")
+        }
         #expect(!SettingsTab.general.systemImage.isEmpty)
         #expect(!SettingsTab.audio.systemImage.isEmpty)
     }
@@ -141,67 +155,72 @@ struct SettingsViewTests {
         #expect(SettingsLayoutMetrics.minSize.height == SettingsLayoutMetrics.minHeight)
     }
 
-    @Test("SettingsView fits both categories without vertical scrolling at default size")
-    func settingsDefaultSizeFitsWithoutScrolling() throws {
-        let builtInSpeakers = OffscreenTestFixtures.builtInSpeakers
-        let studioHeadphones = OffscreenTestFixtures.studioHeadphones
-        let outputCatalog = OffscreenMockOutputDeviceCatalog(
-            devices: [builtInSpeakers, studioHeadphones],
-            defaultDevice: builtInSpeakers
-        )
-        let viewModel = PhaslitViewModel(
-            engine: ProcessTapAudioEngine(backend: OffscreenMockLiveBackend()),
-            fileEngine: AudioFilePlaybackEngine(backend: OffscreenMockFileBackend()),
-            parameterStore: SpatialParameterStore(),
-            settingsStore: InMemorySettingsStore(),
-            restorePersistedParameters: false,
-            processFetcher: { [] },
-            observerStarter: { _ in {} },
-            outputDeviceCatalog: outputCatalog
-        )
-        defer { viewModel.shutdown() }
-
-        let size = SettingsLayoutMetrics.defaultSize
-        for tab in SettingsTab.allCases {
-            let uiState = SettingsUIState(selectedTab: tab)
-            let hostingView = NSHostingView(
-                rootView: SettingsView(viewModel: viewModel, uiState: uiState)
-                    .frame(width: size.width, height: size.height)
+    @Test(
+        "SettingsView fits both categories without vertical scrolling at default size in English and Japanese",
+        arguments: [PhaslitLanguage.en, PhaslitLanguage.ja]
+    )
+    func settingsDefaultSizeFitsWithoutScrolling(language: PhaslitLanguage) throws {
+        try PhaslitL10n.withLanguage(language) {
+            let builtInSpeakers = OffscreenTestFixtures.builtInSpeakers
+            let studioHeadphones = OffscreenTestFixtures.studioHeadphones
+            let outputCatalog = OffscreenMockOutputDeviceCatalog(
+                devices: [builtInSpeakers, studioHeadphones],
+                defaultDevice: builtInSpeakers
             )
-            hostingView.frame = NSRect(origin: .zero, size: size)
-
-            let window = NSWindow(
-                contentRect: NSRect(origin: CGPoint(x: 80, y: 80), size: size),
-                styleMask: [.titled, .closable],
-                backing: .buffered,
-                defer: false
+            let viewModel = PhaslitViewModel(
+                engine: ProcessTapAudioEngine(backend: OffscreenMockLiveBackend()),
+                fileEngine: AudioFilePlaybackEngine(backend: OffscreenMockFileBackend()),
+                parameterStore: SpatialParameterStore(),
+                settingsStore: InMemorySettingsStore(),
+                restorePersistedParameters: false,
+                processFetcher: { [] },
+                observerStarter: { _ in {} },
+                outputDeviceCatalog: outputCatalog
             )
-            window.isReleasedWhenClosed = false
-            window.contentView = hostingView
-            window.makeKeyAndOrderFront(nil)
-            defer {
-                window.contentView = nil
-                window.orderOut(nil)
-                window.close()
-            }
+            defer { viewModel.shutdown() }
 
-            let deadline = Date().addingTimeInterval(0.1)
-            while Date() < deadline {
-                RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
-            }
-            hostingView.layoutSubtreeIfNeeded()
-            window.displayIfNeeded()
-
-            var scrollViews: [NSScrollView] = []
-            collectScrollViews(in: hostingView, into: &scrollViews)
-            #expect(!scrollViews.isEmpty, "Expected detail ScrollView for \(tab.rawValue)")
-            for scroll in scrollViews {
-                let docHeight = try #require(scroll.documentView).frame.height
-                let viewportHeight = scroll.contentView.bounds.height
-                #expect(
-                    docHeight <= viewportHeight + 1.0,
-                    "Settings \(tab.rawValue) overflowed vertically: doc=\(docHeight), viewport=\(viewportHeight)"
+            let size = SettingsLayoutMetrics.defaultSize
+            for tab in SettingsTab.allCases {
+                let uiState = SettingsUIState(selectedTab: tab)
+                let hostingView = NSHostingView(
+                    rootView: SettingsView(viewModel: viewModel, uiState: uiState)
+                        .frame(width: size.width, height: size.height)
                 )
+                hostingView.frame = NSRect(origin: .zero, size: size)
+
+                let window = NSWindow(
+                    contentRect: NSRect(origin: CGPoint(x: 80, y: 80), size: size),
+                    styleMask: [.titled, .closable],
+                    backing: .buffered,
+                    defer: false
+                )
+                window.isReleasedWhenClosed = false
+                window.contentView = hostingView
+                window.makeKeyAndOrderFront(nil)
+                defer {
+                    window.contentView = nil
+                    window.orderOut(nil)
+                    window.close()
+                }
+
+                let deadline = Date().addingTimeInterval(0.1)
+                while Date() < deadline {
+                    RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
+                }
+                hostingView.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+
+                var scrollViews: [NSScrollView] = []
+                collectScrollViews(in: hostingView, into: &scrollViews)
+                #expect(!scrollViews.isEmpty, "Expected detail ScrollView for \(tab.rawValue) [\(language.rawValue)]")
+                for scroll in scrollViews {
+                    let docHeight = try #require(scroll.documentView).frame.height
+                    let viewportHeight = scroll.contentView.bounds.height
+                    #expect(
+                        docHeight <= viewportHeight + 1.0,
+                        "Settings \(tab.rawValue) [\(language.rawValue)] overflowed vertically: doc=\(docHeight), viewport=\(viewportHeight)"
+                    )
+                }
             }
         }
     }

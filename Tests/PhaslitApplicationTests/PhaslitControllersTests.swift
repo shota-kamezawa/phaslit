@@ -6,6 +6,7 @@ import PhaslitDSP
 import PhaslitFilePlayback
 import PhaslitInputMonitor
 import PhaslitLiveCapture
+import PhaslitLocalization
 import Testing
 
 @testable import PhaslitApplication
@@ -36,7 +37,12 @@ struct PhaslitControllersTests {
             resolvedParameters: divergedParams
         )
         #expect(diverged.selectedPresetID == nil)
-        #expect(diverged.menuBarPresetLabel == "カスタム")
+        PhaslitL10n.withLanguage(.en) {
+            #expect(diverged.menuBarPresetLabel == "Custom")
+        }
+        PhaslitL10n.withLanguage(.ja) {
+            #expect(diverged.menuBarPresetLabel == "カスタム")
+        }
 
         // Apply, save, overwrite, rename, reconcile, and delete.
         let applied = try #require(diverged.applyPreset(id: vocalIsolate.id, to: divergedParams))
@@ -85,19 +91,42 @@ struct PhaslitControllersTests {
         params.hpfEnabled = true
         #expect(PhaslitFormatting.formatFrequencyFilterSummary(parameters: params) == "HPF 120 Hz / LPF 8.5 kHz")
 
-        #expect(PhaslitFormatting.formatChannelSummary(channelCount: 1) == "モノラル → ステレオ")
-        #expect(PhaslitFormatting.formatChannelSummary(channelCount: 2) == "ステレオ")
-        #expect(PhaslitFormatting.formatChannelSummary(channelCount: 6) == "6 ch → ステレオ")
+        PhaslitL10n.withLanguage(.en) {
+            #expect(PhaslitFormatting.formatChannelSummary(channelCount: 1) == "Mono → Stereo")
+            #expect(PhaslitFormatting.formatChannelSummary(channelCount: 2) == "Stereo")
+            #expect(PhaslitFormatting.formatChannelSummary(channelCount: 6) == "6ch → Stereo")
+            #expect(PhaslitFormatting.formatPitchTranspose(semitones: 0) == "0 st")
+            #expect(PhaslitFormatting.formatPitchTranspose(semitones: 3) == "+3 st")
+            #expect(PhaslitFormatting.formatPitchTranspose(semitones: -5) == "-5 st")
+            #expect(PhaslitFormatting.formatPitchTranspose(PitchTranspose(semitones: 12)) == "+12 st")
+            #expect(PhaslitFormatting.formatPitchTransposeLong(semitones: 0) == "0 semitones")
+            #expect(PhaslitFormatting.formatPitchTransposeLong(semitones: 1) == "+1 semitone")
+            #expect(PhaslitFormatting.formatPitchTransposeLong(semitones: -1) == "-1 semitone")
+            #expect(PhaslitFormatting.formatPitchTransposeLong(semitones: 3) == "+3 semitones")
+            #expect(PhaslitFormatting.formatPitchTransposeLong(semitones: -5) == "-5 semitones")
+            #expect(PhaslitFormatting.formatPitchTransposeLong(PitchTranspose(semitones: 12)) == "+12 semitones")
+        }
+        PhaslitL10n.withLanguage(.ja) {
+            #expect(PhaslitFormatting.formatChannelSummary(channelCount: 1) == "モノラル→ステレオ")
+            #expect(PhaslitFormatting.formatChannelSummary(channelCount: 2) == "ステレオ")
+            #expect(PhaslitFormatting.formatChannelSummary(channelCount: 6) == "6ch→ステレオ")
+            #expect(PhaslitFormatting.formatPitchTranspose(semitones: 0) == "0 半音")
+            #expect(PhaslitFormatting.formatPitchTranspose(semitones: 3) == "+3 半音")
+            #expect(PhaslitFormatting.formatPitchTranspose(semitones: -5) == "-5 半音")
+            #expect(PhaslitFormatting.formatPitchTranspose(PitchTranspose(semitones: 12)) == "+12 半音")
+            #expect(PhaslitFormatting.formatPitchTransposeLong(semitones: 0) == "0 半音")
+            #expect(PhaslitFormatting.formatPitchTransposeLong(semitones: 1) == "+1 半音")
+            #expect(PhaslitFormatting.formatPitchTransposeLong(semitones: -1) == "-1 半音")
+            #expect(PhaslitFormatting.formatPitchTransposeLong(semitones: 3) == "+3 半音")
+            #expect(PhaslitFormatting.formatPitchTransposeLong(semitones: -5) == "-5 半音")
+            #expect(PhaslitFormatting.formatPitchTransposeLong(PitchTranspose(semitones: 12)) == "+12 半音")
+        }
 
         #expect(PhaslitFormatting.formatPitchTransposeValue(semitones: 0) == "0")
         #expect(PhaslitFormatting.formatPitchTransposeValue(semitones: 1) == "+1")
         #expect(PhaslitFormatting.formatPitchTransposeValue(semitones: -2) == "-2")
         #expect(PhaslitFormatting.formatPitchTransposeValue(semitones: 20) == "+12")
         #expect(PhaslitFormatting.formatPitchTransposeValue(semitones: -20) == "-12")
-        #expect(PhaslitFormatting.formatPitchTranspose(semitones: 0) == "0 半音")
-        #expect(PhaslitFormatting.formatPitchTranspose(semitones: 3) == "+3 半音")
-        #expect(PhaslitFormatting.formatPitchTranspose(semitones: -5) == "-5 半音")
-        #expect(PhaslitFormatting.formatPitchTranspose(PitchTranspose(semitones: 12)) == "+12 半音")
 
         let normalized = PhaslitFormatting.frequencyToNormalizedSlider(1_000.0)
         let roundTripped = PhaslitFormatting.normalizedSliderToFrequency(normalized)
@@ -109,50 +138,52 @@ struct PhaslitControllersTests {
 
         let deviceWithRate = AudioOutputDevice(id: 1, uid: "dev", name: "DAC", sampleRate: 96_000)
         let deviceWithoutRate = AudioOutputDevice(id: 2, uid: "dev2", name: "Speakers", sampleRate: 0)
-        #expect(
-            PhaslitFormatting.formatReconfiguredNotice(
-                reason: .defaultOutputDeviceChanged,
-                outputDevice: deviceWithRate
-            ) == "出力デバイスを「DAC」（96 kHz）へ切り替えました。"
-        )
-        #expect(
-            PhaslitFormatting.formatReconfiguredNotice(
-                reason: .outputDeviceDisconnected,
-                outputDevice: deviceWithoutRate
-            ) == "出力デバイスの切断を検知し、「Speakers」へ再接続しました。"
-        )
-        #expect(
-            PhaslitFormatting.formatReconfiguredNotice(
-                reason: .sampleRateChanged(previous: 48_000, current: 96_000),
-                outputDevice: deviceWithRate
-            ).contains("サンプルレート変更")
-        )
-        #expect(
-            PhaslitFormatting.formatReconfiguredNotice(
-                reason: .streamConfigurationChanged,
-                outputDevice: deviceWithRate
-            ).contains("オーディオ構成の変化")
-        )
-        #expect(
-            PhaslitFormatting.formatReconfiguredNotice(
-                reason: .dspConfigurationChanged,
-                outputDevice: deviceWithRate
-            ).contains("FFT サイズ変更")
-        )
-        #expect(
-            PhaslitFormatting.formatReconfiguredNotice(
-                reason: .outputDeviceSelectionChanged,
-                outputDevice: deviceWithRate
-            ) == "出力デバイスを「DAC」（96 kHz）へ切り替えました。"
-        )
-        #expect(
-            PhaslitFormatting.formatOutputDeviceFallbackNotice(fallbackDevice: deviceWithRate)
-                == "指定した出力デバイスが利用できないため、システムデフォルトの「DAC」（96 kHz）へ切り替えました。"
-        )
-        #expect(
-            PhaslitFormatting.formatOutputDeviceFallbackNotice(fallbackDevice: deviceWithoutRate)
-                == "指定した出力デバイスが利用できないため、システムデフォルトの「Speakers」へ切り替えました。"
-        )
+        PhaslitL10n.withLanguage(.en) {
+            #expect(
+                PhaslitFormatting.formatReconfiguredNotice(
+                    reason: .defaultOutputDeviceChanged,
+                    outputDevice: deviceWithRate
+                ) == "Switched output device to \"DAC (96 kHz)\"."
+            )
+            #expect(
+                PhaslitFormatting.formatReconfiguredNotice(
+                    reason: .outputDeviceDisconnected,
+                    outputDevice: deviceWithoutRate
+                ) == "Output device was disconnected; resumed audio processing on \"Speakers\"."
+            )
+            #expect(
+                PhaslitFormatting.formatReconfiguredNotice(
+                    reason: .sampleRateChanged(previous: 48_000, current: 96_000),
+                    outputDevice: deviceWithRate
+                ).contains("sample rate change")
+            )
+            #expect(
+                PhaslitFormatting.formatReconfiguredNotice(
+                    reason: .streamConfigurationChanged,
+                    outputDevice: deviceWithRate
+                ).contains("output device configuration change")
+            )
+            #expect(
+                PhaslitFormatting.formatReconfiguredNotice(
+                    reason: .dspConfigurationChanged,
+                    outputDevice: deviceWithRate
+                ).contains("quality setting change")
+            )
+            #expect(
+                PhaslitFormatting.formatReconfiguredNotice(
+                    reason: .outputDeviceSelectionChanged,
+                    outputDevice: deviceWithRate
+                ) == "Switched output device to \"DAC (96 kHz)\"."
+            )
+            #expect(
+                PhaslitFormatting.formatOutputDeviceFallbackNotice(fallbackDevice: deviceWithRate)
+                    == "Selected output device was disconnected; switched to System Default (DAC (96 kHz))."
+            )
+            #expect(
+                PhaslitFormatting.formatOutputDeviceFallbackNotice(fallbackDevice: deviceWithoutRate)
+                    == "Selected output device was disconnected; switched to System Default (Speakers)."
+            )
+        }
     }
 
     @Test("FilePlaybackController manages transport, speed, A-B loop, and events independently")
@@ -190,20 +221,26 @@ struct PhaslitControllersTests {
         #expect(!controller.isPitchTransposeEnabled)
         #expect(controller.pitchTranspose == .zero)
         #expect(controller.isPitchTransposeDefault)
-        #expect(controller.formattedPitchTranspose == "0 半音")
+        PhaslitL10n.withLanguage(.en) {
+            #expect(controller.formattedPitchTranspose == "0 st")
+        }
 
         // Stepping while OFF auto-enables transpose.
         controller.stepPitchTranspose(by: -1)
         #expect(controller.isPitchTransposeEnabled)
         #expect(controller.pitchTranspose == PitchTranspose(semitones: -1))
-        #expect(controller.formattedPitchTranspose == "-1 半音")
+        PhaslitL10n.withLanguage(.en) {
+            #expect(controller.formattedPitchTranspose == "-1 st")
+        }
         #expect(!controller.isPitchTransposeDefault)
         #expect(transposeChangeCount == 1)
 
         controller.setPitchTranspose(semitones: 4)
         #expect(controller.isPitchTransposeEnabled)
         #expect(controller.pitchTranspose == PitchTranspose(semitones: 4))
-        #expect(controller.formattedPitchTranspose == "+4 半音")
+        PhaslitL10n.withLanguage(.en) {
+            #expect(controller.formattedPitchTranspose == "+4 st")
+        }
         #expect(transposeChangeCount == 2)
 
         // Resetting to 0 preserves ON state.
@@ -229,26 +266,28 @@ struct PhaslitControllersTests {
         let expectedRange = try AudioFileLoopRange(start: 10, end: 20, fileDuration: 60)
         #expect(controller.activeLoopRange == expectedRange)
 
-        controller.handleEvent(
-            .outputDeviceReconfigured(
-                outputDevice: AudioOutputDevice(id: 5, uid: "out", name: "Headphones", sampleRate: 48_000)
-            )
-        )
-        #expect(lastNotice?.contains("Headphones") == true)
-
-        controller.handleEvent(
-            .outputDeviceFallbackToSystemDefault(
-                unavailableDeviceUID: "USB-DAC-01",
-                fallbackDevice: AudioOutputDevice(
-                    id: 9,
-                    uid: "sys-def",
-                    name: "Built-in Output",
-                    sampleRate: 48_000
+        PhaslitL10n.withLanguage(.en) {
+            controller.handleEvent(
+                .outputDeviceReconfigured(
+                    outputDevice: AudioOutputDevice(id: 5, uid: "out", name: "Headphones", sampleRate: 48_000)
                 )
             )
-        )
-        #expect(lastNotice?.contains("Built-in Output") == true)
-        #expect(lastNotice?.contains("システムデフォルト") == true)
+            #expect(lastNotice?.contains("Headphones") == true)
+
+            controller.handleEvent(
+                .outputDeviceFallbackToSystemDefault(
+                    unavailableDeviceUID: "USB-DAC-01",
+                    fallbackDevice: AudioOutputDevice(
+                        id: 9,
+                        uid: "sys-def",
+                        name: "Built-in Output",
+                        sampleRate: 48_000
+                    )
+                )
+            )
+            #expect(lastNotice?.contains("Built-in Output") == true)
+            #expect(lastNotice?.contains("System Default") == true)
+        }
 
         controller.handleEvent(.playbackError(.noFileLoaded))
         #expect(lastNotice == nil)
@@ -296,71 +335,73 @@ struct PhaslitControllersTests {
         controller.onPresentRawError = { message, _ in lastRawError = message }
         controller.onStatusNotice = { lastNotice = $0 }
 
-        #expect(controller.permissionStatus == .denied)
-        #expect(!controller.openAudioCaptureSettings())
-        #expect(lastRawError == "システム設定を開けませんでした。")
+        PhaslitL10n.withLanguage(.en) {
+            #expect(controller.permissionStatus == .denied)
+            #expect(!controller.openAudioCaptureSettings())
+            #expect(lastRawError == "Could not open System Settings automatically.")
 
-        #expect(!controller.isPitchTransposeEnabled)
-        #expect(controller.pitchTranspose == .zero)
-        #expect(controller.isPitchTransposeDefault)
-        #expect(controller.formattedPitchTranspose == "0 半音")
+            #expect(!controller.isPitchTransposeEnabled)
+            #expect(controller.pitchTranspose == .zero)
+            #expect(controller.isPitchTransposeDefault)
+            #expect(controller.formattedPitchTranspose == "0 st")
 
-        // Stepping while OFF auto-enables transpose.
-        controller.stepPitchTranspose(by: 1)
-        #expect(controller.isPitchTransposeEnabled)
-        #expect(controller.pitchTranspose == PitchTranspose(semitones: 1))
-        #expect(controller.formattedPitchTranspose == "+1 半音")
-        #expect(!controller.isPitchTransposeDefault)
-        #expect(transposeChangeCount == 1)
+            // Stepping while OFF auto-enables transpose.
+            controller.stepPitchTranspose(by: 1)
+            #expect(controller.isPitchTransposeEnabled)
+            #expect(controller.pitchTranspose == PitchTranspose(semitones: 1))
+            #expect(controller.formattedPitchTranspose == "+1 st")
+            #expect(!controller.isPitchTransposeDefault)
+            #expect(transposeChangeCount == 1)
 
-        controller.setPitchTranspose(semitones: -5)
-        #expect(controller.isPitchTransposeEnabled)
-        #expect(controller.pitchTranspose == PitchTranspose(semitones: -5))
-        #expect(controller.formattedPitchTranspose == "-5 半音")
-        #expect(transposeChangeCount == 2)
+            controller.setPitchTranspose(semitones: -5)
+            #expect(controller.isPitchTransposeEnabled)
+            #expect(controller.pitchTranspose == PitchTranspose(semitones: -5))
+            #expect(controller.formattedPitchTranspose == "-5 st")
+            #expect(transposeChangeCount == 2)
 
-        // Resetting to 0 preserves ON state.
-        controller.resetPitchTranspose()
-        #expect(controller.isPitchTransposeEnabled)
-        #expect(controller.pitchTranspose == .zero)
-        #expect(controller.isPitchTransposeDefault)
-        #expect(transposeChangeCount == 3)
-        #expect(persistCount == 0)
+            // Resetting to 0 preserves ON state.
+            controller.resetPitchTranspose()
+            #expect(controller.isPitchTransposeEnabled)
+            #expect(controller.pitchTranspose == .zero)
+            #expect(controller.isPitchTransposeDefault)
+            #expect(transposeChangeCount == 3)
+            #expect(persistCount == 0)
 
-        // Disabling preserves semitones; resetting while OFF keeps OFF.
-        controller.setPitchTranspose(semitones: -3)
-        controller.setPitchTransposeEnabled(false)
-        #expect(!controller.isPitchTransposeEnabled)
-        #expect(controller.pitchTranspose == PitchTranspose(semitones: -3))
-        controller.resetPitchTranspose()
-        #expect(!controller.isPitchTransposeEnabled)
-        #expect(controller.pitchTranspose == .zero)
-        #expect(persistCount == 0)
+            // Disabling preserves semitones; resetting while OFF keeps OFF.
+            controller.setPitchTranspose(semitones: -3)
+            controller.setPitchTransposeEnabled(false)
+            #expect(!controller.isPitchTransposeEnabled)
+            #expect(controller.pitchTranspose == PitchTranspose(semitones: -3))
+            controller.resetPitchTranspose()
+            #expect(!controller.isPitchTransposeEnabled)
+            #expect(controller.pitchTranspose == .zero)
+            #expect(persistCount == 0)
 
-        controller.refreshProcesses()
-        #expect(controller.selectedSource == .process(targetProcess))
+            controller.refreshProcesses()
+            #expect(controller.selectedSource == .process(targetProcess))
 
-        controller.selectSource(.systemAudio)
-        #expect(controller.selectedSource == .systemAudio)
-        #expect(persistCount == 1)
+            controller.selectSource(.systemAudio)
+            #expect(controller.selectedSource == .systemAudio)
+            #expect(persistCount == 1)
 
-        controller.selectSource(.process(targetProcess))
-        controller.handleEvent(.targetProcessTerminated(targetProcess))
-        #expect(controller.selectedSource == .systemAudio)
-        #expect(lastNotice?.contains("Player") == true)
+            controller.selectSource(.process(targetProcess))
+            controller.handleEvent(.targetProcessTerminated(targetProcess))
+            #expect(controller.selectedSource == .systemAudio)
+            #expect(lastNotice?.contains("Player") == true)
 
-        let fallbackDevice = AudioOutputDevice(id: 9, uid: "sys-def", name: "Built-in Output", sampleRate: 48_000)
-        controller.handleEvent(
-            .reconfigured(reason: .outputDeviceDisconnected, outputDevice: fallbackDevice)
-        )
-        controller.handleEvent(
-            .outputDeviceFallbackToSystemDefault(
-                unavailableDeviceUID: "USB-DAC-01",
-                fallbackDevice: fallbackDevice
+            let fallbackDevice = AudioOutputDevice(id: 9, uid: "sys-def", name: "Built-in Output", sampleRate: 48_000)
+            controller.handleEvent(
+                .reconfigured(reason: .outputDeviceDisconnected, outputDevice: fallbackDevice)
             )
-        )
-        #expect(lastNotice?.contains("Built-in Output") == true)
-        #expect(lastNotice?.contains("システムデフォルト") == true)
+            controller.handleEvent(
+                .outputDeviceFallbackToSystemDefault(
+                    unavailableDeviceUID: "USB-DAC-01",
+                    fallbackDevice: fallbackDevice
+                )
+            )
+            #expect(lastNotice?.contains("Built-in Output") == true)
+            #expect(lastNotice?.contains("System Default") == true)
+        }
 
         controller.shutdown()
         #expect(controller.engineState == .stopped)

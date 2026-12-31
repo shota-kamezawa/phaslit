@@ -41,8 +41,6 @@ BACKTICK_SPAN_PATTERN = re.compile(r"(`+)(?!`)([^\n]+?)(?<!`)\1")
 
 C_FAMILY_EXTENSIONS: frozenset[str] = frozenset({".c", ".h", ".m", ".mm"})
 
-BENCHMARK_PREFIX = "Sources/Presentation/PhaslitBenchmark/"
-
 README_JA_REL_PATH = "README.md"
 README_EN_REL_PATH = "README.en.md"
 README_PAIR_PATHS: frozenset[str] = frozenset({README_JA_REL_PATH, README_EN_REL_PATH})
@@ -361,7 +359,7 @@ def lex_swift(source: str, *, is_test_file: bool) -> SwiftLexResult:
 
 def check_swift_source(rel_path: str, source: str) -> list[LanguageViolation]:
     is_test_file = rel_path.startswith("Tests/")
-    is_benchmark = rel_path.startswith(BENCHMARK_PREFIX)
+    is_source_file = rel_path.startswith("Sources/")
     lexed = lex_swift(source, is_test_file=is_test_file)
     violations: list[LanguageViolation] = []
 
@@ -390,15 +388,15 @@ def check_swift_source(rel_path: str, source: str) -> list[LanguageViolation]:
                 )
             )
 
-    if is_benchmark:
+    if is_source_file:
         for line_no, text in lexed.string_chunks:
             violations.extend(
                 _check_multiline_text(
                     rel_path,
                     line_no,
                     text,
-                    "benchmark-string",
-                    "PhaslitBenchmark string literal",
+                    "swift-string",
+                    "Swift string literal under Sources/",
                     allow_backtick_quotes=False,
                 )
             )

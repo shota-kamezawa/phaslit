@@ -1,6 +1,7 @@
 import AppKit
 import PhaslitApplication
 import PhaslitDSP
+import PhaslitLocalization
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -143,7 +144,7 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 1) {
             Text("Phaslit")
                 .font(DesignTokens.Typography.windowTitle)
-            Text("ステレオ定位 抽出 / 除去")
+            Text(PhaslitL10n.string("header.subtitle"))
                 .font(DesignTokens.Typography.caption)
                 .foregroundStyle(.secondary)
         }
@@ -157,8 +158,8 @@ struct ContentView: View {
                 .font(.subheadline)
         }
         .buttonStyle(.borderless)
-        .help("設定… (⌘,)")
-        .accessibilityLabel("設定を開く")
+        .help(PhaslitL10n.string("header.settings.help"))
+        .accessibilityLabel(PhaslitL10n.string("header.settings.accessibility"))
     }
 
     // MARK: - Main Responsive Content
@@ -423,7 +424,7 @@ struct ContentView: View {
                 }
                 .padding(DesignTokens.Spacing.md)
 
-            Label("ドロップして音声ファイルを読み込む", systemImage: "waveform.badge.plus")
+            Label(PhaslitL10n.string("filePlayback.dropOverlay"), systemImage: "waveform.badge.plus")
                 .font(DesignTokens.Typography.parameterLabel)
                 .padding(.horizontal, DesignTokens.Spacing.lg)
                 .padding(.vertical, DesignTokens.Spacing.sm)
@@ -439,9 +440,9 @@ struct ContentView: View {
     // MARK: - Input Mode
 
     private var inputModePicker: some View {
-        Picker("入力", selection: inputModeBinding) {
-            Text("ライブ入力").tag(AudioInputMode.liveCapture)
-            Text("ファイル再生").tag(AudioInputMode.filePlayback)
+        Picker(PhaslitL10n.string("inputMode.pickerLabel"), selection: inputModeBinding) {
+            Text(PhaslitL10n.string("inputMode.liveCapture")).tag(AudioInputMode.liveCapture)
+            Text(PhaslitL10n.string("inputMode.filePlayback")).tag(AudioInputMode.filePlayback)
         }
         .labelsHidden()
         .pickerStyle(.segmented)
@@ -501,17 +502,17 @@ struct ContentView: View {
             verticalPadding: DesignTokens.Spacing.md
         ) {
             VStack(alignment: .leading, spacing: DesignTokens.Spacing.sm) {
-                SectionHeader("音声ソース") {
+                SectionHeader(PhaslitL10n.string("source.title")) {
                     Button {
                         viewModel.refreshProcesses()
                     } label: {
-                        Label("一覧を更新", systemImage: "arrow.clockwise")
+                        Label(PhaslitL10n.string("source.refresh"), systemImage: "arrow.clockwise")
                             .font(DesignTokens.Typography.caption)
                     }
                     .buttonStyle(.borderless)
                 }
 
-                Picker("音声ソース", selection: sourceSelectionBinding) {
+                Picker(PhaslitL10n.string("source.title"), selection: sourceSelectionBinding) {
                     Text(viewModel.systemAudioSourceOption.label)
                         .tag(viewModel.systemAudioSourceOption.id)
 
@@ -558,7 +559,7 @@ struct ContentView: View {
         if viewModel.isReconfiguring {
             HStack(spacing: DesignTokens.Spacing.xs) {
                 Image(systemName: "arrow.triangle.2.circlepath")
-                Text("出力デバイスの変更に合わせて再初期化しています…")
+                Text(PhaslitL10n.string("live.status.reconfiguring"))
                     .lineLimit(1)
             }
             .font(DesignTokens.Typography.caption)
@@ -576,7 +577,7 @@ struct ContentView: View {
             .font(DesignTokens.Typography.caption)
             .foregroundStyle(.secondary)
         } else {
-            Text("開始すると対象出力をミュートし、Phaslit 経由でリアルタイム処理します。")
+            Text(PhaslitL10n.string("live.status.idleHint"))
                 .font(DesignTokens.Typography.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
@@ -598,8 +599,8 @@ struct ContentView: View {
             verticalPadding: DesignTokens.Spacing.sm
         ) {
             VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
-                SectionHeader("スペクトル分布") {
-                    Picker("表示切替", selection: $viewModel.visualizationMode) {
+                SectionHeader(PhaslitL10n.string("spectrum.title")) {
+                    Picker(PhaslitL10n.string("spectrum.modePickerLabel"), selection: $viewModel.visualizationMode) {
                         ForEach(SpatialVisualizationMode.allCases, id: \.self) { mode in
                             Text(mode.label).tag(mode)
                         }
@@ -654,31 +655,31 @@ struct ContentView: View {
 
                 HStack(spacing: 0) {
                     HStack(spacing: DesignTokens.Spacing.xxs) {
-                        Text("Axis")
+                        Text(PhaslitL10n.string("spatial.axis.title"))
                             .font(DesignTokens.Typography.parameterLabel)
                             .lineLimit(1)
                             .fixedSize()
-                        Picker("Axis", selection: $viewModel.axis) {
-                            Text("Space").tag(SpatialSlitAxis.space)
-                            Text("Motion").tag(SpatialSlitAxis.motion)
+                        Picker(PhaslitL10n.string("spatial.axis.title"), selection: $viewModel.axis) {
+                            Text(PhaslitL10n.string("spatial.axis.space")).tag(SpatialSlitAxis.space)
+                            Text(PhaslitL10n.string("spatial.axis.motion")).tag(SpatialSlitAxis.motion)
                         }
                         .labelsHidden()
                         .pickerStyle(.segmented)
                         .controlSize(.small)
                         .frame(maxWidth: 124)
-                        .help("分離軸を切り替え（Space: ステレオ定位 / Motion: 時間対比）")
+                        .help(PhaslitL10n.string("spatial.axis.help"))
                     }
 
                     Spacer(minLength: DesignTokens.Spacing.sm)
 
                     HStack(spacing: DesignTokens.Spacing.xxs) {
-                        Text("Mode")
+                        Text(PhaslitL10n.string("spatial.mode.title"))
                             .font(DesignTokens.Typography.parameterLabel)
                             .lineLimit(1)
                             .fixedSize()
-                        Picker("Mode", selection: $viewModel.mode) {
-                            Text("Isolate").tag(SpatialIsolationMode.isolate)
-                            Text("Cut").tag(SpatialIsolationMode.cut)
+                        Picker(PhaslitL10n.string("spatial.mode.title"), selection: $viewModel.mode) {
+                            Text(PhaslitL10n.string("spatial.mode.isolate")).tag(SpatialIsolationMode.isolate)
+                            Text(PhaslitL10n.string("spatial.mode.cut")).tag(SpatialIsolationMode.cut)
                         }
                         .labelsHidden()
                         .pickerStyle(.segmented)
@@ -700,7 +701,7 @@ struct ContentView: View {
                 )
 
                 ParameterSliderRow(
-                    label: "Width",
+                    label: PhaslitL10n.string("spatial.width.title"),
                     value: $viewModel.width,
                     in: SpatialParameters.widthRange,
                     formattedValue: viewModel.formattedWidth,
@@ -709,7 +710,7 @@ struct ContentView: View {
                 )
 
                 ParameterSliderRow(
-                    label: "Depth",
+                    label: PhaslitL10n.string("spatial.depth.title"),
                     value: $viewModel.depth,
                     in: SpatialParameters.depthRange,
                     formattedValue: viewModel.formattedDepth,
@@ -718,30 +719,30 @@ struct ContentView: View {
                 )
 
                 ParameterSliderRow(
-                    label: "Gain",
+                    label: PhaslitL10n.string("spatial.gain.title"),
                     value: $viewModel.makeupGainDb,
                     in: SpatialParameters.makeupGainRange,
                     formattedValue: viewModel.formattedMakeupGain,
                     valueMinWidth: DesignTokens.Typography.NumericMinWidth.gain,
                     isDefault: viewModel.isMakeupGainDefault,
                     resetTitle: "0 dB",
-                    resetHelp: "メイクアップゲインを 0 dB にリセット",
+                    resetHelp: PhaslitL10n.string("spatial.gain.resetHelp"),
                     onReset: { viewModel.resetMakeupGain() },
-                    accessibilityLabel: "メイクアップゲイン"
+                    accessibilityLabel: PhaslitL10n.string("spatial.gain.accessibility")
                 )
-                .help("抽出・フィルタ後の Wet 出力音量を補償（0〜+12 dB・クリップ保護付き・Bypass 時は 0 dB）")
+                .help(PhaslitL10n.string("spatial.gain.help"))
 
                 HStack(alignment: .center, spacing: DesignTokens.Spacing.sm) {
                     VStack(alignment: .leading, spacing: 1) {
-                        Text("Mono Monitor")
+                        Text(PhaslitL10n.string("spatial.monoMonitor.title"))
                             .font(DesignTokens.Typography.parameterLabel)
-                        Text("処理後出力をモノラル合算して両耳からモニター")
+                        Text(PhaslitL10n.string("spatial.monoMonitor.subtitle"))
                             .font(DesignTokens.Typography.caption2)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
                     Spacer(minLength: DesignTokens.Spacing.xxs)
-                    Toggle("Mono Monitor", isOn: $viewModel.monoMonitor)
+                    Toggle(PhaslitL10n.string("spatial.monoMonitor.title"), isOn: $viewModel.monoMonitor)
                         .labelsHidden()
                         .toggleStyle(.switch)
                         .controlSize(.mini)
@@ -758,30 +759,30 @@ struct ContentView: View {
 
     private var frequencyFilterBlock: some View {
         VStack(alignment: .leading, spacing: 4) {
-            SectionHeader("周波数帯域フィルタ", subtitle: "24 dB/oct") {
-                Button("リセット") {
+            SectionHeader(PhaslitL10n.string("filter.title")) {
+                Button(PhaslitL10n.string("common.reset")) {
                     viewModel.resetFilters()
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.mini)
                 .disabled(viewModel.isFilterDefault)
-                .help("HPF / LPF を初期状態にリセット")
+                .help(PhaslitL10n.string("filter.reset.help"))
             }
 
             frequencyControlRow(
-                title: "HPF",
+                title: PhaslitL10n.string("filter.hpf.title"),
                 isEnabled: $viewModel.hpfEnabled,
                 sliderValue: $viewModel.hpfSliderValue,
                 formattedFrequency: viewModel.formattedHPFFrequency,
-                helpText: "指定周波数より低い帯域を 24 dB/oct で減衰"
+                helpText: PhaslitL10n.string("filter.hpf.help")
             )
 
             frequencyControlRow(
-                title: "LPF",
+                title: PhaslitL10n.string("filter.lpf.title"),
                 isEnabled: $viewModel.lpfEnabled,
                 sliderValue: $viewModel.lpfSliderValue,
                 formattedFrequency: viewModel.formattedLPFFrequency,
-                helpText: "指定周波数より高い帯域を 24 dB/oct で減衰"
+                helpText: PhaslitL10n.string("filter.lpf.help")
             )
 
             HStack {
@@ -848,7 +849,7 @@ struct ContentView: View {
                 .font(DesignTokens.Typography.caption)
                 .foregroundStyle(.secondary)
 
-            Picker("出力先", selection: outputDeviceSelectionBinding) {
+            Picker(PhaslitL10n.string("outputDevice.label"), selection: outputDeviceSelectionBinding) {
                 Text(viewModel.systemDefaultOutputDeviceOption.label)
                     .tag(viewModel.systemDefaultOutputDeviceOption.id)
 
@@ -879,8 +880,8 @@ struct ContentView: View {
                     .font(DesignTokens.Typography.caption)
             }
             .buttonStyle(.borderless)
-            .help("出力オーディオデバイス一覧を更新")
-            .accessibilityLabel("出力オーディオデバイス一覧を更新")
+            .help(PhaslitL10n.string("outputDevice.refresh.help"))
+            .accessibilityLabel(PhaslitL10n.string("outputDevice.refresh.help"))
 
             Group {
                 if let latencyPresentation = viewModel.latencyPresentation {
@@ -904,7 +905,7 @@ struct ContentView: View {
             if let rate = viewModel.effectiveOutputDevice?.sampleRate, rate > 0 {
                 return PhaslitViewModel.formatSampleRate(rate)
             }
-            return "待機中"
+            return PhaslitL10n.string("latency.standby")
         }()
 
         return HStack(spacing: 3) {
@@ -942,7 +943,7 @@ struct ContentView: View {
                 viewModel.toggleCapture()
             } label: {
                 Label(
-                    viewModel.isActive ? "停止" : "開始",
+                    PhaslitL10n.string(viewModel.isActive ? "transport.stop" : "transport.start"),
                     systemImage: viewModel.isActive ? "stop.fill" : "play.fill"
                 )
                 .frame(maxWidth: .infinity)
@@ -951,14 +952,14 @@ struct ContentView: View {
             .tint(viewModel.isActive ? DesignTokens.Status.error : .accentColor)
             .controlSize(.large)
             .frame(width: DesignTokens.Layout.primaryActionWidth)
-            .help(viewModel.isActive ? "ライブ入力を停止（Space）" : "ライブ入力を開始（Space）")
+            .help(PhaslitL10n.string(viewModel.isActive ? "transport.live.stop.help" : "transport.live.start.help"))
 
         case .filePlayback:
             Button {
                 viewModel.toggleFilePlayback()
             } label: {
                 Label(
-                    viewModel.isFilePlaying ? "一時停止" : "再生",
+                    PhaslitL10n.string(viewModel.isFilePlaying ? "transport.pause" : "transport.play"),
                     systemImage: viewModel.isFilePlaying ? "pause.fill" : "play.fill"
                 )
                 .frame(maxWidth: .infinity)
@@ -967,14 +968,15 @@ struct ContentView: View {
             .controlSize(.large)
             .disabled(!viewModel.hasLoadedAudioFile)
             .frame(width: DesignTokens.Layout.primaryActionWidth)
-            .help(viewModel.isFilePlaying ? "再生を一時停止（Space）" : "ファイルを再生（Space）")
+            .help(
+                PhaslitL10n.string(viewModel.isFilePlaying ? "transport.file.pause.help" : "transport.file.play.help"))
         }
     }
 
     @ViewBuilder
     private var bypassButton: some View {
         let label = Label(
-            viewModel.bypass ? "Bypass: ON" : "Bypass",
+            PhaslitL10n.string(viewModel.bypass ? "transport.bypassOn" : "transport.bypass"),
             systemImage: viewModel.bypass
                 ? "arrow.triangle.branch"
                 : "slider.horizontal.3"
@@ -991,7 +993,7 @@ struct ContentView: View {
             .tint(DesignTokens.Status.bypass)
             .controlSize(.large)
             .frame(width: DesignTokens.Layout.bypassButtonWidth)
-            .help("原音スルーと処理後音声を比較（⌘B / B）")
+            .help(PhaslitL10n.string("transport.bypass.help"))
         } else {
             Button {
                 viewModel.toggleBypass()
@@ -1001,7 +1003,7 @@ struct ContentView: View {
             .buttonStyle(.bordered)
             .controlSize(.large)
             .frame(width: DesignTokens.Layout.bypassButtonWidth)
-            .help("原音スルーと処理後音声を比較（⌘B / B）")
+            .help(PhaslitL10n.string("transport.bypass.help"))
         }
     }
 }

@@ -1,5 +1,6 @@
 import PhaslitApplication
 import PhaslitDSP
+import PhaslitLocalization
 import SwiftUI
 
 /// Layout metrics for the resizable two-pane macOS `Settings` window.
@@ -22,9 +23,9 @@ enum SettingsTab: String, CaseIterable, Hashable, Sendable {
     var label: String {
         switch self {
         case .general:
-            return "一般"
+            return PhaslitL10n.string("settings.tab.general")
         case .audio:
-            return "オーディオ"
+            return PhaslitL10n.string("settings.tab.audio")
         }
     }
 
@@ -187,39 +188,46 @@ struct SettingsGeneralTabView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: DesignTokens.Spacing.md) {
-            SectionHeader("一般", subtitle: "メニューバー常駐と Dock 表示")
+            SectionHeader(
+                PhaslitL10n.string("settings.tab.general"), subtitle: PhaslitL10n.string("settings.general.subtitle"))
 
             SurfaceCard {
                 VStack(alignment: .leading, spacing: DesignTokens.Spacing.md) {
                     HStack(alignment: .center, spacing: DesignTokens.Spacing.sm) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("メニューバーに常駐")
+                            Text(PhaslitL10n.string("settings.general.menuBarResident.title"))
                                 .font(DesignTokens.Typography.parameterLabel)
-                            Text("ウィンドウを閉じても音声処理とメニューバー操作を継続します。")
+                            Text(PhaslitL10n.string("settings.general.menuBarResident.description"))
                                 .font(DesignTokens.Typography.caption2)
                                 .foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         Spacer(minLength: DesignTokens.Spacing.sm)
-                        Toggle("メニューバーに常駐", isOn: $viewModel.isMenuBarResidentEnabled)
-                            .labelsHidden()
-                            .toggleStyle(.switch)
-                            .controlSize(.mini)
-                            .help("メインウィンドウを閉じてもキャプチャとアプリ動作を継続します")
+                        Toggle(
+                            PhaslitL10n.string("settings.general.menuBarResident.title"),
+                            isOn: $viewModel.isMenuBarResidentEnabled
+                        )
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.mini)
+                        .help(PhaslitL10n.string("settings.general.menuBarResident.help"))
                     }
 
                     Divider()
 
                     VStack(alignment: .leading, spacing: DesignTokens.Spacing.xxs) {
-                        Toggle("閉じたとき Dock を隠す", isOn: $viewModel.hideDockIconWhenWindowClosed)
-                            .toggleStyle(.checkbox)
-                            .controlSize(.small)
-                            .font(DesignTokens.Typography.parameterLabel)
-                            .foregroundStyle(viewModel.isMenuBarResidentEnabled ? .primary : .secondary)
-                            .disabled(!viewModel.isMenuBarResidentEnabled)
-                            .help("常駐モードでメインウィンドウを閉じている間、Dock アイコンを非表示にします")
+                        Toggle(
+                            PhaslitL10n.string("settings.general.hideDockOnClose.title"),
+                            isOn: $viewModel.hideDockIconWhenWindowClosed
+                        )
+                        .toggleStyle(.checkbox)
+                        .controlSize(.small)
+                        .font(DesignTokens.Typography.parameterLabel)
+                        .foregroundStyle(viewModel.isMenuBarResidentEnabled ? .primary : .secondary)
+                        .disabled(!viewModel.isMenuBarResidentEnabled)
+                        .help(PhaslitL10n.string("settings.general.hideDockOnClose.help"))
 
-                        Text("メニューバー常駐が有効なときのみ変更できます。Dock 非表示中でもメニューバーからメインウィンドウと設定を開けます。")
+                        Text(PhaslitL10n.string("settings.general.hideDockOnClose.description"))
                             .font(DesignTokens.Typography.caption2)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -239,7 +247,8 @@ struct SettingsAudioTabView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: DesignTokens.Spacing.md) {
-            SectionHeader("オーディオ", subtitle: "FFT サイズ・出力先・入力モニターバッファ")
+            SectionHeader(
+                PhaslitL10n.string("settings.tab.audio"), subtitle: PhaslitL10n.string("settings.audio.subtitle"))
 
             SurfaceCard {
                 VStack(alignment: .leading, spacing: DesignTokens.Spacing.md) {
@@ -259,16 +268,16 @@ struct SettingsAudioTabView: View {
         VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .center, spacing: DesignTokens.Spacing.sm) {
-                    Text("FFT サイズ")
+                    Text(PhaslitL10n.string("settings.audio.fftSize.title"))
                         .font(DesignTokens.Typography.parameterLabel)
                         .fixedSize(horizontal: true, vertical: false)
                     Spacer(minLength: DesignTokens.Spacing.sm)
                     fftPresetPicker
-                        .frame(width: 204)
+                        .frame(width: 256)
                 }
 
                 VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
-                    Text("FFT サイズ")
+                    Text(PhaslitL10n.string("settings.audio.fftSize.title"))
                         .font(DesignTokens.Typography.parameterLabel)
                     fftPresetPicker
                         .frame(maxWidth: .infinity)
@@ -284,7 +293,7 @@ struct SettingsAudioTabView: View {
     }
 
     private var fftPresetPicker: some View {
-        Picker("FFT サイズ", selection: $viewModel.selectedFFTPreset) {
+        Picker(PhaslitL10n.string("settings.audio.fftSize.title"), selection: $viewModel.selectedFFTPreset) {
             ForEach(DSPFFTPreset.allCases, id: \.self) { preset in
                 Text(PhaslitViewModel.formatFFTPresetLabel(preset))
                     .tag(preset)
@@ -298,13 +307,13 @@ struct SettingsAudioTabView: View {
     private var outputDeviceSection: some View {
         VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
             HStack(alignment: .center, spacing: DesignTokens.Spacing.sm) {
-                Text("出力先")
+                Text(PhaslitL10n.string("outputDevice.label"))
                     .font(DesignTokens.Typography.parameterLabel)
                     .fixedSize(horizontal: true, vertical: false)
 
                 Spacer(minLength: DesignTokens.Spacing.sm)
 
-                Picker("出力先", selection: outputDeviceSelectionBinding) {
+                Picker(PhaslitL10n.string("outputDevice.label"), selection: outputDeviceSelectionBinding) {
                     Text(viewModel.systemDefaultOutputDeviceOption.label)
                         .tag(viewModel.systemDefaultOutputDeviceOption.id)
 
@@ -334,11 +343,11 @@ struct SettingsAudioTabView: View {
                         .font(DesignTokens.Typography.caption)
                 }
                 .buttonStyle(.borderless)
-                .help("出力オーディオデバイス一覧を更新")
-                .accessibilityLabel("出力オーディオデバイス一覧を更新")
+                .help(PhaslitL10n.string("outputDevice.refresh.help"))
+                .accessibilityLabel(PhaslitL10n.string("outputDevice.refresh.help"))
             }
 
-            Text("メインウィンドウ下部の出力先クイック選択と双方向同期します。")
+            Text(PhaslitL10n.string("settings.audio.outputDevice.description"))
                 .font(DesignTokens.Typography.caption2)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -349,7 +358,7 @@ struct SettingsAudioTabView: View {
         VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .center, spacing: DesignTokens.Spacing.sm) {
-                    Text("入力モニターバッファ")
+                    Text(PhaslitL10n.string("settings.audio.inputMonitorBuffer.title"))
                         .font(DesignTokens.Typography.parameterLabel)
                         .fixedSize(horizontal: true, vertical: false)
                     Spacer(minLength: DesignTokens.Spacing.sm)
@@ -358,22 +367,26 @@ struct SettingsAudioTabView: View {
                 }
 
                 VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
-                    Text("入力モニターバッファ")
+                    Text(PhaslitL10n.string("settings.audio.inputMonitorBuffer.title"))
                         .font(DesignTokens.Typography.parameterLabel)
                     inputMonitorBufferPicker
                         .frame(maxWidth: .infinity)
                 }
             }
 
-            Text("低遅延パス推定遅延: \(viewModel.inputMonitor.inactiveBufferEstimateText)")
-                .font(DesignTokens.Typography.numericCaption2)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            Text(
+                PhaslitL10n.format(
+                    "settings.audio.inputMonitorBuffer.estimate", viewModel.inputMonitor.inactiveBufferEstimateText)
+            )
+            .font(DesignTokens.Typography.numericCaption2)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
         }
     }
 
     private var inputMonitorBufferPicker: some View {
-        Picker("入力モニターバッファ", selection: inputMonitorBufferSizeBinding) {
+        Picker(PhaslitL10n.string("settings.audio.inputMonitorBuffer.title"), selection: inputMonitorBufferSizeBinding)
+        {
             ForEach(InputMonitorViewModel.bufferSizeOptions) { option in
                 Text(option.label)
                     .tag(option.id)
@@ -397,7 +410,7 @@ struct SettingsAudioTabView: View {
         let lowLatencyMs = PhaslitViewModel.formatLatencyMilliseconds(
             DSPFFTPreset.lowLatency.latencySeconds(at: resolvedRate)
         )
-        return "\(rateLabel) 時の DSP 遅延: 標準 (2048) = \(standardMs) / 低遅延 (1024) = \(lowLatencyMs)"
+        return PhaslitL10n.format("settings.audio.fftSize.comparison", rateLabel, standardMs, lowLatencyMs)
     }
 
     private var outputDeviceSelectionBinding: Binding<String> {

@@ -3,6 +3,7 @@ import Observation
 import PhaslitCoreAudioHAL
 import PhaslitDSP
 import PhaslitInputMonitor
+import PhaslitLocalization
 
 /// Visualization display mode inside the spatial control section.
 package enum SpatialVisualizationMode: String, Sendable, Equatable, CaseIterable, Codable {
@@ -12,9 +13,9 @@ package enum SpatialVisualizationMode: String, Sendable, Equatable, CaseIterable
     package var label: String {
         switch self {
         case .map2D:
-            return "2D マップ"
+            return PhaslitL10n.string("visualization.mode.map2D")
         case .curve1D:
-            return "カーブ"
+            return PhaslitL10n.string("visualization.mode.curve1D")
         }
     }
 }
@@ -49,9 +50,9 @@ package enum FilePlaybackDockTab: String, Sendable, Equatable, Hashable, CaseIte
     package var label: String {
         switch self {
         case .speedAndKey:
-            return "速度・キー"
+            return PhaslitL10n.string("filePlayback.tab.speedAndKey")
         case .abLoop:
-            return "A-B ループ"
+            return PhaslitL10n.string("filePlayback.tab.abLoop")
         }
     }
 }
@@ -232,29 +233,31 @@ package struct LatencyBadgePresentation: Equatable, Sendable {
         let tooltip = PhaslitFormatting.formatLatencyBreakdown(metrics)
         switch metrics {
         case .liveCapture(let live):
-            let kind = live.isMeasured ? "実測" : "推定"
+            let kind = PhaslitL10n.string(live.isMeasured ? "latency.source.measured" : "latency.source.estimated")
             let ioLabel: String
             if live.ioBufferFrameSize > 0 {
-                ioLabel = "Audio I/O バッファ（\(kind) / \(live.ioBufferFrameSize) frames）"
+                ioLabel = PhaslitL10n.format("latency.row.ioBufferWithFrames", kind, Int(live.ioBufferFrameSize))
             } else {
-                ioLabel = "Audio I/O バッファ（\(kind)）"
+                ioLabel = PhaslitL10n.format("latency.row.ioBuffer", kind)
             }
             self.init(
                 compactText: compact,
                 tooltipText: tooltip,
-                popoverTitle: "Phaslit 付加レイテンシー",
+                popoverTitle: PhaslitL10n.string("latency.popover.live.title"),
                 headlineValue: "+\(PhaslitFormatting.formatLatencyMilliseconds(live.totalAddedLatencySeconds))",
                 primaryRows: [
                     LatencyBreakdownRow(
                         id: "dsp",
-                        label: "DSP (STFT \(live.fftSize))",
+                        label: PhaslitL10n.format("latency.row.dsp", String(live.fftSize)),
                         value: PhaslitFormatting.formatLatencyMilliseconds(live.dspLatencySeconds)
                     ),
                     LatencyBreakdownRow(
                         id: "pitch-shift",
-                        label: live.isPitchShiftActive
-                            ? "ピッチシフト (NewTimePitch)"
-                            : "ピッチシフト（バイパス中）",
+                        label: PhaslitL10n.string(
+                            live.isPitchShiftActive
+                                ? "latency.row.pitchShift"
+                                : "latency.row.pitchShiftBypassed"
+                        ),
                         value: PhaslitFormatting.formatLatencyMilliseconds(live.pitchShiftLatencySeconds),
                         isSecondary: !live.isPitchShiftActive
                     ),
@@ -266,36 +269,38 @@ package struct LatencyBadgePresentation: Equatable, Sendable {
                 ],
                 secondaryRow: LatencyBreakdownRow(
                     id: "output-device",
-                    label: "出力デバイス遅延（参考）",
+                    label: PhaslitL10n.string("latency.row.outputDeviceRef"),
                     value: PhaslitFormatting.formatLatencyMilliseconds(live.outputDeviceLatencySeconds),
                     isSecondary: true
                 ),
-                footnote: "通常再生にも発生する出力デバイス遅延は付加レイテンシーに含まれません。",
+                footnote: PhaslitL10n.string("latency.popover.live.footnote"),
                 popoverWidth: 280
             )
         case .filePlayback(let file):
             self.init(
                 compactText: compact,
                 tooltipText: tooltip,
-                popoverTitle: "出力レイテンシー",
+                popoverTitle: PhaslitL10n.string("latency.popover.file.title"),
                 headlineValue: PhaslitFormatting.formatLatencyMilliseconds(file.totalOutputLatencySeconds),
                 primaryRows: [
                     LatencyBreakdownRow(
                         id: "dsp",
-                        label: "DSP (STFT \(file.fftSize))",
+                        label: PhaslitL10n.format("latency.row.dsp", String(file.fftSize)),
                         value: PhaslitFormatting.formatLatencyMilliseconds(file.dspLatencySeconds)
                     ),
                     LatencyBreakdownRow(
                         id: "time-pitch",
-                        label: file.isTimePitchActive
-                            ? "速度 / ピッチ変換 (TimePitch)"
-                            : "速度 / ピッチ変換（バイパス中）",
+                        label: PhaslitL10n.string(
+                            file.isTimePitchActive
+                                ? "latency.row.timePitch"
+                                : "latency.row.timePitchBypassed"
+                        ),
                         value: PhaslitFormatting.formatLatencyMilliseconds(file.timePitchLatencySeconds),
                         isSecondary: !file.isTimePitchActive
                     ),
                     LatencyBreakdownRow(
                         id: "output-presentation",
-                        label: "出力デバイス提示遅延",
+                        label: PhaslitL10n.string("latency.row.outputPresentation"),
                         value: PhaslitFormatting.formatLatencyMilliseconds(file.outputPresentationLatencySeconds)
                     ),
                 ],
@@ -307,14 +312,16 @@ package struct LatencyBadgePresentation: Equatable, Sendable {
     }
 
     package init(inputMonitorLatency metrics: InputMonitorLatencyMetrics) {
-        let kind = metrics.isMeasured ? "実測" : "推定"
+        let kind = PhaslitL10n.string(metrics.isMeasured ? "latency.source.measured" : "latency.source.estimated")
         let ioLabel: String
         if metrics.ioBufferFrameSize > 0 {
-            ioLabel = "Audio I/O バッファ（\(kind) / \(metrics.ioBufferFrameSize) frames）"
+            ioLabel = PhaslitL10n.format("latency.row.ioBufferWithFrames", kind, Int(metrics.ioBufferFrameSize))
         } else {
-            ioLabel = "Audio I/O バッファ（\(kind)）"
+            ioLabel = PhaslitL10n.format("latency.row.ioBuffer", kind)
         }
-        let topology = metrics.isAggregateDevice ? "Private Aggregate" : "単一デバイス直結"
+        let topology = PhaslitL10n.string(
+            metrics.isAggregateDevice ? "latency.topology.privateAggregate" : "latency.topology.singleDevice"
+        )
         let topologySummary =
             metrics.sampleRate > 0
             ? "\(topology) (\(PhaslitFormatting.formatSampleRate(metrics.sampleRate)))"
@@ -323,12 +330,12 @@ package struct LatencyBadgePresentation: Equatable, Sendable {
         self.init(
             compactText: InputMonitorViewModel.formatCompactLatency(metrics),
             tooltipText: InputMonitorViewModel.formatLatencyBreakdown(metrics),
-            popoverTitle: "入力モニター 往復レイテンシー",
+            popoverTitle: PhaslitL10n.string("latency.popover.inputMonitor.title"),
             headlineValue: InputMonitorViewModel.formatLatencyMilliseconds(metrics.totalRoundTripLatencySeconds),
             primaryRows: [
                 LatencyBreakdownRow(
                     id: "input-device",
-                    label: "入力デバイス遅延 (A/D)",
+                    label: PhaslitL10n.string("latency.row.inputDeviceAD"),
                     value: InputMonitorViewModel.formatLatencyMilliseconds(metrics.inputDeviceLatencySeconds)
                 ),
                 LatencyBreakdownRow(
@@ -338,17 +345,17 @@ package struct LatencyBadgePresentation: Equatable, Sendable {
                 ),
                 LatencyBreakdownRow(
                     id: "output-device",
-                    label: "出力デバイス遅延 (D/A)",
+                    label: PhaslitL10n.string("latency.row.outputDeviceDA"),
                     value: InputMonitorViewModel.formatLatencyMilliseconds(metrics.outputDeviceLatencySeconds)
                 ),
             ],
             secondaryRow: LatencyBreakdownRow(
                 id: "topology",
-                label: "接続構成",
+                label: PhaslitL10n.string("latency.row.topology"),
                 value: topologySummary,
                 isSecondary: true
             ),
-            footnote: "STFT DSP を通さない直接パススルーの物理入出力間レイテンシーです。",
+            footnote: PhaslitL10n.string("latency.popover.inputMonitor.footnote"),
             popoverWidth: 286
         )
     }

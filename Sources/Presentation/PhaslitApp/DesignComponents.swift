@@ -1,4 +1,5 @@
 import PhaslitApplication
+import PhaslitLocalization
 import SwiftUI
 
 // MARK: - SurfaceCard
@@ -172,8 +173,8 @@ struct ParameterSliderRow<Value: BinaryFloatingPoint>: View where Value.Stride: 
                     .buttonStyle(.bordered)
                     .controlSize(.mini)
                     .disabled(isDefault)
-                    .help(resetHelp ?? "\(label) を初期値にリセット")
-                    .accessibilityLabel(resetHelp ?? "\(label) を初期値にリセット")
+                    .help(resetHelp ?? PhaslitL10n.format("parameter.reset.defaultHelp", label))
+                    .accessibilityLabel(resetHelp ?? PhaslitL10n.format("parameter.reset.defaultHelp", label))
                 }
             }
 
@@ -284,7 +285,7 @@ struct StatusBadge: View {
                 )
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("ステータス")
+        .accessibilityLabel(PhaslitL10n.string("status.accessibility"))
         .accessibilityValue(status.label)
     }
 
@@ -634,8 +635,8 @@ struct FloatingNoticeOverlay: View {
                     .foregroundStyle(.secondary)
             }
             .buttonStyle(.plain)
-            .help("閉じる")
-            .accessibilityLabel("ステータス通知を閉じる")
+            .help(PhaslitL10n.string("common.close"))
+            .accessibilityLabel(PhaslitL10n.string("notice.dismiss.accessibility"))
         }
         .padding(DesignTokens.Spacing.md)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -676,12 +677,12 @@ struct FloatingNoticeOverlay: View {
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: DesignTokens.Spacing.xxs)
-            Button("詳細") {
+            Button(PhaslitL10n.string("error.details.button")) {
                 isErrorDetailPresented.wrappedValue.toggle()
             }
             .buttonStyle(.bordered)
             .controlSize(.mini)
-            .accessibilityLabel("エラーの詳細を表示")
+            .accessibilityLabel(PhaslitL10n.string("error.details.accessibility"))
             .popover(isPresented: isErrorDetailPresented, arrowEdge: .top) {
                 errorDetailPopover(message: message, recoverySuggestion: recoverySuggestion)
             }
@@ -694,8 +695,8 @@ struct FloatingNoticeOverlay: View {
                     .foregroundStyle(.secondary)
             }
             .buttonStyle(.plain)
-            .help("閉じる")
-            .accessibilityLabel("エラー通知を閉じる")
+            .help(PhaslitL10n.string("common.close"))
+            .accessibilityLabel(PhaslitL10n.string("error.dismiss.accessibility"))
         }
         .padding(DesignTokens.Spacing.md)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -715,7 +716,7 @@ struct FloatingNoticeOverlay: View {
 
     private func errorDetailPopover(message: String, recoverySuggestion: String?) -> some View {
         VStack(alignment: .leading, spacing: DesignTokens.Spacing.sm) {
-            Label("エラー詳細", systemImage: "exclamationmark.triangle.fill")
+            Label(PhaslitL10n.string("error.details.title"), systemImage: "exclamationmark.triangle.fill")
                 .font(DesignTokens.Typography.sectionHeader)
                 .foregroundStyle(DesignTokens.Status.error)
             Text(message)
@@ -752,8 +753,8 @@ struct DesignComponents_Previews: PreviewProvider {
 
             SurfaceCard {
                 VStack(alignment: .leading, spacing: DesignTokens.Spacing.sm) {
-                    SectionHeader("空間 DSP", subtitle: "24 dB/oct") {
-                        Button("リセット") {}
+                    SectionHeader("Spatial DSP", subtitle: "24 dB/oct") {
+                        Button("Reset") {}
                             .buttonStyle(.bordered)
                             .controlSize(.mini)
                     }
@@ -764,7 +765,7 @@ struct DesignComponents_Previews: PreviewProvider {
                         formattedValue: "L35",
                         valueMinWidth: DesignTokens.Typography.NumericMinWidth.pan,
                         isDefault: false,
-                        resetTitle: "中央",
+                        resetTitle: "Center",
                         onReset: {}
                     )
                     ParameterSliderRow(
@@ -781,9 +782,9 @@ struct DesignComponents_Previews: PreviewProvider {
             }
 
             FloatingNoticeOverlay(
-                statusNotice: "出力先を「Studio Headphones」へ切り替えました。",
-                errorMessage: "オーディオデバイスの再初期化に失敗しました。",
-                errorRecoverySuggestion: "出力デバイスの接続を確認してから再試行してください。"
+                statusNotice: "Switched output to \"Studio Headphones\".",
+                errorMessage: "Failed to reinitialize audio device.",
+                errorRecoverySuggestion: "Check your output device connection and try again."
             )
         }
         .padding(DesignTokens.Spacing.lg)

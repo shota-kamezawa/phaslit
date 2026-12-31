@@ -4,6 +4,7 @@ import PhaslitDSP
 import PhaslitFilePlayback
 import PhaslitInputMonitor
 import PhaslitLiveCapture
+import PhaslitLocalization
 import Testing
 
 @testable import PhaslitApplication
@@ -13,107 +14,109 @@ import Testing
 struct PresentationBridgeTests {
     @Test("LatencyBadgePresentation formats live capture, file playback, and input monitor metrics accurately")
     func latencyBadgePresentationFormatting() {
-        let livePresentation = LatencyBadgePresentation(
-            audioLatency: .liveCapture(
-                LiveCaptureLatencyMetrics(
-                    dspLatencySeconds: 2048.0 / 48_000.0,
-                    audioIOBufferLatencySeconds: 1024.0 / 48_000.0,
-                    outputDeviceLatencySeconds: 480.0 / 48_000.0,
+        PhaslitL10n.withLanguage(.en) {
+            let livePresentation = LatencyBadgePresentation(
+                audioLatency: .liveCapture(
+                    LiveCaptureLatencyMetrics(
+                        dspLatencySeconds: 2048.0 / 48_000.0,
+                        audioIOBufferLatencySeconds: 1024.0 / 48_000.0,
+                        outputDeviceLatencySeconds: 480.0 / 48_000.0,
+                        sampleRate: 48_000.0,
+                        fftSize: 2048,
+                        ioBufferFrameSize: 512,
+                        isMeasured: true
+                    )
+                )
+            )
+            #expect(livePresentation.popoverTitle == "Live Input Latency")
+            #expect(livePresentation.headlineValue.hasPrefix("+"))
+            #expect(livePresentation.primaryRows.count == 3)
+            #expect(livePresentation.primaryRows[0].label == "Separation (FFT 2048)")
+            #expect(livePresentation.primaryRows[1].id == "pitch-shift")
+            #expect(livePresentation.primaryRows[1].label == "Key Shift (Off)")
+            #expect(livePresentation.primaryRows[1].value == "0.0 ms")
+            #expect(livePresentation.primaryRows[1].isSecondary)
+            #expect(livePresentation.primaryRows[2].label.contains("Measured"))
+            #expect(livePresentation.primaryRows[2].label.contains("512 fr"))
+            #expect(livePresentation.secondaryRow?.label == "Output Device (Ref)")
+            #expect(livePresentation.footnote != nil)
+            #expect(livePresentation.tooltipText.contains("Key shift (off): 0.0 ms"))
+
+            let activeLivePresentation = LatencyBadgePresentation(
+                audioLatency: .liveCapture(
+                    LiveCaptureLatencyMetrics(
+                        dspLatencySeconds: 2048.0 / 48_000.0,
+                        audioIOBufferLatencySeconds: 1024.0 / 48_000.0,
+                        outputDeviceLatencySeconds: 480.0 / 48_000.0,
+                        sampleRate: 48_000.0,
+                        fftSize: 2048,
+                        ioBufferFrameSize: 512,
+                        isMeasured: true,
+                        pitchShiftLatencySeconds: 4096.0 / 48_000.0,
+                        isPitchShiftActive: true
+                    )
+                )
+            )
+            #expect(activeLivePresentation.compactText == "+149 ms")
+            #expect(activeLivePresentation.headlineValue == "+149.3 ms")
+            #expect(activeLivePresentation.primaryRows.count == 3)
+            #expect(activeLivePresentation.primaryRows[1].label == "Key Shift")
+            #expect(activeLivePresentation.primaryRows[1].value == "85.3 ms")
+            #expect(!activeLivePresentation.primaryRows[1].isSecondary)
+            #expect(activeLivePresentation.tooltipText.contains("Key shift: 85.3 ms"))
+            #expect(!activeLivePresentation.tooltipText.contains("off"))
+
+            let filePresentation = LatencyBadgePresentation(
+                audioLatency: .filePlayback(
+                    FilePlaybackLatencyMetrics(
+                        dspLatencySeconds: 2048.0 / 48_000.0,
+                        timePitchLatencySeconds: 0.0,
+                        outputPresentationLatencySeconds: 0.005,
+                        sampleRate: 48_000.0,
+                        fftSize: 2048,
+                        isTimePitchActive: false
+                    )
+                )
+            )
+            #expect(filePresentation.popoverTitle == "File Playback Latency")
+            #expect(filePresentation.primaryRows.count == 3)
+            #expect(filePresentation.primaryRows[1].label == "Speed & Key (Off)")
+            #expect(filePresentation.primaryRows[1].isSecondary)
+            #expect(filePresentation.secondaryRow == nil)
+
+            let activeFilePresentation = LatencyBadgePresentation(
+                audioLatency: .filePlayback(
+                    FilePlaybackLatencyMetrics(
+                        dspLatencySeconds: 2048.0 / 48_000.0,
+                        timePitchLatencySeconds: 0.085,
+                        outputPresentationLatencySeconds: 0.005,
+                        sampleRate: 48_000.0,
+                        fftSize: 2048,
+                        isTimePitchActive: true
+                    )
+                )
+            )
+            #expect(activeFilePresentation.primaryRows[1].label == "Speed & Key")
+            #expect(!activeFilePresentation.primaryRows[1].isSecondary)
+
+            let monitorPresentation = LatencyBadgePresentation(
+                inputMonitorLatency: InputMonitorLatencyMetrics(
+                    inputDeviceLatencySeconds: 0.0022,
+                    audioIOBufferLatencySeconds: 0.0054,
+                    outputDeviceLatencySeconds: 0.0018,
                     sampleRate: 48_000.0,
-                    fftSize: 2048,
-                    ioBufferFrameSize: 512,
+                    ioBufferFrameSize: 128,
+                    isAggregateDevice: true,
                     isMeasured: true
                 )
             )
-        )
-        #expect(livePresentation.popoverTitle == "Phaslit 付加レイテンシー")
-        #expect(livePresentation.headlineValue.hasPrefix("+"))
-        #expect(livePresentation.primaryRows.count == 3)
-        #expect(livePresentation.primaryRows[0].label == "DSP (STFT 2048)")
-        #expect(livePresentation.primaryRows[1].id == "pitch-shift")
-        #expect(livePresentation.primaryRows[1].label == "ピッチシフト（バイパス中）")
-        #expect(livePresentation.primaryRows[1].value == "0.0 ms")
-        #expect(livePresentation.primaryRows[1].isSecondary)
-        #expect(livePresentation.primaryRows[2].label.contains("実測"))
-        #expect(livePresentation.primaryRows[2].label.contains("512 frames"))
-        #expect(livePresentation.secondaryRow?.label == "出力デバイス遅延（参考）")
-        #expect(livePresentation.footnote != nil)
-        #expect(livePresentation.tooltipText.contains("ピッチシフト (NewTimePitch): 0.0 ms（バイパス中）"))
-
-        let activeLivePresentation = LatencyBadgePresentation(
-            audioLatency: .liveCapture(
-                LiveCaptureLatencyMetrics(
-                    dspLatencySeconds: 2048.0 / 48_000.0,
-                    audioIOBufferLatencySeconds: 1024.0 / 48_000.0,
-                    outputDeviceLatencySeconds: 480.0 / 48_000.0,
-                    sampleRate: 48_000.0,
-                    fftSize: 2048,
-                    ioBufferFrameSize: 512,
-                    isMeasured: true,
-                    pitchShiftLatencySeconds: 4096.0 / 48_000.0,
-                    isPitchShiftActive: true
-                )
-            )
-        )
-        #expect(activeLivePresentation.compactText == "+149 ms")
-        #expect(activeLivePresentation.headlineValue == "+149.3 ms")
-        #expect(activeLivePresentation.primaryRows.count == 3)
-        #expect(activeLivePresentation.primaryRows[1].label == "ピッチシフト (NewTimePitch)")
-        #expect(activeLivePresentation.primaryRows[1].value == "85.3 ms")
-        #expect(!activeLivePresentation.primaryRows[1].isSecondary)
-        #expect(activeLivePresentation.tooltipText.contains("ピッチシフト (NewTimePitch): 85.3 ms"))
-        #expect(!activeLivePresentation.tooltipText.contains("バイパス中"))
-
-        let filePresentation = LatencyBadgePresentation(
-            audioLatency: .filePlayback(
-                FilePlaybackLatencyMetrics(
-                    dspLatencySeconds: 2048.0 / 48_000.0,
-                    timePitchLatencySeconds: 0.0,
-                    outputPresentationLatencySeconds: 0.005,
-                    sampleRate: 48_000.0,
-                    fftSize: 2048,
-                    isTimePitchActive: false
-                )
-            )
-        )
-        #expect(filePresentation.popoverTitle == "出力レイテンシー")
-        #expect(filePresentation.primaryRows.count == 3)
-        #expect(filePresentation.primaryRows[1].label == "速度 / ピッチ変換（バイパス中）")
-        #expect(filePresentation.primaryRows[1].isSecondary)
-        #expect(filePresentation.secondaryRow == nil)
-
-        let activeFilePresentation = LatencyBadgePresentation(
-            audioLatency: .filePlayback(
-                FilePlaybackLatencyMetrics(
-                    dspLatencySeconds: 2048.0 / 48_000.0,
-                    timePitchLatencySeconds: 0.085,
-                    outputPresentationLatencySeconds: 0.005,
-                    sampleRate: 48_000.0,
-                    fftSize: 2048,
-                    isTimePitchActive: true
-                )
-            )
-        )
-        #expect(activeFilePresentation.primaryRows[1].label == "速度 / ピッチ変換 (TimePitch)")
-        #expect(!activeFilePresentation.primaryRows[1].isSecondary)
-
-        let monitorPresentation = LatencyBadgePresentation(
-            inputMonitorLatency: InputMonitorLatencyMetrics(
-                inputDeviceLatencySeconds: 0.0022,
-                audioIOBufferLatencySeconds: 0.0054,
-                outputDeviceLatencySeconds: 0.0018,
-                sampleRate: 48_000.0,
-                ioBufferFrameSize: 128,
-                isAggregateDevice: true,
-                isMeasured: true
-            )
-        )
-        #expect(monitorPresentation.compactText == "9.4 ms")
-        #expect(monitorPresentation.popoverTitle == "入力モニター 往復レイテンシー")
-        #expect(monitorPresentation.primaryRows.count == 3)
-        #expect(monitorPresentation.secondaryRow?.value.contains("Private Aggregate") == true)
-        #expect(monitorPresentation.secondaryRow?.value.contains("48 kHz") == true)
-        #expect(monitorPresentation.footnote != nil)
+            #expect(monitorPresentation.compactText == "9.4 ms")
+            #expect(monitorPresentation.popoverTitle == "Input Monitor Latency")
+            #expect(monitorPresentation.primaryRows.count == 3)
+            #expect(monitorPresentation.secondaryRow?.value.contains("Combined I/O") == true)
+            #expect(monitorPresentation.secondaryRow?.value.contains("48 kHz") == true)
+            #expect(monitorPresentation.footnote != nil)
+        }
     }
 
     @Test("PhaslitViewModel presentation bridge exposes audio-free source selection and playback metadata")
@@ -146,8 +149,14 @@ struct PresentationBridgeTests {
         viewModel.refreshProcesses()
         #expect(viewModel.systemAudioSourceOption.isSystemAudio)
         #expect(viewModel.processSourceOptions.count == 2)
-        #expect(viewModel.processSourceOptions[0].label == "Player（再生中）")
-        #expect(viewModel.processSourceOptions[1].label == "IdleApp")
+        PhaslitL10n.withLanguage(.en) {
+            #expect(viewModel.processSourceOptions[0].label == "Player (Playing)")
+            #expect(viewModel.processSourceOptions[1].label == "IdleApp")
+        }
+        PhaslitL10n.withLanguage(.ja) {
+            #expect(viewModel.processSourceOptions[0].label == "Player（再生中）")
+            #expect(viewModel.processSourceOptions[1].label == "IdleApp")
+        }
         #expect(viewModel.selectedSourceOptionID == viewModel.systemAudioSourceOption.id)
 
         let targetOptionID = viewModel.processSourceOptions[0].id
@@ -209,8 +218,10 @@ struct PresentationBridgeTests {
 
         monitor.selectBufferSize(frames: 256)
         #expect(monitor.selectedBufferSizeFrames == 256)
-        #expect(monitor.inactiveBufferEstimateText.contains("256 samples"))
-        #expect(monitor.inactiveBufferEstimateText.contains("48 kHz"))
+        PhaslitL10n.withLanguage(.en) {
+            #expect(monitor.inactiveBufferEstimateText.contains("256 frames"))
+            #expect(monitor.inactiveBufferEstimateText.contains("48 kHz"))
+        }
 
         let display = InputMonitorLevelDisplay(snapshot: .silent)
         #expect(InputMonitorLevelMeterMath.formatPeakDecibels(display, isRunning: true) == "-∞ dB")
@@ -247,11 +258,18 @@ struct PresentationBridgeTests {
         )
 
         #expect(viewModel.systemDefaultOutputDeviceOption.isSystemDefaultOption)
-        #expect(viewModel.systemDefaultOutputDeviceOption.label == "システムデフォルト（MacBook Pro スピーカー）")
+        PhaslitL10n.withLanguage(.en) {
+            #expect(viewModel.systemDefaultOutputDeviceOption.label == "System Default (MacBook Pro スピーカー)")
+            #expect(viewModel.outputDeviceOptions[0].label == "MacBook Pro スピーカー (48 kHz)")
+            #expect(viewModel.outputDeviceOptions[1].label == "USB DAC (96 kHz)")
+        }
+        PhaslitL10n.withLanguage(.ja) {
+            #expect(viewModel.systemDefaultOutputDeviceOption.label == "システムデフォルト（MacBook Pro スピーカー）")
+            #expect(viewModel.outputDeviceOptions[0].label == "MacBook Pro スピーカー（48 kHz）")
+            #expect(viewModel.outputDeviceOptions[1].label == "USB DAC（96 kHz）")
+        }
         #expect(viewModel.selectedOutputDeviceOptionID == viewModel.systemDefaultOutputDeviceOption.id)
         #expect(viewModel.outputDeviceOptions.count == 2)
-        #expect(viewModel.outputDeviceOptions[0].label == "MacBook Pro スピーカー（48 kHz）")
-        #expect(viewModel.outputDeviceOptions[1].label == "USB DAC（96 kHz）")
         #expect(viewModel.orphanedOutputDeviceOption == nil)
 
         let dacOptionID = viewModel.outputDeviceOptions[1].id
@@ -272,9 +290,15 @@ struct PresentationBridgeTests {
             observerStarter: { _ in {} },
             outputDeviceCatalog: PresentationStubOutputCatalog(devices: [], defaultDevice: nil)
         )
-        #expect(emptyViewModel.systemDefaultOutputDeviceOption.label == "システムデフォルト")
         emptyViewModel.selectOutputDevice(.device(uid: "offline-dac"))
-        #expect(emptyViewModel.orphanedOutputDeviceOption?.label == "offline-dac（未接続）")
+        PhaslitL10n.withLanguage(.en) {
+            #expect(emptyViewModel.systemDefaultOutputDeviceOption.label == "System Default")
+            #expect(emptyViewModel.orphanedOutputDeviceOption?.label == "Disconnected Device (offline-dac)")
+        }
+        PhaslitL10n.withLanguage(.ja) {
+            #expect(emptyViewModel.systemDefaultOutputDeviceOption.label == "システムデフォルト")
+            #expect(emptyViewModel.orphanedOutputDeviceOption?.label == "切断されたデバイス（offline-dac）")
+        }
         #expect(emptyViewModel.orphanedOutputDeviceOption?.isOrphaned == true)
     }
 }

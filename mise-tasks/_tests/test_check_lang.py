@@ -78,9 +78,24 @@ class SwiftLanguagePolicyTests(unittest.TestCase):
                 "#endif",
             ]
         )
-        violations = lang.check_swift_source("Sources/Presentation/PhaslitApp/SampleView.swift", source)
+        test_violations = lang.check_swift_source("Tests/PhaslitAppTests/SampleViewTests.swift", source)
         self.assertEqual(
-            [(v.rule, v.line) for v in violations], [("swift-comment", 2), ("swift-comment", 4), ("swift-comment", 6)]
+            [(v.rule, v.line) for v in test_violations],
+            [("swift-comment", 2), ("swift-comment", 4), ("swift-comment", 6)],
+        )
+
+        source_violations = lang.check_swift_source("Sources/Presentation/PhaslitApp/SampleView.swift", source)
+        self.assertEqual(
+            [(v.rule, v.line) for v in source_violations],
+            [
+                ("swift-comment", 2),
+                ("swift-comment", 4),
+                ("swift-comment", 6),
+                ("swift-string", 5),
+                ("swift-string", 7),
+                ("swift-string", 8),
+                ("swift-string", 10),
+            ],
         )
 
     def test_checks_test_and_suite_display_names_only_for_positional_string(self) -> None:
@@ -118,7 +133,7 @@ struct SampleTests {
         violations = lang.check_swift_source("Tests/PhaslitDSPTests/SampleTests.swift", source)
         self.assertEqual([(v.rule, v.line) for v in violations], [("swift-test-name", 4), ("swift-test-name", 13)])
 
-    def test_checks_benchmark_strings_strictly_without_backtick_exemption(self) -> None:
+    def test_checks_sources_strings_strictly_without_backtick_exemption(self) -> None:
         source = "\n".join(
             [
                 'let a = "English message"',
@@ -131,17 +146,23 @@ struct SampleTests {
                 'let f = "prefix \\(1) 日本語"',
             ]
         )
-        violations = lang.check_swift_source("Sources/Presentation/PhaslitBenchmark/Sample.swift", source)
-        self.assertEqual(
-            [(v.rule, v.line) for v in violations],
-            [
-                ("benchmark-string", 2),
-                ("benchmark-string", 3),
-                ("benchmark-string", 4),
-                ("benchmark-string", 6),
-                ("benchmark-string", 8),
-            ],
-        )
+        for rel_path in (
+            "Sources/Presentation/PhaslitBenchmark/Sample.swift",
+            "Sources/Presentation/PhaslitApp/Sample.swift",
+            "Sources/Application/PhaslitApplication/Sample.swift",
+        ):
+            with self.subTest(rel_path=rel_path):
+                violations = lang.check_swift_source(rel_path, source)
+                self.assertEqual(
+                    [(v.rule, v.line) for v in violations],
+                    [
+                        ("swift-string", 2),
+                        ("swift-string", 3),
+                        ("swift-string", 4),
+                        ("swift-string", 6),
+                        ("swift-string", 8),
+                    ],
+                )
 
     def test_handles_unclosed_swift_string_and_comment_gracefully(self) -> None:
         self.assertEqual(
@@ -151,7 +172,7 @@ struct SampleTests {
                     "Sources/Presentation/PhaslitBenchmark/Unclosed.swift", 'let x = "日本語'
                 )
             ],
-            ["benchmark-string"],
+            ["swift-string"],
         )
         self.assertEqual(
             [v.rule for v in lang.check_swift_source("Sources/Core/PhaslitDSP/Unclosed.swift", "/* 日本語")],

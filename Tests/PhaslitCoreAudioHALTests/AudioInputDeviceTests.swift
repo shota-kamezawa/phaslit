@@ -1,5 +1,6 @@
 import CoreAudio
 import Foundation
+import PhaslitLocalization
 import Testing
 
 @testable import PhaslitCoreAudioHAL
@@ -402,9 +403,16 @@ struct AudioInputDeviceTests {
         let error = AudioCaptureError.noDefaultInputDevice
         #expect(error.isRetryableOnReconfiguration)
         #expect(!error.isLikelyPermissionError)
-        #expect(error.errorDescription?.contains("入力デバイス") == true)
-        #expect(error.errorDescription != AudioCaptureError.noDefaultOutputDevice.errorDescription)
-        #expect(error.recoverySuggestion?.isEmpty == false)
+        PhaslitL10n.withLanguage(.en) {
+            #expect(error.errorDescription?.contains("input device") == true)
+            #expect(error.errorDescription != AudioCaptureError.noDefaultOutputDevice.errorDescription)
+            #expect(error.recoverySuggestion?.isEmpty == false)
+        }
+        PhaslitL10n.withLanguage(.ja) {
+            #expect(error.errorDescription?.contains("入力デバイス") == true)
+            #expect(error.errorDescription != AudioCaptureError.noDefaultOutputDevice.errorDescription)
+            #expect(error.recoverySuggestion?.isEmpty == false)
+        }
     }
 
     @Test("AudioOutputDevice preserves backward-compatible default transportType and exposes builtIn hint")

@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import PhaslitDSP
+import PhaslitLocalization
 
 /// Manages built-in and user spatial presets along with active preset selection tracking.
 @MainActor
@@ -50,7 +51,7 @@ final class SpatialPresetController {
     }
 
     var menuBarPresetLabel: String {
-        selectedPreset?.name ?? "カスタム"
+        selectedPreset?.name ?? PhaslitL10n.string("preset.custom")
     }
 
     /// Resolves and selects the preset with `id`, returning the merged parameters to apply.

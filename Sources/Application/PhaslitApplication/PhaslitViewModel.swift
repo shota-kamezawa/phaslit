@@ -6,6 +6,7 @@ import PhaslitDSP
 import PhaslitFilePlayback
 import PhaslitInputMonitor
 import PhaslitLiveCapture
+import PhaslitLocalization
 
 /// High-level operational status displayed in the main window.
 package enum OperationalStatus: Equatable, Sendable {
@@ -18,15 +19,15 @@ package enum OperationalStatus: Equatable, Sendable {
     package var label: String {
         switch self {
         case .stopped:
-            return "停止中"
+            return PhaslitL10n.string("status.stopped")
         case .active:
-            return "稼働中"
+            return PhaslitL10n.string("status.active")
         case .bypassed:
-            return "バイパス中"
+            return PhaslitL10n.string("status.bypassed")
         case .reconfiguring:
-            return "再接続中…"
+            return PhaslitL10n.string("status.reconfiguring")
         case .paused:
-            return "一時停止"
+            return PhaslitL10n.string("status.paused")
         }
     }
 }
@@ -351,7 +352,7 @@ package final class PhaslitViewModel {
         case .liveCapture:
             return activeSourceName ?? selectedSource.displayName
         case .filePlayback:
-            return loadedAudioFile?.fileName ?? "ファイル未選択"
+            return loadedAudioFile?.fileName ?? PhaslitL10n.string("filePlayback.noFileSelected")
         }
     }
 

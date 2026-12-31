@@ -4,6 +4,7 @@ import CoreAudio
 import Foundation
 import PhaslitCoreAudioHAL
 import PhaslitDSP
+import PhaslitLocalization
 
 /// Offline rendering configuration that runs the full `AVAudioEngine` graph without audio hardware.
 package struct ManualRenderingConfiguration: Equatable, Sendable {
@@ -283,7 +284,10 @@ enum AudioFileValidator {
             throw AudioFilePlaybackError.fileNotFound(fileName: fileName)
         }
         guard !isDirectory.boolValue else {
-            throw AudioFilePlaybackError.unsupportedFormat(fileName: fileName, reason: "フォルダです")
+            throw AudioFilePlaybackError.unsupportedFormat(
+                fileName: fileName,
+                reason: PhaslitL10n.string("error.filePlayback.reason.isDirectory")
+            )
         }
         let byteCount = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.intValue
         if byteCount == 0 {
@@ -296,7 +300,7 @@ enum AudioFileValidator {
         } catch {
             throw AudioFilePlaybackError.unsupportedFormat(
                 fileName: fileName,
-                reason: "音声として読み込めません"
+                reason: PhaslitL10n.string("error.filePlayback.reason.unreadableAudio")
             )
         }
 
@@ -309,7 +313,10 @@ enum AudioFileValidator {
         if format.channelCount > 2, format.channelLayout == nil {
             throw AudioFilePlaybackError.unsupportedFormat(
                 fileName: fileName,
-                reason: "\(format.channelCount) ch のチャンネル配置が不明です"
+                reason: PhaslitL10n.format(
+                    "error.filePlayback.reason.unknownChannelLayout",
+                    Int(format.channelCount)
+                )
             )
         }
         guard audioFile.length > 0 else {
