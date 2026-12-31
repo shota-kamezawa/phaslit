@@ -338,24 +338,39 @@ struct SpatialSpectrumMapViewTests {
 
     @Test("2D map and 1D curve horizontal axis labels and help texts switch between Space and Motion axes")
     func horizontalAxisLabelsAndHelpTextSwitchByAxis() {
-        for language in [PhaslitLanguage.en, .ja] {
-            PhaslitL10n.withLanguage(language) {
-                #expect(SpatialSpectrumMapView.horizontalAxisLabels(for: .space) == ["L", "L50", "C", "R50", "R"])
-                #expect(
-                    SpatialSpectrumMapView.horizontalAxisLabels(for: .motion)
-                        == ["Backing", "-0.5", "0", "+0.5", "Lead"]
-                )
-                #expect(SpatialSpectrumMapView.interactionHelpText(for: .space).contains("Pan"))
-                #expect(SpatialSpectrumMapView.interactionHelpText(for: .motion).contains("Motion"))
+        PhaslitL10n.withLanguage(.en) {
+            #expect(SpatialSpectrumMapView.horizontalAxisLabels(for: .space) == ["L", "L50", "C", "R50", "R"])
+            #expect(
+                SpatialSpectrumMapView.horizontalAxisLabels(for: .motion)
+                    == ["Backing", "-0.5", "0", "+0.5", "Lead"]
+            )
+            #expect(SpatialSpectrumMapView.interactionHelpText(for: .space).contains("Pan"))
+            #expect(SpatialSpectrumMapView.interactionHelpText(for: .motion).contains("Motion"))
 
-                #expect(SpatialFieldMeterView.horizontalAxisLabels(for: .space) == ["L", "L50", "C", "R50", "R"])
-                #expect(
-                    SpatialFieldMeterView.horizontalAxisLabels(for: .motion)
-                        == ["Backing", "-0.5", "0", "+0.5", "Lead"]
-                )
-                #expect(SpatialFieldMeterView.interactionHelpText(for: .space).contains("Pan"))
-                #expect(SpatialFieldMeterView.interactionHelpText(for: .motion).contains("Motion"))
-            }
+            #expect(SpatialFieldMeterView.horizontalAxisLabels(for: .space) == ["L", "L50", "C", "R50", "R"])
+            #expect(
+                SpatialFieldMeterView.horizontalAxisLabels(for: .motion)
+                    == ["Backing", "-0.5", "0", "+0.5", "Lead"]
+            )
+            #expect(SpatialFieldMeterView.interactionHelpText(for: .space).contains("Pan"))
+            #expect(SpatialFieldMeterView.interactionHelpText(for: .motion).contains("Motion"))
+        }
+        PhaslitL10n.withLanguage(.ja) {
+            #expect(SpatialSpectrumMapView.horizontalAxisLabels(for: .space) == ["L", "L50", "C", "R50", "R"])
+            #expect(
+                SpatialSpectrumMapView.horizontalAxisLabels(for: .motion)
+                    == ["伴奏", "-0.5", "0", "+0.5", "リード"]
+            )
+            #expect(SpatialSpectrumMapView.interactionHelpText(for: .space).contains("左右位置"))
+            #expect(SpatialSpectrumMapView.interactionHelpText(for: .motion).contains("動きの位置"))
+
+            #expect(SpatialFieldMeterView.horizontalAxisLabels(for: .space) == ["L", "L50", "C", "R50", "R"])
+            #expect(
+                SpatialFieldMeterView.horizontalAxisLabels(for: .motion)
+                    == ["伴奏", "-0.5", "0", "+0.5", "リード"]
+            )
+            #expect(SpatialFieldMeterView.interactionHelpText(for: .space).contains("左右位置"))
+            #expect(SpatialFieldMeterView.interactionHelpText(for: .motion).contains("動きの位置"))
         }
     }
 

@@ -51,7 +51,7 @@ struct SpatialFieldMeterView: View {
             )
             .overlay(alignment: .topTrailing) {
                 if parameters.bypass {
-                    Text("BYPASS")
+                    Text(PhaslitL10n.string("spectrum.bypassBadge"))
                         .font(.system(size: 9, weight: .semibold, design: .rounded))
                         .foregroundStyle(.white)
                         .padding(.horizontal, 6)

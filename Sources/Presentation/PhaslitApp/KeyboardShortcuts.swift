@@ -388,7 +388,7 @@ struct PhaslitAppCommands: Commands {
 
             Divider()
 
-            Toggle("Bypass", isOn: $viewModel.bypass)
+            Toggle(PhaslitL10n.string("menu.controls.bypass"), isOn: $viewModel.bypass)
                 .keyboardShortcut("b", modifiers: .command)
 
             Toggle(PhaslitL10n.string("menu.controls.muteInputMonitor"), isOn: inputMonitorMutedBinding)

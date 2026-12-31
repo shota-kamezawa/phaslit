@@ -655,13 +655,13 @@ struct ContentView: View {
 
                 HStack(spacing: 0) {
                     HStack(spacing: DesignTokens.Spacing.xxs) {
-                        Text("Axis")
+                        Text(PhaslitL10n.string("spatial.axis.title"))
                             .font(DesignTokens.Typography.parameterLabel)
                             .lineLimit(1)
                             .fixedSize()
-                        Picker("Axis", selection: $viewModel.axis) {
-                            Text("Space").tag(SpatialSlitAxis.space)
-                            Text("Motion").tag(SpatialSlitAxis.motion)
+                        Picker(PhaslitL10n.string("spatial.axis.title"), selection: $viewModel.axis) {
+                            Text(PhaslitL10n.string("spatial.axis.space")).tag(SpatialSlitAxis.space)
+                            Text(PhaslitL10n.string("spatial.axis.motion")).tag(SpatialSlitAxis.motion)
                         }
                         .labelsHidden()
                         .pickerStyle(.segmented)
@@ -673,13 +673,13 @@ struct ContentView: View {
                     Spacer(minLength: DesignTokens.Spacing.sm)
 
                     HStack(spacing: DesignTokens.Spacing.xxs) {
-                        Text("Mode")
+                        Text(PhaslitL10n.string("spatial.mode.title"))
                             .font(DesignTokens.Typography.parameterLabel)
                             .lineLimit(1)
                             .fixedSize()
-                        Picker("Mode", selection: $viewModel.mode) {
-                            Text("Isolate").tag(SpatialIsolationMode.isolate)
-                            Text("Cut").tag(SpatialIsolationMode.cut)
+                        Picker(PhaslitL10n.string("spatial.mode.title"), selection: $viewModel.mode) {
+                            Text(PhaslitL10n.string("spatial.mode.isolate")).tag(SpatialIsolationMode.isolate)
+                            Text(PhaslitL10n.string("spatial.mode.cut")).tag(SpatialIsolationMode.cut)
                         }
                         .labelsHidden()
                         .pickerStyle(.segmented)
@@ -701,7 +701,7 @@ struct ContentView: View {
                 )
 
                 ParameterSliderRow(
-                    label: "Width",
+                    label: PhaslitL10n.string("spatial.width.title"),
                     value: $viewModel.width,
                     in: SpatialParameters.widthRange,
                     formattedValue: viewModel.formattedWidth,
@@ -710,7 +710,7 @@ struct ContentView: View {
                 )
 
                 ParameterSliderRow(
-                    label: "Depth",
+                    label: PhaslitL10n.string("spatial.depth.title"),
                     value: $viewModel.depth,
                     in: SpatialParameters.depthRange,
                     formattedValue: viewModel.formattedDepth,
@@ -719,7 +719,7 @@ struct ContentView: View {
                 )
 
                 ParameterSliderRow(
-                    label: "Gain",
+                    label: PhaslitL10n.string("spatial.gain.title"),
                     value: $viewModel.makeupGainDb,
                     in: SpatialParameters.makeupGainRange,
                     formattedValue: viewModel.formattedMakeupGain,
@@ -734,7 +734,7 @@ struct ContentView: View {
 
                 HStack(alignment: .center, spacing: DesignTokens.Spacing.sm) {
                     VStack(alignment: .leading, spacing: 1) {
-                        Text("Mono Monitor")
+                        Text(PhaslitL10n.string("spatial.monoMonitor.title"))
                             .font(DesignTokens.Typography.parameterLabel)
                         Text(PhaslitL10n.string("spatial.monoMonitor.subtitle"))
                             .font(DesignTokens.Typography.caption2)
@@ -742,7 +742,7 @@ struct ContentView: View {
                             .lineLimit(1)
                     }
                     Spacer(minLength: DesignTokens.Spacing.xxs)
-                    Toggle("Mono Monitor", isOn: $viewModel.monoMonitor)
+                    Toggle(PhaslitL10n.string("spatial.monoMonitor.title"), isOn: $viewModel.monoMonitor)
                         .labelsHidden()
                         .toggleStyle(.switch)
                         .controlSize(.mini)
@@ -759,7 +759,7 @@ struct ContentView: View {
 
     private var frequencyFilterBlock: some View {
         VStack(alignment: .leading, spacing: 4) {
-            SectionHeader(PhaslitL10n.string("filter.title"), subtitle: "24 dB/oct") {
+            SectionHeader(PhaslitL10n.string("filter.title")) {
                 Button(PhaslitL10n.string("common.reset")) {
                     viewModel.resetFilters()
                 }
@@ -770,7 +770,7 @@ struct ContentView: View {
             }
 
             frequencyControlRow(
-                title: "HPF",
+                title: PhaslitL10n.string("filter.hpf.title"),
                 isEnabled: $viewModel.hpfEnabled,
                 sliderValue: $viewModel.hpfSliderValue,
                 formattedFrequency: viewModel.formattedHPFFrequency,
@@ -778,7 +778,7 @@ struct ContentView: View {
             )
 
             frequencyControlRow(
-                title: "LPF",
+                title: PhaslitL10n.string("filter.lpf.title"),
                 isEnabled: $viewModel.lpfEnabled,
                 sliderValue: $viewModel.lpfSliderValue,
                 formattedFrequency: viewModel.formattedLPFFrequency,
@@ -976,7 +976,7 @@ struct ContentView: View {
     @ViewBuilder
     private var bypassButton: some View {
         let label = Label(
-            viewModel.bypass ? "Bypass: ON" : "Bypass",
+            PhaslitL10n.string(viewModel.bypass ? "transport.bypassOn" : "transport.bypass"),
             systemImage: viewModel.bypass
                 ? "arrow.triangle.branch"
                 : "slider.horizontal.3"

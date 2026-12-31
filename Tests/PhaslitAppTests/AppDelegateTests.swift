@@ -224,8 +224,8 @@ struct AppDelegateTests {
                     lpfEnabled: false
                 ),
                 expectedPrefix: "Isolate / Pan ",
-                expectedSubstrings: [],
-                forbiddenSubstrings: ["Gain", "HPF", "LPF"]
+                expectedSubstrings: ["Width 0.35", "Strength 100%"],
+                forbiddenSubstrings: ["Gain", "Low Cut", "High Cut"]
             ),
             PresetSummaryCase(
                 label: "cut with makeup gain and HPF/LPF",
@@ -241,7 +241,7 @@ struct AppDelegateTests {
                     makeupGainDb: 4.5
                 ),
                 expectedPrefix: "Cut / Pan ",
-                expectedSubstrings: ["Gain +4.5 dB", "HPF", "LPF"],
+                expectedSubstrings: ["Gain +4.5 dB", "Low Cut", "High Cut"],
                 forbiddenSubstrings: []
             ),
             PresetSummaryCase(
@@ -256,22 +256,47 @@ struct AppDelegateTests {
                     hpfFrequencyHz: 180.0
                 ),
                 expectedPrefix: "Motion / Isolate / Lead +0.68",
-                expectedSubstrings: ["W 0.68", "D 95%", "HPF 180 Hz"],
+                expectedSubstrings: ["Width 0.68", "Strength 95%", "Low Cut 180 Hz"],
                 forbiddenSubstrings: []
             ),
         ]
     )
     func presetSummaryTextFormatting(testCase: PresetSummaryCase) {
-        // When
-        let text = PresetManagerSheet.summaryText(for: testCase.parameters)
-
-        // Then
-        #expect(text.hasPrefix(testCase.expectedPrefix))
-        for substring in testCase.expectedSubstrings {
-            #expect(text.contains(substring))
+        // When / Then (English)
+        PhaslitL10n.withLanguage(.en) {
+            let text = PresetManagerSheet.summaryText(for: testCase.parameters)
+            #expect(text.hasPrefix(testCase.expectedPrefix))
+            for substring in testCase.expectedSubstrings {
+                #expect(text.contains(substring))
+            }
+            for substring in testCase.forbiddenSubstrings {
+                #expect(!text.contains(substring))
+            }
         }
-        for substring in testCase.forbiddenSubstrings {
-            #expect(!text.contains(substring))
+    }
+
+    @Test("PresetManagerSheet.summaryText formats Japanese localized labels")
+    func presetSummaryTextFormattingJapanese() {
+        let parameters = SpatialParameters(
+            pan: 0.68,
+            width: 0.68,
+            mode: .isolate,
+            axis: .motion,
+            depth: 0.95,
+            hpfEnabled: true,
+            hpfFrequencyHz: 180.0,
+            lpfEnabled: true,
+            lpfFrequencyHz: 8_000.0,
+            makeupGainDb: 4.5
+        )
+        PhaslitL10n.withLanguage(.ja) {
+            let text = PresetManagerSheet.summaryText(for: parameters)
+            #expect(text.hasPrefix("動き / 抽出 / リード +0.68"))
+            #expect(text.contains("範囲 0.68"))
+            #expect(text.contains("強さ 95%"))
+            #expect(text.contains("音量補正 +4.5 dB"))
+            #expect(text.contains("低音カット 180 Hz"))
+            #expect(text.contains("高音カット 8.0 kHz"))
         }
     }
 
@@ -348,43 +373,43 @@ struct AppDelegateTests {
                 label: "enabled with 0 semitones",
                 transpose: .zero,
                 isEnabled: true,
-                expectedEn: "Disable Transpose (bypass pitch shift)",
-                expectedJa: "トランスポーズを無効にする（ピッチシフトをバイパス）"
+                expectedEn: "Turn off Key shift",
+                expectedJa: "キー変更をオフにする"
             ),
             TransposeHelpTextCase(
                 label: "enabled with +3 semitones",
                 transpose: PitchTranspose(semitones: 3),
                 isEnabled: true,
-                expectedEn: "Disable Transpose (bypass pitch shift)",
-                expectedJa: "トランスポーズを無効にする（ピッチシフトをバイパス）"
+                expectedEn: "Turn off Key shift",
+                expectedJa: "キー変更をオフにする"
             ),
             TransposeHelpTextCase(
                 label: "disabled with 0 semitones",
                 transpose: .zero,
                 isEnabled: false,
-                expectedEn: "Enable Transpose (keep pitch shift active at 0 semitones)",
-                expectedJa: "トランスポーズを有効にする（0 半音のままピッチシフト処理を維持）"
+                expectedEn: "Turn on Key shift (keep active at 0 semitones)",
+                expectedJa: "キー変更をオンにする（0 半音のまま有効を維持）"
             ),
             TransposeHelpTextCase(
                 label: "disabled with +1 semitone",
                 transpose: PitchTranspose(semitones: 1),
                 isEnabled: false,
-                expectedEn: "Enable Transpose (apply +1 semitone)",
-                expectedJa: "トランスポーズを有効にする（+1 半音を適用）"
+                expectedEn: "Turn on Key shift (apply +1 semitone)",
+                expectedJa: "キー変更をオンにする（+1 半音を適用）"
             ),
             TransposeHelpTextCase(
                 label: "disabled with -1 semitone",
                 transpose: PitchTranspose(semitones: -1),
                 isEnabled: false,
-                expectedEn: "Enable Transpose (apply -1 semitone)",
-                expectedJa: "トランスポーズを有効にする（-1 半音を適用）"
+                expectedEn: "Turn on Key shift (apply -1 semitone)",
+                expectedJa: "キー変更をオンにする（-1 半音を適用）"
             ),
             TransposeHelpTextCase(
                 label: "disabled with -2 semitones",
                 transpose: PitchTranspose(semitones: -2),
                 isEnabled: false,
-                expectedEn: "Enable Transpose (apply -2 semitones)",
-                expectedJa: "トランスポーズを有効にする（-2 半音を適用）"
+                expectedEn: "Turn on Key shift (apply -2 semitones)",
+                expectedJa: "キー変更をオンにする（-2 半音を適用）"
             ),
         ]
     )

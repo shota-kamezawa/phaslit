@@ -104,9 +104,9 @@ package enum PhaslitFormatting {
     package static func formatAxisLabel(_ axis: SpatialSlitAxis) -> String {
         switch axis {
         case .space:
-            return "Space"
+            return PhaslitL10n.string("spatial.axis.space")
         case .motion:
-            return "Motion"
+            return PhaslitL10n.string("spatial.axis.motion")
         }
     }
 
@@ -119,18 +119,26 @@ package enum PhaslitFormatting {
                 return "0 (0.00)"
             }
             if position < 0 {
-                return String(format: "Backing -%.2f", abs(position))
+                return String(
+                    format: "%@ -%.2f",
+                    PhaslitL10n.string("spatial.motion.backing"),
+                    abs(position)
+                )
             }
-            return String(format: "Lead +%.2f", position)
+            return String(
+                format: "%@ +%.2f",
+                PhaslitL10n.string("spatial.motion.lead"),
+                position
+            )
         }
     }
 
     package static func slitPositionParameterLabel(for axis: SpatialSlitAxis) -> String {
         switch axis {
         case .space:
-            return "Pan"
+            return PhaslitL10n.string("spatial.position.pan")
         case .motion:
-            return "Motion"
+            return PhaslitL10n.string("spatial.position.motion")
         }
     }
 
@@ -157,7 +165,13 @@ package enum PhaslitFormatting {
         case .space:
             return ["L", "L50", "C", "R50", "R"]
         case .motion:
-            return ["Backing", "-0.5", "0", "+0.5", "Lead"]
+            return [
+                PhaslitL10n.string("spatial.motion.backing"),
+                "-0.5",
+                "0",
+                "+0.5",
+                PhaslitL10n.string("spatial.motion.lead"),
+            ]
         }
     }
 

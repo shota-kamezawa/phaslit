@@ -248,7 +248,7 @@ package struct LatencyBadgePresentation: Equatable, Sendable {
                 primaryRows: [
                     LatencyBreakdownRow(
                         id: "dsp",
-                        label: "DSP (STFT \(live.fftSize))",
+                        label: PhaslitL10n.format("latency.row.dsp", String(live.fftSize)),
                         value: PhaslitFormatting.formatLatencyMilliseconds(live.dspLatencySeconds)
                     ),
                     LatencyBreakdownRow(
@@ -285,7 +285,7 @@ package struct LatencyBadgePresentation: Equatable, Sendable {
                 primaryRows: [
                     LatencyBreakdownRow(
                         id: "dsp",
-                        label: "DSP (STFT \(file.fftSize))",
+                        label: PhaslitL10n.format("latency.row.dsp", String(file.fftSize)),
                         value: PhaslitFormatting.formatLatencyMilliseconds(file.dspLatencySeconds)
                     ),
                     LatencyBreakdownRow(

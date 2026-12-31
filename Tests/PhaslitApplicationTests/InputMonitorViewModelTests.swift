@@ -581,14 +581,14 @@ struct InputMonitorViewModelTests {
             let breakdown = InputMonitorViewModel.formatLatencyBreakdown(metrics)
             #expect(breakdown.contains("9.4 ms"))
             #expect(breakdown.contains("Measured, 128 frames"))
-            #expect(breakdown.contains("Private Aggregate"))
+            #expect(breakdown.contains("Combined I/O"))
             #expect(breakdown.contains("48 kHz"))
         }
         PhaslitL10n.withLanguage(.ja) {
             let breakdown = InputMonitorViewModel.formatLatencyBreakdown(metrics)
             #expect(breakdown.contains("9.4 ms"))
             #expect(breakdown.contains("実測・128 frames"))
-            #expect(breakdown.contains("集約デバイス"))
+            #expect(breakdown.contains("入出力統合デバイス"))
             #expect(breakdown.contains("48 kHz"))
         }
     }

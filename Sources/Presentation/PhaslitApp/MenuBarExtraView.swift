@@ -93,7 +93,7 @@ struct MenuBarMenuContentView: View {
 
         Toggle(isOn: $viewModel.bypass) {
             Label(
-                viewModel.bypass ? "Bypass: ON" : "Bypass",
+                PhaslitL10n.string(viewModel.bypass ? "transport.bypassOn" : "transport.bypass"),
                 systemImage: viewModel.bypass ? "arrow.triangle.branch" : "slider.horizontal.3"
             )
         }

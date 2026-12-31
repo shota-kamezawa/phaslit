@@ -374,33 +374,39 @@ internal struct PresetManagerSheet: View {
     }
 
     internal static func summaryText(for parameters: SpatialParameters) -> String {
-        let modeText = parameters.mode == .isolate ? "Isolate" : "Cut"
+        let modeText = PhaslitL10n.string(parameters.mode == .isolate ? "spatial.mode.isolate" : "spatial.mode.cut")
         var parts: [String]
         switch parameters.axis {
         case .space:
             parts = [
                 modeText,
-                "Pan \(PhaslitViewModel.formatPan(parameters.pan))",
+                "\(PhaslitL10n.string("spatial.position.pan")) \(PhaslitViewModel.formatPan(parameters.pan))",
             ]
         case .motion:
             parts = [
-                "Motion",
+                PhaslitL10n.string("spatial.axis.motion"),
                 modeText,
                 PhaslitViewModel.formatPosition(parameters.pan, axis: .motion),
             ]
         }
-        parts.append("W \(PhaslitViewModel.formatWidth(parameters.width))")
-        parts.append("D \(PhaslitViewModel.formatDepth(parameters.depth))")
+        parts.append("\(PhaslitL10n.string("spatial.width.title")) \(PhaslitViewModel.formatWidth(parameters.width))")
+        parts.append("\(PhaslitL10n.string("spatial.depth.title")) \(PhaslitViewModel.formatDepth(parameters.depth))")
         if abs(parameters.makeupGainDb - SpatialParameters.defaultMakeupGainDb)
             >= PhaslitFormatting.makeupGainDefaultTolerance
         {
-            parts.append("Gain \(PhaslitViewModel.formatMakeupGain(parameters.makeupGainDb))")
+            parts.append(
+                "\(PhaslitL10n.string("spatial.gain.title")) \(PhaslitViewModel.formatMakeupGain(parameters.makeupGainDb))"
+            )
         }
         if parameters.hpfEnabled {
-            parts.append("HPF \(PhaslitViewModel.formatFrequency(parameters.hpfFrequencyHz))")
+            parts.append(
+                "\(PhaslitL10n.string("filter.hpf.short")) \(PhaslitViewModel.formatFrequency(parameters.hpfFrequencyHz))"
+            )
         }
         if parameters.lpfEnabled {
-            parts.append("LPF \(PhaslitViewModel.formatFrequency(parameters.lpfFrequencyHz))")
+            parts.append(
+                "\(PhaslitL10n.string("filter.lpf.short")) \(PhaslitViewModel.formatFrequency(parameters.lpfFrequencyHz))"
+            )
         }
         return parts.joined(separator: " / ")
     }

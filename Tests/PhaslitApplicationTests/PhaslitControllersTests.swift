@@ -161,13 +161,13 @@ struct PhaslitControllersTests {
                 PhaslitFormatting.formatReconfiguredNotice(
                     reason: .streamConfigurationChanged,
                     outputDevice: deviceWithRate
-                ).contains("output device change")
+                ).contains("output device configuration change")
             )
             #expect(
                 PhaslitFormatting.formatReconfiguredNotice(
                     reason: .dspConfigurationChanged,
                     outputDevice: deviceWithRate
-                ).contains("FFT size change")
+                ).contains("quality setting change")
             )
             #expect(
                 PhaslitFormatting.formatReconfiguredNotice(

@@ -31,16 +31,16 @@ struct PresentationBridgeTests {
             #expect(livePresentation.popoverTitle == "Live Input Latency")
             #expect(livePresentation.headlineValue.hasPrefix("+"))
             #expect(livePresentation.primaryRows.count == 3)
-            #expect(livePresentation.primaryRows[0].label == "DSP (STFT 2048)")
+            #expect(livePresentation.primaryRows[0].label == "Separation (FFT 2048)")
             #expect(livePresentation.primaryRows[1].id == "pitch-shift")
-            #expect(livePresentation.primaryRows[1].label == "Pitch Shift (Bypassed)")
+            #expect(livePresentation.primaryRows[1].label == "Key Shift (Off)")
             #expect(livePresentation.primaryRows[1].value == "0.0 ms")
             #expect(livePresentation.primaryRows[1].isSecondary)
             #expect(livePresentation.primaryRows[2].label.contains("Measured"))
             #expect(livePresentation.primaryRows[2].label.contains("512 fr"))
             #expect(livePresentation.secondaryRow?.label == "Output Device (Ref)")
             #expect(livePresentation.footnote != nil)
-            #expect(livePresentation.tooltipText.contains("Pitch shift (bypassed): 0.0 ms"))
+            #expect(livePresentation.tooltipText.contains("Key shift (off): 0.0 ms"))
 
             let activeLivePresentation = LatencyBadgePresentation(
                 audioLatency: .liveCapture(
@@ -60,11 +60,11 @@ struct PresentationBridgeTests {
             #expect(activeLivePresentation.compactText == "+149 ms")
             #expect(activeLivePresentation.headlineValue == "+149.3 ms")
             #expect(activeLivePresentation.primaryRows.count == 3)
-            #expect(activeLivePresentation.primaryRows[1].label == "Pitch Shift (NewTimePitch)")
+            #expect(activeLivePresentation.primaryRows[1].label == "Key Shift")
             #expect(activeLivePresentation.primaryRows[1].value == "85.3 ms")
             #expect(!activeLivePresentation.primaryRows[1].isSecondary)
-            #expect(activeLivePresentation.tooltipText.contains("Pitch shift (NewTimePitch): 85.3 ms"))
-            #expect(!activeLivePresentation.tooltipText.contains("bypassed"))
+            #expect(activeLivePresentation.tooltipText.contains("Key shift: 85.3 ms"))
+            #expect(!activeLivePresentation.tooltipText.contains("off"))
 
             let filePresentation = LatencyBadgePresentation(
                 audioLatency: .filePlayback(
@@ -80,7 +80,7 @@ struct PresentationBridgeTests {
             )
             #expect(filePresentation.popoverTitle == "File Playback Latency")
             #expect(filePresentation.primaryRows.count == 3)
-            #expect(filePresentation.primaryRows[1].label == "TimePitch (Bypassed)")
+            #expect(filePresentation.primaryRows[1].label == "Speed & Key (Off)")
             #expect(filePresentation.primaryRows[1].isSecondary)
             #expect(filePresentation.secondaryRow == nil)
 
@@ -96,7 +96,7 @@ struct PresentationBridgeTests {
                     )
                 )
             )
-            #expect(activeFilePresentation.primaryRows[1].label == "TimePitch (Speed/Key)")
+            #expect(activeFilePresentation.primaryRows[1].label == "Speed & Key")
             #expect(!activeFilePresentation.primaryRows[1].isSecondary)
 
             let monitorPresentation = LatencyBadgePresentation(
@@ -113,7 +113,7 @@ struct PresentationBridgeTests {
             #expect(monitorPresentation.compactText == "9.4 ms")
             #expect(monitorPresentation.popoverTitle == "Input Monitor Latency")
             #expect(monitorPresentation.primaryRows.count == 3)
-            #expect(monitorPresentation.secondaryRow?.value.contains("Private Aggregate") == true)
+            #expect(monitorPresentation.secondaryRow?.value.contains("Combined I/O") == true)
             #expect(monitorPresentation.secondaryRow?.value.contains("48 kHz") == true)
             #expect(monitorPresentation.footnote != nil)
         }
