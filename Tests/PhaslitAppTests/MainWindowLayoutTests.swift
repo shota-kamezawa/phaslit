@@ -1404,13 +1404,53 @@ private final class LayoutContentViewHost {
             defer: false
         )
         window.isReleasedWhenClosed = false
+        // Prevent the user's real pointer from triggering SwiftUI .onHover pauses during headless tests.
+        window.ignoresMouseEvents = true
         window.contentView = hostingView
         window.setContentSize(size)
+        window.setFrameOrigin(Self.nonHoveringOrigin(for: window.frame.size))
         window.orderFront(nil)
         window.displayIfNeeded()
 
         self.hostingView = hostingView
         self.window = window
+    }
+
+    private static func nonHoveringOrigin(for windowSize: CGSize) -> NSPoint {
+        guard let visibleFrame = NSScreen.main?.visibleFrame else {
+            return NSPoint(x: 80, y: 80)
+        }
+        let mouse = NSEvent.mouseLocation
+        let minX = visibleFrame.minX
+        let maxX = max(minX, visibleFrame.maxX - windowSize.width)
+        let minY = visibleFrame.minY
+        let maxY = max(minY, visibleFrame.maxY - windowSize.height)
+        let candidates = [
+            NSPoint(x: minX, y: minY),
+            NSPoint(x: maxX, y: minY),
+            NSPoint(x: minX, y: maxY),
+            NSPoint(x: maxX, y: maxY),
+        ]
+        return candidates.max { lhs, rhs in
+            distanceSquaredFromMouseToBottomRightOverlay(origin: lhs, windowSize: windowSize, mouse: mouse)
+                < distanceSquaredFromMouseToBottomRightOverlay(origin: rhs, windowSize: windowSize, mouse: mouse)
+        } ?? NSPoint(x: 80, y: 80)
+    }
+
+    private static func distanceSquaredFromMouseToBottomRightOverlay(
+        origin: NSPoint,
+        windowSize: CGSize,
+        mouse: NSPoint
+    ) -> CGFloat {
+        let overlayRect = NSRect(
+            x: origin.x + max(0, windowSize.width - 400),
+            y: origin.y,
+            width: min(400, windowSize.width),
+            height: min(220, windowSize.height)
+        )
+        let dx = max(overlayRect.minX - mouse.x, 0, mouse.x - overlayRect.maxX)
+        let dy = max(overlayRect.minY - mouse.y, 0, mouse.y - overlayRect.maxY)
+        return dx * dx + dy * dy
     }
 
     func resize(to size: CGSize) {
