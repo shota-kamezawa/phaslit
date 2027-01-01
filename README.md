@@ -52,12 +52,12 @@
 
 **動作環境**: macOS 14.2 以降（配布バイナリは Apple Silicon 向けです。Intel Mac では[ソースからビルド](docs/development.md)できます）
 
-1. [GitHub Releases](https://github.com/shota-kamezawa/phaslit/releases) から最新の `Phaslit-vX.Y.Z-macos-arm64.zip` をダウンロードします。
-2. ZIP をダブルクリックして展開し、`Phaslit.app` を「アプリケーション」フォルダへ移動します。
+1. [GitHub Releases](https://github.com/shota-kamezawa/phaslit/releases) から最新の `Phaslit-vX.Y.Z-macos-arm64.dmg` をダウンロードします。
+2. ダウンロードした `.dmg` ファイルをダブルクリックして開き、`Phaslit.app` を `Applications` フォルダへドラッグ＆ドロップします。
 
 > [!NOTE]
 > 本アプリは Apple の公証（Notarization）を取得していないため、初回起動時に警告が表示されることがあります。その場合は、システム設定の「プライバシーとセキュリティ」から「このまま開く」を選択してください。
-> コマンドでの解除方法やチェックサム・ビルド来歴の検証手順は、各リリースページに記載しています。
+> コマンドでの解除方法やビルド来歴の検証手順は、各リリースページに記載しています。
 
 ### 初回利用時に必要な権限
 

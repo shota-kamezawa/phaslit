@@ -36,10 +36,11 @@ Phaslit のバージョニング規約と、GitHub Actions（[`.github/workflows
    gh workflow run release.yml --ref main -f dry_run=true
    ```
 
-本番リリース（`dry_run=false`）時の `release.yml` は、事前検証（`preflight`）で [`Resources/Info.plist`](../Resources/Info.plist) のバージョン検証、リモートに同一タグおよび GitHub Release が存在しないことの確認、最新リリースからのビルド番号（`CFBundleVersion`）単調増加確認、および対象コミットに対する `main` ブランチの必須 CI（[`.github/arbitre.yaml`](../.github/arbitre.yaml) の `required-checks` で定義）の完了・成功を通過したうえで、リリースビルド・SHA-256 生成・Artifact Attestation 付与がすべて通った場合のみタグと GitHub Release を同時作成する設計となっており、途中失敗時にはタグを作成しません（`dry_run=true` の事前検証実行時は必須 CI チェックをスキップします）。
+本番リリース（`dry_run=false`）時の `release.yml` は、事前検証（`preflight`）で [`Resources/Info.plist`](../Resources/Info.plist) のバージョン検証、リモートに同一タグおよび GitHub Release が存在しないことの確認、最新リリースからのビルド番号（`CFBundleVersion`）単調増加確認、および対象コミットに対する `main` ブランチの必須 CI（[`.github/arbitre.yaml`](../.github/arbitre.yaml) の `required-checks` で定義）の完了・成功を通過したうえで、リリースビルド・DMG パッケージング・ジョブ間ダイジェスト検証・Artifact Attestation 付与がすべて通った場合のみタグと GitHub Release を同時作成する設計となっており、途中失敗時にはタグを作成しません（`dry_run=true` の事前検証実行時は必須 CI チェックをスキップします）。
 
 ## 配布バイナリ仕様と署名方針
 
 - 配布バイナリは当面 **Apple Silicon（`arm64`）向け単体ビルド** です（Intel Mac 環境ではソースからのビルドを案内します）。
 - 現行の配布アプリは **アドホック署名（Apple Notarization なし）** としています（将来の Developer ID 署名・Notarization 要件や Mac App Store 展開時の確認事項は [AGENTS.md](../AGENTS.md) を参照してください）。
-- 配布 `.zip` アーカイブには GitHub Artifact Attestations（SLSA Build Provenance）を付与しており、`gh attestation verify` でビルド来歴を検証できます。
+- 配布物は初回導入向けのドラッグ＆ドロップ型 **`.dmg`** 単体とし、GitHub Artifact Attestations（SLSA Build Provenance）を付与しています（`gh attestation verify` でビルド来歴を検証できます）。
+- 読み取り専用ボリューム（`.dmg` 内）や App Translocation の一時領域から直接起動した場合は、起動時に `Applications` フォルダへの移動を案内して終了します。

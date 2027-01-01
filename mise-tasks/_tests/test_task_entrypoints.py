@@ -14,7 +14,7 @@ ci_prepare_mise = load_task_module("task_ci_prepare_mise", "ci/prepare-mise-upda
 ci_prepare_dprint = load_task_module("task_ci_prepare_dprint", "ci/prepare-dprint-update-pr.py")
 release_preflight = load_task_module("task_release_preflight", "release/preflight.py")
 release_package = load_task_module("task_release_package", "release/package.py")
-release_verify_checksum = load_task_module("task_release_verify_checksum", "release/verify-checksum.py")
+release_verify_digest = load_task_module("task_release_verify_digest", "release/verify-digest.py")
 release_publish = load_task_module("task_release_publish", "release/publish.py")
 
 
@@ -126,9 +126,9 @@ class ThinTaskEntrypointTests(unittest.TestCase):
                 expected_kwargs={"environ": tag_env},
             ),
             WrapperDelegationCase(
-                label="release/verify-checksum",
-                module=release_verify_checksum,
-                target_attr="run_verify_checksum",
+                label="release/verify-digest",
+                module=release_verify_digest,
+                target_attr="run_verify_digest",
                 environ=dist_env,
                 expected_args=(),
                 expected_kwargs={"dist_dir": "dist", "environ": dist_env},

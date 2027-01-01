@@ -2,8 +2,9 @@
 .build/
 .swiftpm/
 
-# Build output (.app bundle)
+# Build and release packaging output
 /build/
+/dist/
 
 # Xcode
 *.xcodeproj

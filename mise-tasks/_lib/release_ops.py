@@ -1,4 +1,4 @@
-"""Release verification, packaging, checksum validation, and GitHub Release publishing."""
+"""Release verification, packaging, digest validation, and GitHub Release publishing."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import urllib.parse
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,9 +25,9 @@ if TYPE_CHECKING:
 SEMVER_PATTERN = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
 POSITIVE_INT_PATTERN = re.compile(r"^[1-9][0-9]*$")
 SHA256_HEX_PATTERN = re.compile(r"^[0-9a-f]{64}$")
-CHECKSUM_LINE_PATTERN = re.compile(r"^([0-9a-f]{64})\s+\*?(.+)$")
 
 ARBITRE_CONFIG_REL_PATH = Path(".github") / "arbitre.yaml"
+DMG_VOLUME_NAME = "Phaslit"
 _MAPPING_ENTRY_PATTERN = re.compile(r"^([A-Za-z0-9_-]+):(.*)$")
 
 
@@ -108,40 +109,17 @@ def compute_sha256(file_path: Path) -> str:
     return hasher.hexdigest()
 
 
-def parse_checksum_file(checksum_path: Path) -> tuple[str, str]:
-    if not checksum_path.is_file():
-        raise ReleaseError(f"Checksum file not found: {checksum_path}")
-    lines = [line.strip() for line in checksum_path.read_text(encoding="utf-8").splitlines() if line.strip()]
-    if len(lines) != 1:
-        raise ReleaseError(f"Invalid line count in checksum file (expected: 1, got: {len(lines)}): {checksum_path}")
-    match = CHECKSUM_LINE_PATTERN.match(lines[0])
-    if not match:
-        raise ReleaseError(f"Invalid checksum file format: {lines[0]}")
-    return match.group(1), match.group(2)
-
-
-def verify_checksum_and_digest(
+def verify_archive_digest(
     dist_dir: Path,
     archive_name: str,
-    checksum_name: str,
     expected_sha256: str,
 ) -> str:
     archive_path = dist_dir / archive_name
-    checksum_path = dist_dir / checksum_name
 
     if not archive_path.is_file():
         raise ReleaseError(f"Archive not found: {archive_path}")
 
-    recorded_digest, recorded_name = parse_checksum_file(checksum_path)
-    if recorded_name != archive_name:
-        raise ReleaseError(f"Checksum file target name mismatch (expected: {archive_name}, actual: {recorded_name}).")
-
     actual_sha256 = compute_sha256(archive_path)
-    if actual_sha256 != recorded_digest:
-        raise ReleaseError(
-            f"Archive SHA-256 does not match checksum file (checksum file: {recorded_digest}, actual: {actual_sha256})."
-        )
-
     if not SHA256_HEX_PATTERN.match(expected_sha256) or actual_sha256 != expected_sha256:
         raise ReleaseError(
             "Downloaded artifact SHA-256 does not match build digest "
@@ -153,33 +131,27 @@ def verify_checksum_and_digest(
 def render_release_notes(
     *,
     build_number: str,
-    checksum_name: str,
     archive_name: str,
     target_repo: str,
 ) -> str:
     return (
         "## ダウンロード・インストール（macOS Apple Silicon）\n"
         "\n"
-        f"- 配布バイナリは **Apple Silicon（arm64）向け単体ビルド**（ビルド番号: `{build_number}`）です。"
-        "Intel Mac の場合はソースからビルドしてください。\n"
+        f"- **`{archive_name}`** を開き、`Phaslit.app` を `Applications` フォルダへ"
+        "ドラッグ＆ドロップしてインストールしてください。\n"
+        f"- 配布バイナリは **Apple Silicon（arm64）向け単体ビルド**（ビルド番号: `{build_number}`）です。\n"
         "- 本アプリは **アドホック署名（Apple Notarization なし）** のため、初回起動時に macOS の"
         " Gatekeeper 警告が表示されることがあります。"
-        "起動できない場合は、`/Applications` に配置後に以下を実行するか、"
-        "システム設定「プライバシーとセキュリティ」から「このまま開く」を選択してください。\n"
+        "その場合は、システム設定「プライバシーとセキュリティ」から「このまま開く」を選択してください。"
+        "それでも起動できない場合は、`/Applications` に配置後にターミナルから以下を実行してください。\n"
         "\n"
         "```bash\n"
         "xattr -dr com.apple.quarantine /Applications/Phaslit.app\n"
         "```\n"
         "\n"
-        "### チェックサム検証\n"
-        "\n"
-        "```bash\n"
-        f"shasum -a 256 -c {checksum_name}\n"
-        "```\n"
-        "\n"
         "### ビルド来歴検証（Artifact Attestation）\n"
         "\n"
-        "[GitHub CLI](https://cli.github.com/) を使用して、このアーカイブが本リポジトリの"
+        "[GitHub CLI](https://cli.github.com/) を使用して、配布アーカイブが本リポジトリの"
         " GitHub Actions ワークフローでビルドされたことを検証できます。\n"
         "\n"
         "```bash\n"
@@ -677,6 +649,51 @@ def run_preflight(
     return _run_release_action(_action)
 
 
+def package_dmg(
+    app_bundle: Path,
+    dmg_path: Path,
+    *,
+    runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+) -> int:
+    """Create and verify a compressed drag-and-drop DMG containing app_bundle and /Applications link."""
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        staging_dir = Path(tmp_dir) / "dmg-root"
+        staging_dir.mkdir(parents=True, exist_ok=True)
+        staged_app = staging_dir / app_bundle.name
+
+        ditto_res = runner(["ditto", str(app_bundle), str(staged_app)])
+        if ditto_res.returncode != 0:
+            return int(ditto_res.returncode)
+
+        (staging_dir / "Applications").symlink_to("/Applications")
+        dmg_path.unlink(missing_ok=True)
+
+        create_res = runner(
+            [
+                "diskutil",
+                "image",
+                "create",
+                "from",
+                "--format",
+                "UDZO",
+                "--volumeName",
+                DMG_VOLUME_NAME,
+                str(staging_dir),
+                str(dmg_path),
+            ]
+        )
+        if create_res.returncode != 0:
+            return int(create_res.returncode)
+
+    if not dmg_path.is_file():
+        raise ReleaseError(f"DMG archive was not created: {dmg_path}")
+
+    verify_res = runner(["hdiutil", "verify", str(dmg_path)])
+    if verify_res.returncode != 0:
+        return int(verify_res.returncode)
+    return 0
+
+
 def run_package(
     *,
     root_dir: Path | None = None,
@@ -698,45 +715,27 @@ def run_package(
             raise ReleaseError(f"Built bundle not found: {app_bundle}")
 
         dist_dir = resolved_root / "dist"
-        archive_name = f"Phaslit-{tag}-macos-arm64.zip"
-        checksum_name = f"{archive_name}.sha256"
+        archive_name = f"Phaslit-{tag}-macos-arm64.dmg"
 
         if dist_dir.exists():
             shutil.rmtree(dist_dir)
         dist_dir.mkdir(parents=True, exist_ok=True)
 
         archive_path = dist_dir / archive_name
-        ditto_res = runner(
-            [
-                "ditto",
-                "-c",
-                "-k",
-                "--sequesterRsrc",
-                "--keepParent",
-                str(app_bundle),
-                str(archive_path),
-            ]
-        )
-        if ditto_res.returncode != 0:
-            return int(ditto_res.returncode)
-
-        if not archive_path.is_file():
-            raise ReleaseError(f"Archive was not created: {archive_path}")
+        dmg_code = package_dmg(app_bundle, archive_path, runner=runner)
+        if dmg_code != 0:
+            return dmg_code
 
         archive_sha256 = compute_sha256(archive_path)
         if not SHA256_HEX_PATTERN.match(archive_sha256):
             raise ReleaseError(f"Computed SHA-256 digest has invalid format ({archive_sha256}).")
 
-        checksum_path = dist_dir / checksum_name
-        checksum_path.write_text(f"{archive_sha256}  {archive_name}\n", encoding="utf-8")
-
-        # Self-verify checksum file format and digest
-        verify_checksum_and_digest(dist_dir, archive_name, checksum_name, archive_sha256)
+        # Self-verify digest of the packaged DMG
+        verify_archive_digest(dist_dir, archive_name, archive_sha256)
 
         write_github_output(
             {
                 "archive_name": archive_name,
-                "checksum_name": checksum_name,
                 "archive_sha256": archive_sha256,
             },
             env.get("GITHUB_OUTPUT"),
@@ -747,7 +746,7 @@ def run_package(
     return _run_release_action(_action)
 
 
-def run_verify_checksum(
+def run_verify_digest(
     *,
     dist_dir: str | Path | None = None,
     root_dir: Path | None = None,
@@ -759,10 +758,9 @@ def run_verify_checksum(
         resolved_dist_dir = Path(dist_dir) if dist_dir is not None else resolved_root / "dist"
 
         archive_name = _require_env(env, "ARCHIVE_NAME")
-        checksum_name = _require_env(env, "CHECKSUM_NAME")
         expected_sha256 = _require_env(env, "EXPECTED_SHA256")
 
-        actual = verify_checksum_and_digest(resolved_dist_dir, archive_name, checksum_name, expected_sha256)
+        actual = verify_archive_digest(resolved_dist_dir, archive_name, expected_sha256)
         print(f"OK: verified {archive_name} ({actual})")
         return 0
 
@@ -786,13 +784,11 @@ def run_publish(
         tag = _require_env(env, "TAG")
         build_number = _require_env(env, "BUILD_NUMBER")
         archive_name = _require_env(env, "ARCHIVE_NAME")
-        checksum_name = _require_env(env, "CHECKSUM_NAME")
 
         verify_remote_release_and_tag_absent(target_repo=target_repo, tag=tag, runner=runner)
 
         notes = render_release_notes(
             build_number=build_number,
-            checksum_name=checksum_name,
             archive_name=archive_name,
             target_repo=target_repo,
         )
@@ -813,7 +809,6 @@ def run_publish(
                 notes,
                 "--generate-notes",
                 str(resolved_dist_dir / archive_name),
-                str(resolved_dist_dir / checksum_name),
             ]
         )
         return int(create_res.returncode)

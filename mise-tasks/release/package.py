@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-# MISE description="Package release .app archive and SHA-256 checksum"
+# MISE description="Package release .dmg archive"
 # MISE hide=true
-"""Release helper: package macOS arm64 archive and checksum."""
+"""Release helper: package macOS arm64 DMG archive."""
 
 from __future__ import annotations
 

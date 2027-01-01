@@ -975,18 +975,33 @@ class PackageAndChecksumTests(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertIn("Apple Silicon (arm64)", err.getvalue())
 
-    def test_package_creates_checksum_and_verify_checksum_succeeds(self) -> None:
+    def test_package_creates_dmg_and_verify_digest_succeeds(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "build" / "Phaslit.app").mkdir(parents=True)
             gh_output = root / "github-output.txt"
-            payload = b"fake-zip-archive-bytes"
-            expected_digest = hashlib.sha256(payload).hexdigest()
+            dmg_payload = b"fake-dmg-image-bytes"
+            expected_dmg_digest = hashlib.sha256(dmg_payload).hexdigest()
+            recorded_commands: list[list[str]] = []
+            applications_link_target: list[str] = []
 
-            def fake_ditto(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
-                self.assertEqual(cmd[0], "ditto")
-                Path(cmd[-1]).write_bytes(payload)
-                return subprocess.CompletedProcess(cmd, 0)
+            def fake_runner(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+                recorded_commands.append(cmd)
+                if cmd[0] == "ditto":
+                    Path(cmd[2]).mkdir(parents=True, exist_ok=True)
+                    return subprocess.CompletedProcess(cmd, 0)
+                if cmd[:4] == ["diskutil", "image", "create", "from"]:
+                    self.assertEqual(cmd[4:8], ["--format", "UDZO", "--volumeName", "Phaslit"])
+                    srcfolder = Path(cmd[8])
+                    app_link = srcfolder / "Applications"
+                    self.assertTrue(app_link.is_symlink())
+                    applications_link_target.append(str(app_link.readlink()))
+                    Path(cmd[9]).write_bytes(dmg_payload)
+                    return subprocess.CompletedProcess(cmd, 0)
+                if cmd[:2] == ["hdiutil", "verify"]:
+                    self.assertTrue(Path(cmd[-1]).is_file())
+                    return subprocess.CompletedProcess(cmd, 0)
+                raise AssertionError(f"Unexpected command: {cmd}")
 
             out = io.StringIO()
             err = io.StringIO()
@@ -994,46 +1009,62 @@ class PackageAndChecksumTests(unittest.TestCase):
                 code = release.run_package(
                     root_dir=root,
                     environ={"TAG": "v1.2.3", "GITHUB_OUTPUT": str(gh_output)},
-                    runner=fake_ditto,
+                    runner=fake_runner,
                     machine_fn=lambda: "arm64",
                 )
 
             self.assertEqual(code, 0, msg=err.getvalue())
-            archive_name = "Phaslit-v1.2.3-macos-arm64.zip"
-            checksum_name = f"{archive_name}.sha256"
-            checksum_content = (root / "dist" / checksum_name).read_text(encoding="utf-8")
-            self.assertEqual(checksum_content, f"{expected_digest}  {archive_name}\n")
+            self.assertEqual(applications_link_target, ["/Applications"])
+            self.assertEqual(len(recorded_commands), 3)
+            self.assertEqual(recorded_commands[0][0], "ditto")
+            self.assertEqual(recorded_commands[1][:4], ["diskutil", "image", "create", "from"])
+            self.assertEqual(recorded_commands[2][:2], ["hdiutil", "verify"])
+
+            archive_name = "Phaslit-v1.2.3-macos-arm64.dmg"
+            self.assertEqual(sorted(p.name for p in (root / "dist").iterdir()), [archive_name])
             self.assertEqual(
                 gh_output.read_text(encoding="utf-8"),
-                f"archive_name={archive_name}\nchecksum_name={checksum_name}\narchive_sha256={expected_digest}\n",
+                f"archive_name={archive_name}\narchive_sha256={expected_dmg_digest}\n",
             )
 
-            # Verify checksum passes with matching values
+            # Verify digest passes with matching DMG digest
             verify_out = io.StringIO()
             with redirect_stdout(verify_out):
-                verify_code = release.run_verify_checksum(
+                verify_code = release.run_verify_digest(
                     root_dir=root,
                     environ={
                         "ARCHIVE_NAME": archive_name,
-                        "CHECKSUM_NAME": checksum_name,
-                        "EXPECTED_SHA256": expected_digest,
+                        "EXPECTED_SHA256": expected_dmg_digest,
                     },
                 )
             self.assertEqual(verify_code, 0)
+            self.assertIn(f"OK: verified {archive_name}", verify_out.getvalue())
 
             # Mismatched EXPECTED_SHA256 fails
             mismatch_err = io.StringIO()
             with redirect_stderr(mismatch_err):
-                bad_code = release.run_verify_checksum(
+                bad_code = release.run_verify_digest(
                     root_dir=root,
                     environ={
                         "ARCHIVE_NAME": archive_name,
-                        "CHECKSUM_NAME": checksum_name,
                         "EXPECTED_SHA256": "0" * 64,
                     },
                 )
             self.assertEqual(bad_code, 1)
             self.assertIn("does not match build digest", mismatch_err.getvalue())
+
+            # Missing archive file fails
+            missing_err = io.StringIO()
+            with redirect_stderr(missing_err):
+                missing_code = release.run_verify_digest(
+                    root_dir=root,
+                    environ={
+                        "ARCHIVE_NAME": "Phaslit-v9.9.9-macos-arm64.dmg",
+                        "EXPECTED_SHA256": expected_dmg_digest,
+                    },
+                )
+            self.assertEqual(missing_code, 1)
+            self.assertIn("Archive not found", missing_err.getvalue())
 
 
 class PublishTests(unittest.TestCase):
@@ -1043,8 +1074,7 @@ class PublishTests(unittest.TestCase):
             "TARGET_SHA": "deadbeef" * 5,
             "TAG": "v1.2.3",
             "BUILD_NUMBER": "12",
-            "ARCHIVE_NAME": "Phaslit-v1.2.3-macos-arm64.zip",
-            "CHECKSUM_NAME": "Phaslit-v1.2.3-macos-arm64.zip.sha256",
+            "ARCHIVE_NAME": "Phaslit-v1.2.3-macos-arm64.dmg",
         }
 
     def test_fails_when_release_or_remote_tag_already_exists(self) -> None:
@@ -1094,7 +1124,7 @@ class PublishTests(unittest.TestCase):
             self.assertIn("HTTP 500: Internal Server Error", err.getvalue())
             self.assertEqual(len(commands), 1)
 
-    def test_creates_release_with_expected_notes_and_assets(self) -> None:
+    def test_creates_release_with_expected_notes_and_dmg_asset(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             env = self._base_env()
@@ -1115,18 +1145,22 @@ class PublishTests(unittest.TestCase):
             self.assertEqual(create_cmd[:4], ["gh", "release", "create", "v1.2.3"])
             notes_index = create_cmd.index("--notes") + 1
             notes = create_cmd[notes_index]
+            self.assertIn("Phaslit-v1.2.3-macos-arm64.dmg", notes)
+            self.assertIn("ドラッグ＆ドロップ", notes)
             self.assertIn("ビルド番号: `12`", notes)
-            self.assertIn("shasum -a 256 -c Phaslit-v1.2.3-macos-arm64.zip.sha256", notes)
+            self.assertNotIn("Intel Mac", notes)
+            self.assertLess(notes.index("このまま開く"), notes.index("xattr -dr com.apple.quarantine"))
             self.assertIn(
-                "gh attestation verify Phaslit-v1.2.3-macos-arm64.zip --repo shota-kamezawa/phaslit",
+                "gh attestation verify Phaslit-v1.2.3-macos-arm64.dmg --repo shota-kamezawa/phaslit",
                 notes,
             )
+            self.assertNotIn("shasum", notes)
+            self.assertNotIn(".sha256", notes)
+            self.assertNotIn(".zip", notes)
+            generate_notes_index = create_cmd.index("--generate-notes")
             self.assertEqual(
-                create_cmd[-2:],
-                [
-                    str(root / "dist" / "Phaslit-v1.2.3-macos-arm64.zip"),
-                    str(root / "dist" / "Phaslit-v1.2.3-macos-arm64.zip.sha256"),
-                ],
+                create_cmd[generate_notes_index + 1 :],
+                [str(root / "dist" / "Phaslit-v1.2.3-macos-arm64.dmg")],
             )
 
 

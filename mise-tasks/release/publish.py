@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # MISE description="Create GitHub Release and tag after duplicate checks"
 # MISE hide=true
-# USAGE flag "--dist-dir <dir>" help="Directory containing release archive and checksum file (default: dist)"
+# USAGE flag "--dist-dir <dir>" help="Directory containing release archive (default: dist)"
 """Release helper: publish GitHub Release."""
 
 from __future__ import annotations
