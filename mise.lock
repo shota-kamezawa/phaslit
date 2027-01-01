@@ -30,46 +30,46 @@ url = "https://github.com/apalache-mc/apalache/releases/download/v0.62.4/apalach
 url_api = "https://api.github.com/repos/apalache-mc/apalache/releases/assets/633378248"
 
 [[tools.arbitre]]
-version = "3.1.0"
+version = "3.2.0"
 backend = "packslip:github.com/jdx/arbitre"
-specifiers = ["3.1.0"]
+specifiers = ["3.2.0"]
 
 [tools.arbitre."platforms.linux-x64"]
-checksum = "sha256:158fc62366da34cf3461e2b606ca64026c62bbc1c85b2e4b97d31a64ed9a13e9"
-url = "https://github.com/jdx/arbitre/releases/download/v3.1.0/arbitre_3.1.0_linux_amd64.tar.gz"
+checksum = "sha256:6773f6aa86ec80d1a613f2b5e27e93ba54100581e36499bdffa4df9325d055f3"
+url = "https://github.com/jdx/arbitre/releases/download/v3.2.0/arbitre_3.2.0_linux_amd64.tar.gz"
 signer = "sigstore-oidc:https://github.com/jdx/arbitre/.github/workflows/release-v3.yaml"
 
 [tools.arbitre."platforms.macos-arm64"]
-checksum = "sha256:930459d98e3006c5d1db3758971975f080d2e49600415a48c856d95f023f52e4"
-url = "https://github.com/jdx/arbitre/releases/download/v3.1.0/arbitre_3.1.0_darwin_arm64.tar.gz"
+checksum = "sha256:0350a73ab4ee32768699dcdf3d0d89c098061762304cc693d5ae707a78a295d8"
+url = "https://github.com/jdx/arbitre/releases/download/v3.2.0/arbitre_3.2.0_darwin_arm64.tar.gz"
 signer = "sigstore-oidc:https://github.com/jdx/arbitre/.github/workflows/release-v3.yaml"
 
 [tools.arbitre."platforms.macos-x64"]
-checksum = "sha256:577a2c74be1db0b5051e024729a4c13ed2502eeb9cd6c3e703c5f6d57ba8cfcc"
-url = "https://github.com/jdx/arbitre/releases/download/v3.1.0/arbitre_3.1.0_darwin_amd64.tar.gz"
+checksum = "sha256:7ecc7a5ddd94ab933d98d04c0f44cbc09497742201720644562634e39223b437"
+url = "https://github.com/jdx/arbitre/releases/download/v3.2.0/arbitre_3.2.0_darwin_amd64.tar.gz"
 signer = "sigstore-oidc:https://github.com/jdx/arbitre/.github/workflows/release-v3.yaml"
 
 [[tools.dprint]]
-version = "0.67.1"
+version = "0.67.2"
 backend = "aqua:dprint/dprint"
-specifiers = ["0.67.1"]
+specifiers = ["0.67.2"]
 
 [tools.dprint."platforms.linux-x64"]
-checksum = "sha256:86871d5d944a9bd8d8827226ccf9620aa02c8e8165f98c1e6199a301ebb6e44b"
-url = "https://github.com/dprint/dprint/releases/download/0.67.1/dprint-x86_64-unknown-linux-gnu.zip"
-url_api = "https://api.github.com/repos/dprint/dprint/releases/assets/872117657"
+checksum = "sha256:ad35291c4ebbb00541464f74ad47691e265e8d096f17d6a47ad32f853a75ab2b"
+url = "https://github.com/dprint/dprint/releases/download/0.67.2/dprint-x86_64-unknown-linux-gnu.zip"
+url_api = "https://api.github.com/repos/dprint/dprint/releases/assets/917321795"
 provenance = "github-attestations"
 
 [tools.dprint."platforms.macos-arm64"]
-checksum = "sha256:49ff75bcaf8060fe291b9b10cb96ccf1e1aacaaf91e3a6c532a37620b0ef3dba"
-url = "https://github.com/dprint/dprint/releases/download/0.67.1/dprint-aarch64-apple-darwin.zip"
-url_api = "https://api.github.com/repos/dprint/dprint/releases/assets/872117663"
+checksum = "sha256:81af5adc3d9e5a18a039946b5f2e8ae2f3f429e91b908a7c42b9ef7a962d653e"
+url = "https://github.com/dprint/dprint/releases/download/0.67.2/dprint-aarch64-apple-darwin.zip"
+url_api = "https://api.github.com/repos/dprint/dprint/releases/assets/917321778"
 provenance = "github-attestations"
 
 [tools.dprint."platforms.macos-x64"]
-checksum = "sha256:21e7ff13f76fd3655713705a5dbfd188b9bc45f998a274093c4f38e774c7e1b7"
-url = "https://github.com/dprint/dprint/releases/download/0.67.1/dprint-x86_64-apple-darwin.zip"
-url_api = "https://api.github.com/repos/dprint/dprint/releases/assets/872117659"
+checksum = "sha256:630418f2b77acfe36d1ecfd18814ead3cf94be129c79ee7b0c6c4dc8dd623459"
+url = "https://github.com/dprint/dprint/releases/download/0.67.2/dprint-x86_64-apple-darwin.zip"
+url_api = "https://api.github.com/repos/dprint/dprint/releases/assets/917321783"
 provenance = "github-attestations"
 
 [[tools.gitleaks]]
@@ -156,30 +156,29 @@ url = "https://github.com/astral-sh/python-build-standalone/releases/download/20
 provenance = "github-attestations"
 
 [[tools.quint]]
-version = "0.35.0"
+version = "0.35.1"
 backend = "github:quint-co/quint"
-specifiers = ["0.35.0"]
+specifiers = ["0.35.1"]
 
 [tools.quint.options]
 version_prefix = "v"
 
 [tools.quint."platforms.linux-x64"]
-checksum = "sha256:97168714b661bda7383383f1104e1482d2fc5bda245ac8f49d292c17464c0b39"
-checksum_source = "mise-versions"
-url = "https://github.com/quint-co/quint/releases/download/v0.35.0/quint-linux-amd64"
-url_api = "https://api.github.com/repos/quint-co/quint/releases/assets/800656238"
+checksum = "sha256:f0fd6a0ce630fe581efb36af075d61a33a1d7070645deaca733d94b7860a6ec5"
+url = "https://github.com/quint-co/quint/releases/download/v0.35.1/quint-linux-amd64"
+url_api = "https://api.github.com/repos/quint-co/quint/releases/assets/929715215"
 
 [tools.quint."platforms.macos-arm64"]
-checksum = "sha256:1d4a83e1a13d6b13a35a8b51a952ab16419e372ee7c3507b69e869abd1b0d7aa"
+checksum = "sha256:f0cb5509e18d40ceefee9e0c093197c91459de730211f093f1e0133df55bd2ba"
 checksum_source = "mise-versions"
-url = "https://github.com/quint-co/quint/releases/download/v0.35.0/quint-macos-arm64"
-url_api = "https://api.github.com/repos/quint-co/quint/releases/assets/800657009"
+url = "https://github.com/quint-co/quint/releases/download/v0.35.1/quint-macos-arm64"
+url_api = "https://api.github.com/repos/quint-co/quint/releases/assets/929717867"
 
 [tools.quint."platforms.macos-x64"]
-checksum = "sha256:9c3ad51ef9f7baead8653bfde24d2d14bb8eaef3fd4ca819d462a3d041004bd2"
+checksum = "sha256:71e32af7d5f3074386e679ff67c35351c05a5e29c8794fcc8be2a371c1c731b2"
 checksum_source = "mise-versions"
-url = "https://github.com/quint-co/quint/releases/download/v0.35.0/quint-macos-amd64"
-url_api = "https://api.github.com/repos/quint-co/quint/releases/assets/800657346"
+url = "https://github.com/quint-co/quint/releases/download/v0.35.1/quint-macos-amd64"
+url_api = "https://api.github.com/repos/quint-co/quint/releases/assets/929718263"
 
 [[tools.ruff]]
 version = "0.17.8"
