@@ -129,6 +129,46 @@ struct DesignSystemTests {
         #expect(overlay.hasVisibleItem == testCase.expectedVisible)
     }
 
+    @Test("FloatingNoticeOverlay surfaces available updates, invokes callbacks, and announces once per tag")
+    func floatingNoticeOverlayUpdateNoticeAndAnnouncements() throws {
+        let updateURL = try #require(
+            URL(string: "https://github.com/shota-kamezawa/phaslit/releases/tag/v0.12.0")
+        )
+        let update = AvailableAppUpdate(
+            version: StableSemanticVersion(major: 0, minor: 12, patch: 0),
+            tagName: "v0.12.0",
+            releasePageURL: updateURL
+        )
+
+        var openedCount = 0
+        var dismissedCount = 0
+        let overlay = FloatingNoticeOverlay(
+            availableUpdate: update,
+            onOpenUpdateReleasePage: { openedCount += 1 },
+            onDismissUpdateNotice: { dismissedCount += 1 }
+        )
+        #expect(overlay.hasVisibleItem)
+        overlay.onOpenUpdateReleasePage()
+        overlay.onDismissUpdateNotice()
+        #expect(openedCount == 1)
+        #expect(dismissedCount == 1)
+
+        var announcements: [(String, FloatingNoticeAnnouncementPriority)] = []
+        let uiState = FloatingNoticeOverlayUIState(
+            announcementPoster: { message, priority in
+                announcements.append((message, priority))
+            }
+        )
+        PhaslitL10n.withLanguage(.en) {
+            uiState.syncAvailableUpdate(update)
+            uiState.syncAvailableUpdate(update)
+            uiState.syncAvailableUpdate(nil)
+        }
+        #expect(announcements.count == 1)
+        #expect(announcements[0].0.contains("v0.12.0"))
+        #expect(announcements[0].1 == .default)
+    }
+
     @Test("FloatingNoticeOverlay forwards hover callbacks and exposes default auto-dismiss duration")
     func floatingNoticeOverlayCallbacksAndState() {
         let uiState = FloatingNoticeOverlayUIState()

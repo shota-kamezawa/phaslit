@@ -355,6 +355,16 @@ struct PhaslitAppCommands: Commands {
             Button(PhaslitL10n.string("menu.app.about")) {
                 AboutPanelConfiguration.showStandardAboutPanel()
             }
+            Divider()
+            Button(PhaslitL10n.string("menu.app.checkForUpdates")) {
+                viewModel.checkForUpdates(isUserInitiated: true)
+            }
+            .disabled(viewModel.isCheckingForUpdates)
+            if let update = viewModel.availableUpdate {
+                Button(PhaslitL10n.format("menu.app.openAvailableUpdate", update.tagName)) {
+                    viewModel.openAvailableUpdateReleasePage()
+                }
+            }
         }
 
         CommandGroup(replacing: .newItem) {

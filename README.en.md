@@ -52,12 +52,12 @@
 
 **Requirements**: macOS 14.2 or later (prebuilt binaries are for Apple Silicon; on Intel Macs, you can [build from source](docs/development.md))
 
-1. Download the latest `Phaslit-vX.Y.Z-macos-arm64.zip` from [GitHub Releases](https://github.com/shota-kamezawa/phaslit/releases).
-2. Double-click the ZIP archive to extract it, then move `Phaslit.app` to your Applications folder.
+1. Download the latest `Phaslit-vX.Y.Z-macos-arm64.dmg` from [GitHub Releases](https://github.com/shota-kamezawa/phaslit/releases).
+2. Double-click the downloaded `.dmg` file to open it, then drag and drop `Phaslit.app` into the `Applications` folder.
 
 > [!NOTE]
 > Because this app is not notarized by Apple, macOS may show a warning on first launch. Open System Settings > Privacy & Security and select "Open Anyway".
-> Command-line workarounds, checksum verification, and build provenance instructions are listed on each release page.
+> Command-line workarounds and build provenance instructions are listed on each release page.
 
 ### Required Permissions
 

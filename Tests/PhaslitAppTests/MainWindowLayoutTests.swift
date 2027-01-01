@@ -914,6 +914,88 @@ struct MainWindowLayoutTests {
         try assertMatchesBaseline(baseline, context: "restored default size")
     }
 
+    @Test("Update-available floating notice overlay stays non-displacing and preserves layout frames")
+    func updateAvailableOverlayPreservesLayoutFrames() async throws {
+        try await PhaslitL10n.withLanguage(.en) {
+            #expect(PhaslitL10n.currentLanguage == .en)
+            let trackedIDs = [
+                "headerSection",
+                "headerBrand",
+                "headerInputModePicker",
+                "headerStatusBadge",
+                "headerSettingsButton",
+                "spectrumSection",
+                "spectrumHeader",
+                "spectrumPlotArea",
+                "sourceDockSection",
+                "inspectorTabBar",
+                "footerSection",
+            ]
+            let availableUpdate = AvailableAppUpdate(
+                version: StableSemanticVersion(major: 0, minor: 12, patch: 0),
+                tagName: "v0.12.0",
+                releasePageURL: try #require(
+                    URL(string: "https://github.com/shota-kamezawa/phaslit/releases/tag/v0.12.0")
+                )
+            )
+            let updateViewModel = PhaslitViewModel(
+                engine: ProcessTapAudioEngine(backend: LayoutTestLiveBackend()),
+                fileEngine: AudioFilePlaybackEngine(backend: LayoutTestFileBackend()),
+                parameterStore: SpatialParameterStore(),
+                settingsStore: InMemorySettingsStore(),
+                processFetcher: { [] },
+                observerStarter: { _ in {} },
+                updateChecker: StubLayoutUpdateChecker(result: .updateAvailable(availableUpdate)),
+                currentAppVersionString: "0.10.0"
+            )
+            let updateHost = LayoutContentViewHost(
+                viewModel: updateViewModel,
+                uiState: MainWindowUIState(),
+                size: CGSize(
+                    width: MainWindowLayoutMetrics.defaultWidth,
+                    height: MainWindowLayoutMetrics.defaultHeight
+                )
+            )
+            defer {
+                updateViewModel.shutdown()
+                updateHost.tearDown()
+            }
+            updateHost.layoutAndPump()
+
+            var baseline: [String: CGRect] = [:]
+            for id in trackedIDs {
+                let frame = try #require(updateHost.elementFrame(for: id), "Missing baseline frame for \(id)")
+                baseline[id] = frame
+            }
+
+            updateViewModel.checkForUpdates(isUserInitiated: false)
+            for _ in 0..<50 {
+                if updateViewModel.availableUpdate != nil {
+                    break
+                }
+                await Task.yield()
+            }
+            #expect(updateViewModel.availableUpdate != nil)
+            updateHost.layoutAndPump()
+
+            let updateBannerFrame = try #require(updateHost.elementFrame(for: "updateNoticeBanner"))
+            let spectrumPlotFrame = try #require(baseline["spectrumPlotArea"])
+            #expect(!updateBannerFrame.intersects(spectrumPlotFrame))
+            for (id, expectedFrame) in baseline {
+                let actualFrame = try #require(updateHost.elementFrame(for: id), "Missing frame for \(id)")
+                assertFramesMatch(actualFrame, expectedFrame, context: "update notice shown [\(id)]")
+            }
+
+            updateViewModel.dismissUpdateNotice()
+            updateHost.layoutAndPump()
+            #expect(updateHost.elementFrame(for: "updateNoticeBanner") == nil)
+            for (id, expectedFrame) in baseline {
+                let actualFrame = try #require(updateHost.elementFrame(for: id), "Missing frame for \(id)")
+                assertFramesMatch(actualFrame, expectedFrame, context: "update notice dismissed [\(id)]")
+            }
+        }
+    }
+
     @Test("ContentView auto-dismisses status notices, preserves errors, and announces overlay updates via VoiceOver")
     func contentViewOverlayAutoDismissAndVoiceOverAnnouncements() async throws {
         try await PhaslitL10n.withLanguage(.en) {
@@ -1808,5 +1890,13 @@ private final class LayoutTestMonitorBackend: InputMonitorBackend, @unchecked Se
             throw error
         }
         return LayoutTestMonitorSession(inputDevice: inputDevice, bufferSize: bufferSize)
+    }
+}
+
+private struct StubLayoutUpdateChecker: AppUpdateChecking {
+    let result: AppUpdateCheckResult
+
+    func checkForUpdates(currentVersionString: String) async throws -> AppUpdateCheckResult {
+        result
     }
 }

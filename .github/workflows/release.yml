@@ -66,7 +66,6 @@ jobs:
       contents: read
     outputs:
       archive_name: ${{ steps.package.outputs.archive_name }}
-      checksum_name: ${{ steps.package.outputs.checksum_name }}
       archive_sha256: ${{ steps.package.outputs.archive_sha256 }}
     steps:
       - name: Checkout repository
@@ -83,7 +82,7 @@ jobs:
       - name: Build release .app bundle
         run: mise run --skip-tools build --configuration release
 
-      - name: Package .zip archive and SHA-256 checksum
+      - name: Package .dmg archive
         id: package
         env:
           TAG: ${{ needs.preflight.outputs.tag }}
@@ -93,9 +92,7 @@ jobs:
         uses: actions/upload-artifact@v7.0.2
         with:
           name: release-assets-${{ needs.preflight.outputs.tag }}
-          path: |
-            dist/${{ steps.package.outputs.archive_name }}
-            dist/${{ steps.package.outputs.checksum_name }}
+          path: dist/${{ steps.package.outputs.archive_name }}
           retention-days: 7
           if-no-files-found: error
 
@@ -130,12 +127,11 @@ jobs:
           name: release-assets-${{ needs.preflight.outputs.tag }}
           path: dist
 
-      - name: Verify checksum and expected digest
+      - name: Verify archive digest
         env:
           ARCHIVE_NAME: ${{ needs.build.outputs.archive_name }}
-          CHECKSUM_NAME: ${{ needs.build.outputs.checksum_name }}
           EXPECTED_SHA256: ${{ needs.build.outputs.archive_sha256 }}
-        run: mise run --skip-tools release:verify-checksum
+        run: mise run --skip-tools release:verify-digest
 
       - name: Attest build provenance
         uses: actions/attest@v4.2.2
@@ -172,12 +168,11 @@ jobs:
           name: release-assets-${{ needs.preflight.outputs.tag }}
           path: dist
 
-      - name: Verify checksum and expected digest
+      - name: Verify archive digest
         env:
           ARCHIVE_NAME: ${{ needs.build.outputs.archive_name }}
-          CHECKSUM_NAME: ${{ needs.build.outputs.checksum_name }}
           EXPECTED_SHA256: ${{ needs.build.outputs.archive_sha256 }}
-        run: mise run --skip-tools release:verify-checksum
+        run: mise run --skip-tools release:verify-digest
 
       - name: Create GitHub Release and tag
         env:
@@ -187,5 +182,4 @@ jobs:
           TAG: ${{ needs.preflight.outputs.tag }}
           BUILD_NUMBER: ${{ needs.preflight.outputs.build_number }}
           ARCHIVE_NAME: ${{ needs.build.outputs.archive_name }}
-          CHECKSUM_NAME: ${{ needs.build.outputs.checksum_name }}
         run: mise run --skip-tools release:publish

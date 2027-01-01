@@ -109,6 +109,7 @@ struct SettingsViewTests {
         // Mutate every setting hosted in SettingsView.
         viewModel.isMenuBarResidentEnabled = true
         viewModel.hideDockIconWhenWindowClosed = true
+        viewModel.checkForUpdatesOnLaunch = false
         viewModel.selectedFFTPreset = .lowLatency
         viewModel.selectOutputDevice(.device(uid: studioHeadphones.uid))
         viewModel.inputMonitor.selectBufferSize(frames: 256)
@@ -117,6 +118,7 @@ struct SettingsViewTests {
         #expect(saved.schemaVersion == 1)
         #expect(saved.menuBarResidentEnabled == true)
         #expect(saved.hideDockIconWhenWindowClosed == true)
+        #expect(saved.checkForUpdatesOnLaunch == false)
         #expect(saved.fftPreset == .lowLatency)
         #expect(saved.selectedOutputDeviceUID == studioHeadphones.uid)
         #expect(saved.inputMonitor.bufferSize == .frames256)

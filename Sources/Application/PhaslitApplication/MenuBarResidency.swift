@@ -140,17 +140,20 @@ package struct AppLifecycleActions {
     package var activateApplication: @MainActor () -> Void
     package var revealMainWindow: @MainActor () -> Void
     package var terminateApplication: @MainActor () -> Void
+    package var presentRestrictedLaunchLocationAlert: @MainActor (AppLaunchLocationRestriction) -> Void
 
     package init(
         applyActivationPolicy: @escaping @MainActor (AppActivationPolicy) -> Void,
         activateApplication: @escaping @MainActor () -> Void,
         revealMainWindow: @escaping @MainActor () -> Void,
-        terminateApplication: @escaping @MainActor () -> Void
+        terminateApplication: @escaping @MainActor () -> Void,
+        presentRestrictedLaunchLocationAlert: @escaping @MainActor (AppLaunchLocationRestriction) -> Void = { _ in }
     ) {
         self.applyActivationPolicy = applyActivationPolicy
         self.activateApplication = activateApplication
         self.revealMainWindow = revealMainWindow
         self.terminateApplication = terminateApplication
+        self.presentRestrictedLaunchLocationAlert = presentRestrictedLaunchLocationAlert
     }
 }
 
@@ -160,14 +163,20 @@ package struct AppLifecycleActions {
 package final class AppLifecycleController {
     package let viewModel: PhaslitViewModel
     private var actions: AppLifecycleActions
+    private let launchLocationChecker: any AppLaunchLocationChecking
 
     package private(set) var isMainWindowOpen: Bool = true
     package private(set) var currentActivationPolicy: AppActivationPolicy = .regular
     package private(set) var isTerminating: Bool = false
 
-    package init(viewModel: PhaslitViewModel, actions: AppLifecycleActions) {
+    package init(
+        viewModel: PhaslitViewModel,
+        actions: AppLifecycleActions,
+        launchLocationChecker: any AppLaunchLocationChecking = UnrestrictedAppLaunchLocationChecker()
+    ) {
         self.viewModel = viewModel
         self.actions = actions
+        self.launchLocationChecker = launchLocationChecker
         viewModel.onResidencySettingsChanged = { [weak self] in
             self?.handleResidencySettingsChanged()
         }
@@ -178,10 +187,19 @@ package final class AppLifecycleController {
     }
 
     package func handleApplicationDidFinishLaunching() {
+        if let restriction = launchLocationChecker.inspectCurrentLaunchLocation().restriction {
+            isTerminating = true
+            actions.activateApplication()
+            actions.presentRestrictedLaunchLocationAlert(restriction)
+            viewModel.shutdown()
+            actions.terminateApplication()
+            return
+        }
         isMainWindowOpen = true
         syncActivationPolicy(force: true)
         actions.activateApplication()
         viewModel.startObservingProcesses()
+        viewModel.performLaunchUpdateCheckIfNeeded()
     }
 
     package func handleApplicationDidBecomeActive() {

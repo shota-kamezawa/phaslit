@@ -90,8 +90,31 @@ package final class PhaslitViewModel {
             }
         }
     }
+    package var checkForUpdatesOnLaunch: Bool = true {
+        didSet {
+            if !isInitializing && checkForUpdatesOnLaunch != oldValue {
+                persistSettings()
+            }
+        }
+    }
+    package private(set) var updateStatus: AppUpdateStatus = .idle
+    package private(set) var availableUpdate: AvailableAppUpdate?
+    package private(set) var isUpdateNoticeDismissed: Bool = false
+    package let currentAppVersionString: String
     package private(set) var isWindowVisible: Bool = true
     package private(set) var isVisualizationAttached: Bool = false
+
+    package var visibleAvailableUpdateNotice: AvailableAppUpdate? {
+        isUpdateNoticeDismissed ? nil : availableUpdate
+    }
+
+    package var isCheckingForUpdates: Bool {
+        updateStatus == .checking
+    }
+
+    package var currentAppVersionDisplayString: String {
+        currentAppVersionString.hasPrefix("v") ? currentAppVersionString : "v\(currentAppVersionString)"
+    }
 
     package let parameterStore: SpatialParameterStore
     package let spectrumBuffer: SpatialSpectrumBuffer
@@ -111,8 +134,13 @@ package final class PhaslitViewModel {
     private let outputDeviceCatalog: any AudioOutputDeviceCataloging
     private let outputDeviceObserverFactory: any AudioOutputDeviceObserverFactory
     private let suddenTerminationGuard: SuddenTerminationGuard
+    private let updateChecker: any AppUpdateChecking
+    private let urlOpener: URLOpener
     @ObservationIgnored private let latencyTimer = PlaybackPositionTimer()
     @ObservationIgnored private var outputDeviceObserver: (any AudioOutputDeviceObserving)?
+    @ObservationIgnored private var updateCheckTask: Task<Void, Never>?
+    private var hasPerformedLaunchUpdateCheck: Bool = false
+    private var pendingUserInitiatedUpdateFeedback: Bool = false
     private var lastHandledFallbackKey: OutputDeviceFallbackKey?
     private var isInitializing: Bool = true
 
@@ -142,6 +170,10 @@ package final class PhaslitViewModel {
             outputDeviceProvider: { try? CoreAudioHAL.defaultOutputDevice() },
             initialSettings: persisted.inputMonitor
         )
+        let appVersion =
+            (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedAppVersion = appVersion.flatMap { $0.isEmpty ? nil : $0 } ?? "0.0.0"
         self.init(
             engine: engine,
             fileEngine: fileEngine,
@@ -151,7 +183,9 @@ package final class PhaslitViewModel {
             restorePersistedParameters: initialParameters == nil,
             outputDeviceCatalog: CoreAudioOutputDeviceCatalog(),
             outputDeviceObserverFactory: CoreAudioOutputDeviceObserverFactory(),
-            inputMonitor: inputMonitor
+            inputMonitor: inputMonitor,
+            updateChecker: GitHubReleaseUpdateChecker(),
+            currentAppVersionString: resolvedAppVersion
         )
     }
 
@@ -173,7 +207,9 @@ package final class PhaslitViewModel {
         suddenTerminationController: any SuddenTerminationControlling = ProcessInfoSuddenTerminationController(),
         outputDeviceCatalog: any AudioOutputDeviceCataloging = EmptyAudioOutputDeviceCatalog(),
         outputDeviceObserverFactory: any AudioOutputDeviceObserverFactory = NoOpAudioOutputDeviceObserverFactory(),
-        inputMonitor: InputMonitorViewModel? = nil
+        inputMonitor: InputMonitorViewModel? = nil,
+        updateChecker: any AppUpdateChecking = NoOpAppUpdateChecker(),
+        currentAppVersionString: String = "0.10.0"
     ) {
         let persisted = settingsStore.load()
         let initialOutputSelection = AudioOutputDeviceSelection(deviceUID: persisted.selectedOutputDeviceUID)
@@ -260,6 +296,10 @@ package final class PhaslitViewModel {
         self.isMenuBarResidentEnabled = persisted.menuBarResidentEnabled
         self.hideDockIconWhenWindowClosed = persisted.hideDockIconWhenWindowClosed
         self.isFrequencyFilterExpanded = persisted.isFrequencyFilterExpanded
+        self.checkForUpdatesOnLaunch = persisted.checkForUpdatesOnLaunch
+        self.currentAppVersionString = currentAppVersionString
+        self.updateChecker = updateChecker
+        self.urlOpener = urlOpener
         self.suddenTerminationGuard = SuddenTerminationGuard(controller: suddenTerminationController)
         self.isInitializing = false
 
@@ -768,8 +808,107 @@ package final class PhaslitViewModel {
         statusNotice = nil
     }
 
+    // MARK: - Stable Release Update Check
+
+    /// Runs an automatic background check once on launch when enabled in Settings.
+    package func performLaunchUpdateCheckIfNeeded() {
+        guard checkForUpdatesOnLaunch, !hasPerformedLaunchUpdateCheck else {
+            return
+        }
+        hasPerformedLaunchUpdateCheck = true
+        checkForUpdates(isUserInitiated: false)
+    }
+
+    /// Checks GitHub Releases for a newer stable release.
+    ///
+    /// Automatic launch checks fail silently; manual checks report up-to-date status and errors.
+    package func checkForUpdates(isUserInitiated: Bool = true) {
+        if updateCheckTask != nil {
+            if isUserInitiated {
+                pendingUserInitiatedUpdateFeedback = true
+            }
+            return
+        }
+
+        pendingUserInitiatedUpdateFeedback = isUserInitiated
+        updateStatus = .checking
+        let checker = updateChecker
+        let versionString = currentAppVersionString
+
+        updateCheckTask = Task { @MainActor [weak self] in
+            do {
+                let result = try await checker.checkForUpdates(currentVersionString: versionString)
+                guard let self, !Task.isCancelled else {
+                    return
+                }
+                let shouldShowFeedback = self.pendingUserInitiatedUpdateFeedback
+                self.pendingUserInitiatedUpdateFeedback = false
+                self.updateCheckTask = nil
+
+                switch result {
+                case .updateAvailable(let update):
+                    self.availableUpdate = update
+                    self.updateStatus = .updateAvailable(update)
+                    self.isUpdateNoticeDismissed = false
+                case .upToDate(let current):
+                    self.availableUpdate = nil
+                    self.updateStatus = .upToDate(version: current)
+                    if shouldShowFeedback {
+                        self.clearError()
+                        self.statusNotice = PhaslitL10n.format("update.notice.upToDate", current.tagString)
+                    }
+                }
+            } catch is CancellationError {
+                guard let self else {
+                    return
+                }
+                self.pendingUserInitiatedUpdateFeedback = false
+                self.updateCheckTask = nil
+                self.updateStatus = self.availableUpdate.map { .updateAvailable($0) } ?? .idle
+            } catch {
+                guard let self, !Task.isCancelled else {
+                    return
+                }
+                let shouldShowFeedback = self.pendingUserInitiatedUpdateFeedback
+                self.pendingUserInitiatedUpdateFeedback = false
+                self.updateCheckTask = nil
+
+                if shouldShowFeedback {
+                    let message = error.localizedDescription
+                    self.updateStatus = .failed(message: message)
+                    self.presentError(error)
+                } else {
+                    self.updateStatus = self.availableUpdate.map { .updateAvailable($0) } ?? .idle
+                }
+            }
+        }
+    }
+
+    /// Opens the validated GitHub release page for the currently available stable update.
+    package func openAvailableUpdateReleasePage() {
+        guard let update = availableUpdate else {
+            return
+        }
+        guard urlOpener(update.releasePageURL) else {
+            errorMessage = PhaslitL10n.string("error.update.openPageFailed")
+            errorRecoverySuggestion = PhaslitL10n.format(
+                "error.update.recovery.openPageManually",
+                update.releasePageURL.absoluteString
+            )
+            return
+        }
+    }
+
+    /// Hides the floating update notice banner while keeping the update accessible from menus and Settings.
+    package func dismissUpdateNotice() {
+        isUpdateNoticeDismissed = true
+    }
+
     /// Synchronously stops capture and observers during application termination so no tap remains muted.
     package func shutdown() {
+        updateCheckTask?.cancel()
+        updateCheckTask = nil
+        pendingUserInitiatedUpdateFeedback = false
         latencyTimer.stop()
         stopObservingProcesses()
         stopObservingOutputDevices()
@@ -803,7 +942,8 @@ package final class PhaslitViewModel {
             isFrequencyFilterExpanded: isFrequencyFilterExpanded,
             fftPreset: fftPreset,
             inputMonitor: inputMonitor.persistedSettings,
-            selectedOutputDeviceUID: outputDeviceSelection.deviceUID
+            selectedOutputDeviceUID: outputDeviceSelection.deviceUID,
+            checkForUpdatesOnLaunch: checkForUpdatesOnLaunch
         )
         settingsStore.save(snapshot)
     }

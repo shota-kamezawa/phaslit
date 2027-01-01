@@ -215,6 +215,7 @@ struct ContentView: View {
         let notice = effectiveStatusNotice
         let error = effectiveErrorMessage
         let recovery = effectiveErrorRecoverySuggestion
+        let availableUpdate = viewModel.visibleAvailableUpdateNotice
         let maxWidth =
             isTwoColumn
             ? DesignTokens.Layout.overlayMaxWidth
@@ -224,6 +225,7 @@ struct ContentView: View {
             statusNotice: notice,
             errorMessage: error,
             errorRecoverySuggestion: recovery,
+            availableUpdate: availableUpdate,
             maxWidth: maxWidth,
             uiState: uiState.noticeOverlayState,
             onDismissNotice: {
@@ -233,9 +235,15 @@ struct ContentView: View {
             onDismissError: {
                 viewModel.dismissError()
                 viewModel.inputMonitor.dismissError()
+            },
+            onOpenUpdateReleasePage: {
+                viewModel.openAvailableUpdateReleasePage()
+            },
+            onDismissUpdateNotice: {
+                viewModel.dismissUpdateNotice()
             }
         )
-        .padding(notice != nil || error != nil ? DesignTokens.Spacing.md : 0)
+        .padding(notice != nil || error != nil || availableUpdate != nil ? DesignTokens.Spacing.md : 0)
         .zIndex(10)
     }
 

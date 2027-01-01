@@ -83,7 +83,7 @@ flowchart TB
 | 共通 HAL | `PhaslitCoreAudioHAL` | `CoreAudioHAL`, `AggregateDeviceConfiguration`, `AudioLatencyMetrics` | `PhaslitCoreAudioHALTests` |
 | DSP・2D スペクトル解析 | `PhaslitDSP`, `CPhaslitAtomics` | `StereoSTFTPipeline`, `SpatialIsolationProcessor`, `MotionAxisEstimator`, `SpatialSpectrumBuffer` | `PhaslitDSPTests` |
 | ローカライズ | `PhaslitLocalization` | `PhaslitL10n`, `PhaslitLanguage` | `PhaslitLocalizationTests` |
-| プリセット・設定永続化 | `PhaslitApplication` | `PhaslitViewModel`, `AudioInputCoordinator`, `UserDefaultsSettingsStore` | `PhaslitApplicationTests` |
+| プリセット・設定永続化・更新確認 | `PhaslitApplication` | `PhaslitViewModel`, `AudioInputCoordinator`, `UserDefaultsSettingsStore`, `GitHubReleaseUpdateChecker` | `PhaslitApplicationTests` |
 | UI・メニューバー | `PhaslitApp` | `PhaslitApp`, `ContentView`, `MenuBarMenuContentView`（常駐制御: `AppLifecycleController`） | `PhaslitAppTests`, `PhaslitApplicationTests` |
 | オフライン解析 CLI | `PhaslitBenchmark` | `PhaslitAnalyzeCommand`, `OfflineDSPAnalyzer`（製品名: `phaslit-analyze`） | `PhaslitBenchmarkTests` |
 

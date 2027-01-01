@@ -182,7 +182,7 @@ private struct SettingsSidebarView: View {
     }
 }
 
-/// General settings pane controlling menu bar residency and Dock icon visibility.
+/// General settings pane controlling menu bar residency, Dock icon visibility, and update checks.
 struct SettingsGeneralTabView: View {
     @Bindable var viewModel: PhaslitViewModel
 
@@ -192,7 +192,7 @@ struct SettingsGeneralTabView: View {
                 PhaslitL10n.string("settings.tab.general"), subtitle: PhaslitL10n.string("settings.general.subtitle"))
 
             SurfaceCard {
-                VStack(alignment: .leading, spacing: DesignTokens.Spacing.md) {
+                VStack(alignment: .leading, spacing: DesignTokens.Spacing.sm) {
                     HStack(alignment: .center, spacing: DesignTokens.Spacing.sm) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(PhaslitL10n.string("settings.general.menuBarResident.title"))
@@ -233,11 +233,97 @@ struct SettingsGeneralTabView: View {
                             .fixedSize(horizontal: false, vertical: true)
                             .padding(.leading, 18)
                     }
+
+                    Divider()
+
+                    HStack(alignment: .center, spacing: DesignTokens.Spacing.sm) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(PhaslitL10n.string("settings.general.updates.checkOnLaunch.title"))
+                                .font(DesignTokens.Typography.parameterLabel)
+                            Text(PhaslitL10n.string("settings.general.updates.checkOnLaunch.description"))
+                                .font(DesignTokens.Typography.caption2)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: DesignTokens.Spacing.sm)
+                        Toggle(
+                            PhaslitL10n.string("settings.general.updates.checkOnLaunch.title"),
+                            isOn: $viewModel.checkForUpdatesOnLaunch
+                        )
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.mini)
+                        .help(PhaslitL10n.string("settings.general.updates.checkOnLaunch.help"))
+                    }
+
+                    HStack(alignment: .center, spacing: DesignTokens.Spacing.sm) {
+                        updateStatusLabel
+                        Spacer(minLength: DesignTokens.Spacing.sm)
+                        if viewModel.availableUpdate != nil {
+                            Button(PhaslitL10n.string("settings.general.updates.openRelease")) {
+                                viewModel.openAvailableUpdateReleasePage()
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                        }
+                        Button(PhaslitL10n.string("settings.general.updates.checkNow")) {
+                            viewModel.checkForUpdates(isUserInitiated: true)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(viewModel.isCheckingForUpdates)
+                    }
                 }
             }
         }
         .padding(DesignTokens.Spacing.lg)
         .frame(maxWidth: .infinity, alignment: .topLeading)
+    }
+
+    @ViewBuilder
+    private var updateStatusLabel: some View {
+        switch viewModel.updateStatus {
+        case .idle:
+            Text(
+                PhaslitL10n.format(
+                    "settings.general.updates.currentVersion",
+                    viewModel.currentAppVersionDisplayString
+                )
+            )
+            .font(DesignTokens.Typography.numericCaption2)
+            .foregroundStyle(.secondary)
+        case .checking:
+            HStack(spacing: DesignTokens.Spacing.xs) {
+                ProgressView()
+                    .controlSize(.mini)
+                Text(PhaslitL10n.string("settings.general.updates.status.checking"))
+                    .font(DesignTokens.Typography.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        case .upToDate(let version):
+            Label(
+                PhaslitL10n.format("settings.general.updates.status.upToDate", version.tagString),
+                systemImage: "checkmark.circle.fill"
+            )
+            .font(DesignTokens.Typography.numericCaption2)
+            .foregroundStyle(DesignTokens.Status.active)
+        case .updateAvailable(let update):
+            Label(
+                PhaslitL10n.format("settings.general.updates.status.available", update.tagName),
+                systemImage: "arrow.down.circle.fill"
+            )
+            .font(DesignTokens.Typography.numericCaption2)
+            .foregroundStyle(DesignTokens.Status.notice)
+        case .failed(let message):
+            Label(
+                PhaslitL10n.string("settings.general.updates.status.failed"),
+                systemImage: "exclamationmark.triangle.fill"
+            )
+            .font(DesignTokens.Typography.caption2)
+            .foregroundStyle(DesignTokens.Status.error)
+            .help(message)
+            .accessibilityValue(message)
+        }
     }
 }
 

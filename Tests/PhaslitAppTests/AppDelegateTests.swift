@@ -108,6 +108,27 @@ struct AppDelegateTests {
         #expect(settingsOpenCalls == 1)
         #expect(recorder.delegateActivateCount == activateCountBeforeSettings + 1)
 
+        // Checking for updates from the menu bar while the main window is closed
+        // switches Settings to the General tab and opens it so results are visible.
+        delegate.settingsUIState.selectedTab = .audio
+        let activateCountBeforeMenuUpdate = recorder.delegateActivateCount
+        var updateSettingsOpenCalls = 0
+        delegate.checkForUpdatesFromMenuBar {
+            updateSettingsOpenCalls += 1
+        }
+        #expect(updateSettingsOpenCalls == 1)
+        #expect(delegate.settingsUIState.selectedTab == .general)
+        #expect(recorder.delegateActivateCount == activateCountBeforeMenuUpdate + 1)
+
+        // While the main window is open, checking for updates from the menu bar does not open Settings.
+        delegate.handleMainWindowAttached(windowA)
+        var settingsOpenCallsWhileMainOpen = 0
+        delegate.checkForUpdatesFromMenuBar {
+            settingsOpenCallsWhileMainOpen += 1
+        }
+        #expect(settingsOpenCallsWhileMainOpen == 0)
+        delegate.handleMainWindowClosed(windowA)
+
         // Presenting audio file importer opens main window when closed and keeps live mode until a file is chosen.
         #expect(!delegate.lifecycleController.isMainWindowOpen)
         #expect(delegate.viewModel.inputMode == .liveCapture)
@@ -273,6 +294,46 @@ struct AppDelegateTests {
                 #expect(!text.contains(substring))
             }
         }
+    }
+
+    @Test(
+        "Restricted launch location alert localizes copy per restriction and opens Applications only on primary button")
+    func restrictedLaunchLocationAlertBehavior() {
+        PhaslitL10n.withLanguage(.en) {
+            let dmgAlert = AppDelegate.makeRestrictedLaunchLocationAlert(for: .readOnlyVolume)
+            let translocatedAlert = AppDelegate.makeRestrictedLaunchLocationAlert(for: .appTranslocation)
+            #expect(dmgAlert.alertStyle == .warning)
+            #expect(dmgAlert.messageText == "Move Phaslit to Applications")
+            #expect(dmgAlert.informativeText.contains(".dmg"))
+            #expect(translocatedAlert.informativeText.contains("quarantined"))
+            #expect(dmgAlert.informativeText != translocatedAlert.informativeText)
+            #expect(dmgAlert.buttons.map(\.title) == ["Open Applications Folder", "Quit"])
+        }
+
+        PhaslitL10n.withLanguage(.ja) {
+            let dmgAlert = AppDelegate.makeRestrictedLaunchLocationAlert(for: .readOnlyVolume)
+            let translocatedAlert = AppDelegate.makeRestrictedLaunchLocationAlert(for: .appTranslocation)
+            #expect(dmgAlert.messageText.contains("Applications"))
+            #expect(dmgAlert.informativeText.contains(".dmg"))
+            #expect(translocatedAlert.informativeText.contains("隔離領域"))
+            #expect(dmgAlert.informativeText != translocatedAlert.informativeText)
+            #expect(dmgAlert.buttons.map(\.title) == ["Applications フォルダを開く", "終了"])
+        }
+
+        var openApplicationsCount = 0
+        AppDelegate.presentRestrictedLaunchLocationAlert(
+            for: .readOnlyVolume,
+            runModal: { _ in .alertFirstButtonReturn },
+            openApplicationsFolder: { openApplicationsCount += 1 }
+        )
+        #expect(openApplicationsCount == 1)
+
+        AppDelegate.presentRestrictedLaunchLocationAlert(
+            for: .readOnlyVolume,
+            runModal: { _ in .alertSecondButtonReturn },
+            openApplicationsFolder: { openApplicationsCount += 1 }
+        )
+        #expect(openApplicationsCount == 1)
     }
 
     @Test("PresetManagerSheet.summaryText formats Japanese localized labels")

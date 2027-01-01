@@ -1,6 +1,7 @@
 import AppKit
 import PhaslitApplication
 import PhaslitDSP
+import PhaslitLocalization
 import SwiftUI
 
 @main
@@ -60,6 +61,9 @@ struct PhaslitApp: App {
                 onOpenSettings: { openSettings in
                     appDelegate.openSettingsWindow(using: openSettings)
                 },
+                onCheckForUpdates: { openSettings in
+                    appDelegate.checkForUpdatesFromMenuBar(using: openSettings)
+                },
                 onQuit: {
                     appDelegate.quitApplication()
                 }
@@ -99,8 +103,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 revealMainWindow: {},
                 terminateApplication: {
                     NSApp.terminate(nil)
+                },
+                presentRestrictedLaunchLocationAlert: { restriction in
+                    Self.presentRestrictedLaunchLocationAlert(for: restriction)
                 }
-            )
+            ),
+            launchLocationChecker: BundleAppLaunchLocationChecker()
         )
         self.init(
             viewModel: viewModel,
@@ -168,9 +176,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Opens the standard macOS Settings scene and activates the app so it comes to front
     /// even when the Dock icon is hidden in resident accessory mode.
-    func openSettingsWindow(using opener: @MainActor () -> Void) {
+    func openSettingsWindow(tab: SettingsTab? = nil, using opener: @MainActor () -> Void) {
+        if let tab {
+            settingsUIState.selectedTab = tab
+        }
         activateApplication()
         opener()
+    }
+
+    /// Triggers a manual update check from the menu bar, opening Settings (General)
+    /// when the main window is closed so the user can see the check result.
+    func checkForUpdatesFromMenuBar(using openSettings: @MainActor () -> Void) {
+        viewModel.checkForUpdates(isUserInitiated: true)
+        if !lifecycleController.isMainWindowOpen {
+            openSettingsWindow(tab: .general, using: openSettings)
+        }
     }
 
     /// Presents the audio file importer in the main window (revealing and deminiaturizing it first).
@@ -210,6 +230,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         lifecycleController.handleApplicationShouldHandleReopen(hasVisibleWindows: flag)
+    }
+
+    // MARK: - Restricted Launch Location Alert
+
+    static func makeRestrictedLaunchLocationAlert(for restriction: AppLaunchLocationRestriction) -> NSAlert {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = PhaslitL10n.string("launchGuard.restrictedLocation.title")
+        switch restriction {
+        case .readOnlyVolume:
+            alert.informativeText = PhaslitL10n.string("launchGuard.restrictedLocation.message.readOnlyVolume")
+        case .appTranslocation:
+            alert.informativeText = PhaslitL10n.string("launchGuard.restrictedLocation.message.appTranslocation")
+        }
+        alert.addButton(withTitle: PhaslitL10n.string("launchGuard.restrictedLocation.openApplications"))
+        alert.addButton(withTitle: PhaslitL10n.string("launchGuard.restrictedLocation.quit"))
+        return alert
+    }
+
+    static func presentRestrictedLaunchLocationAlert(
+        for restriction: AppLaunchLocationRestriction,
+        runModal: (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() },
+        openApplicationsFolder: () -> Void = {
+            NSWorkspace.shared.open(URL(fileURLWithPath: "/Applications", isDirectory: true))
+        }
+    ) {
+        let alert = makeRestrictedLaunchLocationAlert(for: restriction)
+        if runModal(alert) == .alertFirstButtonReturn {
+            openApplicationsFolder()
+        }
     }
 
     // MARK: - Private Helpers

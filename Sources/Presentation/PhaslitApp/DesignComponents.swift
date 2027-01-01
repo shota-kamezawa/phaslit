@@ -381,6 +381,7 @@ final class FloatingNoticeOverlayUIState {
     @ObservationIgnored private let autoDismissTimer = OneShotMainRunLoopTimer()
     @ObservationIgnored private var currentStatusNotice: String?
     @ObservationIgnored private var currentErrorMessage: String?
+    @ObservationIgnored private var currentUpdateTagName: String?
     @ObservationIgnored private var onAutoDismissNotice: (@MainActor () -> Void)?
 
     var isAutoDismissPaused: Bool {
@@ -452,6 +453,20 @@ final class FloatingNoticeOverlayUIState {
         }
     }
 
+    func syncAvailableUpdate(_ availableUpdate: AvailableAppUpdate?) {
+        let nextTag = availableUpdate?.tagName
+        guard nextTag != currentUpdateTagName else {
+            return
+        }
+        currentUpdateTagName = nextTag
+        if let nextTag {
+            announcementPoster(
+                PhaslitL10n.format("update.notice.available.message", nextTag),
+                .default
+            )
+        }
+    }
+
     func setNoticeHovered(_ hovering: Bool) {
         guard isNoticeHovered != hovering else {
             return
@@ -497,8 +512,8 @@ final class FloatingNoticeOverlayUIState {
     }
 }
 
-/// Non-displacing bottom-right overlay stacking up to one transient status notice above
-/// one persistent error notice with a popover for full error details and recovery text.
+/// Non-displacing bottom-right overlay stacking at most two notices with priority
+/// error > update available > transient status notice.
 struct FloatingNoticeOverlay: View {
     @Environment(\.colorScheme) private var colorScheme
     @AccessibilityFocusState private var isStatusNoticeAccessibilityFocused: Bool
@@ -506,10 +521,13 @@ struct FloatingNoticeOverlay: View {
     let statusNotice: String?
     let errorMessage: String?
     let errorRecoverySuggestion: String?
+    let availableUpdate: AvailableAppUpdate?
     let maxWidth: CGFloat
     let isErrorDetailPresented: Binding<Bool>
     let onDismissNotice: @MainActor () -> Void
     let onDismissError: @MainActor () -> Void
+    let onOpenUpdateReleasePage: @MainActor () -> Void
+    let onDismissUpdateNotice: @MainActor () -> Void
     let onNoticeHoverChanged: ((Bool) -> Void)?
     private let uiState: FloatingNoticeOverlayUIState?
 
@@ -517,19 +535,25 @@ struct FloatingNoticeOverlay: View {
         statusNotice: String? = nil,
         errorMessage: String? = nil,
         errorRecoverySuggestion: String? = nil,
+        availableUpdate: AvailableAppUpdate? = nil,
         maxWidth: CGFloat = DesignTokens.Layout.overlayMaxWidth,
         isErrorDetailPresented: Binding<Bool> = .constant(false),
         onDismissNotice: @escaping @MainActor () -> Void = {},
         onDismissError: @escaping @MainActor () -> Void = {},
+        onOpenUpdateReleasePage: @escaping @MainActor () -> Void = {},
+        onDismissUpdateNotice: @escaping @MainActor () -> Void = {},
         onNoticeHoverChanged: ((Bool) -> Void)? = nil
     ) {
         self.statusNotice = statusNotice
         self.errorMessage = errorMessage
         self.errorRecoverySuggestion = errorRecoverySuggestion
+        self.availableUpdate = availableUpdate
         self.maxWidth = maxWidth
         self.isErrorDetailPresented = isErrorDetailPresented
         self.onDismissNotice = onDismissNotice
         self.onDismissError = onDismissError
+        self.onOpenUpdateReleasePage = onOpenUpdateReleasePage
+        self.onDismissUpdateNotice = onDismissUpdateNotice
         self.onNoticeHoverChanged = onNoticeHoverChanged
         self.uiState = nil
     }
@@ -538,15 +562,19 @@ struct FloatingNoticeOverlay: View {
         statusNotice: String? = nil,
         errorMessage: String? = nil,
         errorRecoverySuggestion: String? = nil,
+        availableUpdate: AvailableAppUpdate? = nil,
         maxWidth: CGFloat = DesignTokens.Layout.overlayMaxWidth,
         uiState: FloatingNoticeOverlayUIState,
         onDismissNotice: @escaping @MainActor () -> Void = {},
         onDismissError: @escaping @MainActor () -> Void = {},
+        onOpenUpdateReleasePage: @escaping @MainActor () -> Void = {},
+        onDismissUpdateNotice: @escaping @MainActor () -> Void = {},
         onNoticeHoverChanged: ((Bool) -> Void)? = nil
     ) {
         self.statusNotice = statusNotice
         self.errorMessage = errorMessage
         self.errorRecoverySuggestion = errorRecoverySuggestion
+        self.availableUpdate = availableUpdate
         self.maxWidth = maxWidth
         self.isErrorDetailPresented = Binding(
             get: { uiState.isErrorDetailPresented },
@@ -554,13 +582,15 @@ struct FloatingNoticeOverlay: View {
         )
         self.onDismissNotice = onDismissNotice
         self.onDismissError = onDismissError
+        self.onOpenUpdateReleasePage = onOpenUpdateReleasePage
+        self.onDismissUpdateNotice = onDismissUpdateNotice
         self.onNoticeHoverChanged = onNoticeHoverChanged
         self.uiState = uiState
     }
 
     /// Indicates whether at least one overlay item is currently visible.
     var hasVisibleItem: Bool {
-        normalizedStatusNotice != nil || normalizedErrorMessage != nil
+        normalizedStatusNotice != nil || normalizedErrorMessage != nil || availableUpdate != nil
     }
 
     private var normalizedStatusNotice: String? {
@@ -578,6 +608,10 @@ struct FloatingNoticeOverlay: View {
     }
 
     var body: some View {
+        let showError = normalizedErrorMessage != nil
+        let showUpdate = availableUpdate != nil
+        let showStatus = normalizedStatusNotice != nil && !(showError && showUpdate)
+
         ZStack(alignment: .bottomTrailing) {
             Color.clear
                 .frame(width: 0, height: 0)
@@ -585,11 +619,15 @@ struct FloatingNoticeOverlay: View {
 
             if hasVisibleItem {
                 VStack(alignment: .trailing, spacing: DesignTokens.Layout.overlayStackSpacing) {
-                    if let notice = normalizedStatusNotice {
+                    if showUpdate, let update = availableUpdate {
+                        updateNoticeToast(update: update)
+                            .reportMainWindowLayoutFrame("updateNoticeBanner")
+                    }
+                    if showStatus, let notice = normalizedStatusNotice {
                         statusNoticeToast(message: notice)
                             .reportMainWindowLayoutFrame("statusNoticeBanner")
                     }
-                    if let error = normalizedErrorMessage {
+                    if showError, let error = normalizedErrorMessage {
                         errorToast(message: error, recoverySuggestion: errorRecoverySuggestion)
                             .reportMainWindowLayoutFrame("errorNoticeBanner")
                     }
@@ -601,6 +639,7 @@ struct FloatingNoticeOverlay: View {
         .onAppear {
             uiState?.syncStatusNotice(normalizedStatusNotice, onAutoDismiss: onDismissNotice)
             uiState?.syncErrorMessage(normalizedErrorMessage)
+            uiState?.syncAvailableUpdate(availableUpdate)
         }
         .onChange(of: normalizedStatusNotice) { _, nextNotice in
             uiState?.syncStatusNotice(nextNotice, onAutoDismiss: onDismissNotice)
@@ -611,9 +650,61 @@ struct FloatingNoticeOverlay: View {
                 isErrorDetailPresented.wrappedValue = false
             }
         }
+        .onChange(of: availableUpdate) { _, nextUpdate in
+            uiState?.syncAvailableUpdate(nextUpdate)
+        }
         .onDisappear {
             uiState?.cancelAutoDismiss()
         }
+    }
+
+    private func updateNoticeToast(update: AvailableAppUpdate) -> some View {
+        HStack(alignment: .top, spacing: DesignTokens.Spacing.sm) {
+            Image(systemName: "arrow.down.circle.fill")
+                .foregroundStyle(DesignTokens.Status.notice)
+                .font(.subheadline)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(PhaslitL10n.string("update.notice.available.title"))
+                    .font(DesignTokens.Typography.caption.weight(.semibold))
+                    .foregroundStyle(.primary)
+                Text(PhaslitL10n.format("update.notice.available.message", update.tagName))
+                    .font(DesignTokens.Typography.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: DesignTokens.Spacing.xxs)
+            Button(PhaslitL10n.string("update.notice.openRelease")) {
+                onOpenUpdateReleasePage()
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.mini)
+            .accessibilityLabel(PhaslitL10n.format("update.notice.openRelease.accessibility", update.tagName))
+            Button {
+                onDismissUpdateNotice()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .help(PhaslitL10n.string("common.close"))
+            .accessibilityLabel(PhaslitL10n.string("update.notice.dismiss.accessibility"))
+        }
+        .padding(DesignTokens.Spacing.md)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            DesignTokens.Surface.elevatedMaterial,
+            in: RoundedRectangle(cornerRadius: DesignTokens.Radius.overlay)
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: DesignTokens.Radius.overlay)
+                .strokeBorder(
+                    DesignTokens.Status.notice.opacity(colorScheme == .dark ? 0.65 : 0.45),
+                    lineWidth: DesignTokens.Radius.borderWidth
+                )
+        }
+        .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.35 : 0.12), radius: 8, y: 3)
     }
 
     private func statusNoticeToast(message: String) -> some View {

@@ -73,4 +73,4 @@ description: >-
    gh run list --workflow release.yml --limit 3
    gh run watch <RUN_ID>
    ```
-2. 成功時は `gh release view vX.Y.Z` で URL・タグ・アセット（`.zip` / `.sha256`）・リリースノートを確認して報告する。失敗時は `gh run view <RUN_ID> --log-failed` で原因を確認して報告する。
+2. 成功時は `gh release view vX.Y.Z` で URL・タグ・アセット（`.dmg`）・リリースノートを確認して報告する。失敗時は `gh run view <RUN_ID> --log-failed` で原因を確認して報告する。
