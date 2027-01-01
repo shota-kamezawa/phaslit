@@ -737,4 +737,27 @@ struct SettingsPersistenceTests {
         let decodedInvalid = try JSONDecoder().decode(PersistedAppSettings.self, from: invalidAxisJSON)
         #expect(decodedInvalid.parameters.axis == .space)
     }
+
+    @Test("PersistedAppSettings round-trips checkForUpdatesOnLaunch and defaults missing or invalid values to true")
+    func persistedCheckForUpdatesOnLaunchRoundTripAndFallback() throws {
+        let suiteName = "io.github.shota-kamezawa.phaslit.tests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = UserDefaultsSettingsStore(userDefaults: defaults)
+        #expect(store.load().checkForUpdatesOnLaunch)
+
+        store.save(PersistedAppSettings(checkForUpdatesOnLaunch: false))
+        #expect(!store.load().checkForUpdatesOnLaunch)
+
+        // Legacy payload missing checkForUpdatesOnLaunch defaults to true.
+        let missingJSON = Data(#"{"schemaVersion":1,"inputMode":"liveCapture"}"#.utf8)
+        let decodedMissing = try JSONDecoder().decode(PersistedAppSettings.self, from: missingJSON)
+        #expect(decodedMissing.checkForUpdatesOnLaunch)
+
+        // Non-boolean payload falls back safely to true.
+        let invalidJSON = Data(#"{"schemaVersion":1,"checkForUpdatesOnLaunch":"yes"}"#.utf8)
+        let decodedInvalid = try JSONDecoder().decode(PersistedAppSettings.self, from: invalidJSON)
+        #expect(decodedInvalid.checkForUpdatesOnLaunch)
+    }
 }

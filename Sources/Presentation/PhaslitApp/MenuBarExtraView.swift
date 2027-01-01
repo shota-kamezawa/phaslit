@@ -17,7 +17,22 @@ struct MenuBarMenuContentView: View {
     @Bindable var viewModel: PhaslitViewModel
     let onOpenMainWindow: (@escaping @MainActor () -> Void) -> Void
     let onOpenSettings: (@escaping @MainActor () -> Void) -> Void
+    let onCheckForUpdates: ((@escaping @MainActor () -> Void) -> Void)?
     let onQuit: @MainActor () -> Void
+
+    init(
+        viewModel: PhaslitViewModel,
+        onOpenMainWindow: @escaping (@escaping @MainActor () -> Void) -> Void,
+        onOpenSettings: @escaping (@escaping @MainActor () -> Void) -> Void,
+        onCheckForUpdates: ((@escaping @MainActor () -> Void) -> Void)? = nil,
+        onQuit: @escaping @MainActor () -> Void
+    ) {
+        self.viewModel = viewModel
+        self.onOpenMainWindow = onOpenMainWindow
+        self.onOpenSettings = onOpenSettings
+        self.onCheckForUpdates = onCheckForUpdates
+        self.onQuit = onQuit
+    }
 
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
@@ -160,6 +175,37 @@ struct MenuBarMenuContentView: View {
             }
         } label: {
             Label(PhaslitL10n.string("menuBar.openMainWindow"), systemImage: "macwindow")
+        }
+
+        if let update = viewModel.availableUpdate {
+            Button {
+                viewModel.openAvailableUpdateReleasePage()
+            } label: {
+                Label(
+                    PhaslitL10n.format("menuBar.update.available", update.tagName),
+                    systemImage: "arrow.down.circle.fill"
+                )
+            }
+        } else {
+            Button {
+                if let onCheckForUpdates {
+                    onCheckForUpdates {
+                        openSettings()
+                    }
+                } else {
+                    viewModel.checkForUpdates(isUserInitiated: true)
+                }
+            } label: {
+                Label(
+                    PhaslitL10n.string(
+                        viewModel.isCheckingForUpdates
+                            ? "settings.general.updates.status.checking"
+                            : "menuBar.update.check"
+                    ),
+                    systemImage: "arrow.triangle.2.circlepath"
+                )
+            }
+            .disabled(viewModel.isCheckingForUpdates)
         }
 
         Button {

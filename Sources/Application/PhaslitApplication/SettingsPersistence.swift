@@ -212,6 +212,7 @@ package struct PersistedAppSettings: Codable, Equatable, Sendable {
     package var fftPreset: DSPFFTPreset
     package var inputMonitor: PersistedInputMonitorSettings
     package var selectedOutputDeviceUID: String?
+    package var checkForUpdatesOnLaunch: Bool
 
     package init(
         schemaVersion: Int = PersistedAppSettings.currentSchemaVersion,
@@ -226,7 +227,8 @@ package struct PersistedAppSettings: Codable, Equatable, Sendable {
         isFrequencyFilterExpanded: Bool = true,
         fftPreset: DSPFFTPreset = .standard,
         inputMonitor: PersistedInputMonitorSettings = PersistedInputMonitorSettings(),
-        selectedOutputDeviceUID: String? = nil
+        selectedOutputDeviceUID: String? = nil,
+        checkForUpdatesOnLaunch: Bool = true
     ) {
         self.schemaVersion = schemaVersion
         self.parameters = parameters
@@ -248,6 +250,7 @@ package struct PersistedAppSettings: Codable, Equatable, Sendable {
         self.inputMonitor = inputMonitor
         let trimmedOutputUID = selectedOutputDeviceUID?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.selectedOutputDeviceUID = (trimmedOutputUID?.isEmpty == false) ? trimmedOutputUID : nil
+        self.checkForUpdatesOnLaunch = checkForUpdatesOnLaunch
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -264,6 +267,7 @@ package struct PersistedAppSettings: Codable, Equatable, Sendable {
         case fftPreset
         case inputMonitor
         case selectedOutputDeviceUID
+        case checkForUpdatesOnLaunch
     }
 
     private struct LossyPresetEntry: Decodable {
@@ -322,6 +326,8 @@ package struct PersistedAppSettings: Codable, Equatable, Sendable {
             ?? PersistedInputMonitorSettings()
         let decodedSelectedOutputDeviceUID =
             try? container.decodeIfPresent(String.self, forKey: .selectedOutputDeviceUID)
+        let decodedCheckForUpdatesOnLaunch =
+            (try? container.decodeIfPresent(Bool.self, forKey: .checkForUpdatesOnLaunch)) ?? true
 
         self.init(
             schemaVersion: decodedSchemaVersion,
@@ -336,7 +342,8 @@ package struct PersistedAppSettings: Codable, Equatable, Sendable {
             isFrequencyFilterExpanded: decodedFrequencyFilterExpanded,
             fftPreset: decodedFFTPreset,
             inputMonitor: decodedInputMonitor,
-            selectedOutputDeviceUID: decodedSelectedOutputDeviceUID
+            selectedOutputDeviceUID: decodedSelectedOutputDeviceUID,
+            checkForUpdatesOnLaunch: decodedCheckForUpdatesOnLaunch
         )
     }
 }
