@@ -19,7 +19,7 @@ runs:
   using: composite
   steps:
     - name: Setup mise
-      uses: jdx/mise-action@v5.6.2
+      uses: jdx/mise-action@v5.8.0
       with:
         install_args: ${{ inputs.install_args }}
         minimum_release_age: "3d"
